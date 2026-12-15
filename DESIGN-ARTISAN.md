@@ -57,3 +57,12 @@ Actual Chromium artifact 16940009975 (PR run 49672548604). Reviewed 1440x900 inv
 - Extraction side-by-side comparison and reference, use catalogue selection/pin, swap, target/host property references and tool definitions; ambiguous-name suggestions. Preserve raw-property caveat.
 - Explicit selected-row clearing for auxiliary views; native tooltips with full labels, recorded in the simulator. Fix screenshot assertions to wait for detail-specific content, not just names anywhere.
 - Add modest native brass rules and nested frame to better approach the chosen style without fake browser-only textures. No new unverified gameplay APIs.
+
+### Iteration 6 review
+Actual artifact 16941957470 (PR run 49673175606, corrected commit 616470e). Reviewed 11 page/state screenshots at 1440x900: journal/offer distinction, extraction reference, refreshed inventory, facet scores, and batch route selection render correctly. First transport test failed because the acid ratio moved into two cells; corrected test asserts the exact label/value pair. Remaining cosmetic gap: square flat buttons and rectangular swatches versus the selected artisan concept. Catalogue pin currently rebuilds the entire list unnecessarily. Long labels need discoverable full text and small viewport/dense catalogue coverage.
+
+## Iteration 7 specification
+- Optional native rounded brush outlines for panels/buttons, title hierarchy and gem-shaped colour indicators. UHT confirms FSlateBrush RoundedBox, OutlineSettings, Button:SetStyle, Border:SetBrush, SizeBox overrides and Widget:SetRenderTransformAngle. Retain flat brush/rectangular swatch fallbacks; no fake texture assets.
+- Decorative panels are hit-test invisible; preserve that state across tab navigation and renderer serialization.
+- Pin without rebuilding the catalogue, highlight comparison mode, expose source raw pool/weight/cost/reputation values, clarify settings precedence, refuse ambiguous exact display names.
+- Run Chromium at 1280x720, 1440x900, 1920x1080; stress-test a separate 106-gem synthetic fixture with long names, scrolling, tooltips and close. No claim of native game performance.

@@ -131,4 +131,9 @@ function M.compact(r)
     local line=(r.line or 'Direct'):gsub('Supply Line ','Supply ')
     return string.format('%s | %s | %s\n  %s / %s',r.mineral,M.oreLabel(r),gate,merchants[owner] or owner,line)
 end
+function M.sourceDetail(r)
+    local function raw(v) return v==nil and '?' or tostring(v) end
+    return M.compact(r)..'\n  Pool: '..raw(r.pool)..'\n  Raw entry weight: '..raw(r.weight)..
+        ' | cost/voxel: '..raw(r.baseCost)..'\n  Reputation range: '..raw(r.repLow)..' to '..raw(r.repHigh)
+end
 return M

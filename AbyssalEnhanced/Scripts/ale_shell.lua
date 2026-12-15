@@ -19,7 +19,7 @@ function M.show(s,id)
     for _,page in ipairs(M.pages) do if page.id==id then chosen=page; break end end
     assert(chosen,'Unknown application page')
     for key,items in pairs(s.pages) do
-        for _,w in ipairs(items) do w:SetVisibility(key==id and 0 or 2) end
+        for _,w in ipairs(items) do w:SetVisibility(key==id and ((s.decor and s.decor[w]) and 3 or 0) or 2) end
     end
     for _,item in ipairs(s.controls) do item.pressed=false end
     for _,item in ipairs(s.rowControls) do item.pressed=false end

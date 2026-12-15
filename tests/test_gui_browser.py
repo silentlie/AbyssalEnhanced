@@ -18,7 +18,7 @@ def main():
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch()
-            for width,height in [(1440,900),(1920,1080)]:
+            for width,height in [(1280,720),(1440,900),(1920,1080)]:
                 page = browser.new_page(viewport={"width":width,"height":height})
                 page.goto(f"http://127.0.0.1:{httpd.server_port}/")
                 if not sim.state["active"]:
@@ -40,6 +40,8 @@ def main():
                     button("Catalogue").click()
                 button("Reset").click()
                 see("12 results"); shot("catalogue")
+                button("My licence").click(); see("Raw entry weight:"); shot("catalogue-sources")
+                button("Details").click(); see("PROPERTIES")
                 header = page.locator("#canvas > [data-kind=HorizontalBox]")
                 expect(header).to_contain_text("Mineral")
                 listing = page.locator(".scroll").first

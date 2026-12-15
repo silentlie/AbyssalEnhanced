@@ -25,6 +25,8 @@ local rows={{id='Amethyst',MineralName='Amethyst',GemRank=1,bHideInCodex=false,O
 assert(P.compare(rows[1],rows[2]):find('ratio: 2',1,true))
 assert(#P.commission(rows,'','Crystal',2,2,'')==1)
 assert(P.find(rows,'ameth').id=='Amethyst' and not P.find(rows,''))
+local duplicate={{id='one',MineralName='Same'},{id='two',MineralName='Same'}}
+assert(not P.find(duplicate,'Same') and P.find(duplicate,'two').id=='two')
 local b=P.batch({ores={},lines={}},rows,{'Amethyst','Amethyst','Missing'},3)
 assert(#b.items==2 and #b.items[1].candidates==0 and b.items[2].error)
 local Model=require('ale_catalogue')
