@@ -14,3 +14,13 @@ Design #3 selected by user: warm parchment, antique brass, dark leather, amethys
 
 ## Review criteria
 All content remains legible, no obscured controls or title truncation at supported resolutions; strong active states; parchment and detail hierarchy consistent across pages; useful space for data; no regression in actions or input cleanup. Do not claim pixel-perfect concept parity. Stop after high-impact offline improvements and record remaining native-only work.
+
+## Iteration 1 review (actual Chromium images)
+Artifact 16939912906, PR run 49669737716, commit 90fef42. Reviewed catalogue and all six other pages at 1440x900. Brass frame, active plum tabs and readable palette work. Remaining: rows are still undifferentiated pipe-delimited buttons, heading/version missing distinction, reports are one flat block, settings has empty right pane, extraction and batch screenshots only show empty states. No screenshot-proven native font/texture fidelity.
+
+## Iteration 2 revised specification
+- Native six-column HorizontalBox rows: swatch, mineral, family, rank, hardness, toughness. Real slot fill weights; header shares geometry; original button row fallback if the new reflected APIs fail. Preserve all data values and click state.
+- Reports have accent titles and uppercase section headings, with body paragraphs; plain text fallback. Keep full original text and all exports.
+- Restore version display and add workshop notes card in settings. Reduce commission probe text size.
+- Screenshot populated extraction, batch and manual commission search; assert minimum visible top-level control geometry and no truncated button labels.
+- Native HorizontalBox, HorizontalBoxSlot:SetSize/SetPadding, TextBlock:SetTextOverflowPolicy are declared in supplied UHT headers. No custom fonts or illustrated specimens without verified assets; browser should not pretend those exist.

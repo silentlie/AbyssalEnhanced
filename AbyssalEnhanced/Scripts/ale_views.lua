@@ -25,7 +25,7 @@ local function area(s,x,y,r,b)
     V.panel(s,x-0.004,y-0.004,r+0.004,b+0.004,Theme.brass)
     V.panel(s,x,y,r,b,Theme.detail)
     local scroll=V.create(s,'ScrollBox'); V.place(s,scroll,x,y,r,b)
-    local t=V.text(s,'',Theme.text); scroll:AddChild(t); return t
+    return V.report(s,scroll)
 end
 local function output(t,lines) V.set(t,type(lines)=='table' and table.concat(lines,'\n') or lines) end
 local function diagnostics(d)
@@ -84,7 +84,7 @@ local function requests(s)
         for _,r in ipairs(a) do lines[#lines+1]=P.row(r) end
         output(right,lines)
     end),0.53,0.38,0.92,0.43)
-    title(s,'Native colour probe: ale_native_colour RECORD CONDITION confirm (save first).',0.53,0.43,0.92,0.49)
+    V.place(s,V.text(s,'Native colour probe: ale_native_colour RECORD CONDITION confirm (save first).',Theme.muted,16),0.53,0.43,0.92,0.49)
     output(left,'Read quest records to inspect conditions. Records may include non-active quests.')
     output(right,'Enter known requirements. Display colour is approximate; weight, quality and facet conditions are not evaluated.')
 end

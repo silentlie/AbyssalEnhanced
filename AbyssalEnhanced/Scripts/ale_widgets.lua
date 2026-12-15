@@ -50,6 +50,55 @@ local function panel(s,x,y,r,b,colour)
     return w
 end
 
+-- Header and row share fill weights. HorizontalBoxSlot:SetSize is in the UHT dump.
+-- If native construction/marshalling is unsupported, callers keep the plain row.
+local function columns(s,values,colour,swatch)
+    local box=create(s,'HorizontalBox')
+    local cells={}
+    local weights={0.055,0.365,0.25,0.10,0.115,0.115}
+    local function add(widget,i)
+        local slot=box:AddChildToHorizontalBox(widget)
+        assert(C.valid(slot),'No horizontal slot')
+        slot:SetSize({SizeRule=1,Value=weights[i]})
+        slot:SetPadding({Left=3,Top=2,Right=3,Bottom=2})
+    end
+    if swatch then
+        local b=create(s,'Border'); b:SetBrushColor(swatch); add(b,1)
+    else add(text(s,'',colour,16),1) end
+    for i,value in ipairs(values) do
+        local c=text(s,value,colour,16); c:SetAutoWrapText(false)
+        pcall(function() c:SetTextOverflowPolicy(1) end)
+        add(c,i+1); cells[#cells+1]=c
+    end
+    return box,cells
+end
+-- Preserve every line of the report, with an explicit first-line title and section hierarchy.
+-- The proxy exposes the same SetText interface as a native text block.
+local function report(s,scroll)
+    local function populate(value)
+        scroll:ClearChildren()
+        local body={}
+        local function flush()
+            if #body>0 then scroll:AddChild(text(s,table.concat(body,'\n'),Theme.text)); body={} end
+        end
+        local first=true
+        for line in (value..'\n'):gmatch('(.-)\n') do
+            if first then
+                scroll:AddChild(text(s,line,Theme.accent,23)); first=false
+            elseif line=='' then
+                flush()
+            elseif line:match('^[A-Z][A-Z _]+$') then
+                flush(); scroll:AddChild(text(s,line,Theme.accent,20))
+            else body[#body+1]=line end
+        end
+        flush()
+    end
+    return {SetText=function(_,value)
+        local ok=pcall(populate,value)
+        if not ok then scroll:ClearChildren(); scroll:AddChild(text(s,value,Theme.text)) end
+        pcall(function() scroll:ScrollToStart() end)
+    end}
+end
 local function scan(items,page)
     for _,item in ipairs(items) do
         if not item.page or item.page==page then
@@ -84,4 +133,4 @@ local function comboStyle(w)
         w:SetItemStyle(style)
     end)
 end
-return {find=find,create=create,text=text,place=place,button=button,set=set,scan=scan,inputStyle=inputStyle,comboStyle=comboStyle,selected=selected,panel=panel}
+return {find=find,create=create,text=text,place=place,button=button,set=set,scan=scan,inputStyle=inputStyle,comboStyle=comboStyle,selected=selected,panel=panel,columns=columns,report=report}

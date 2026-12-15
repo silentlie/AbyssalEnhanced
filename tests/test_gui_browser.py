@@ -28,6 +28,11 @@ def main():
                 def see(value):
                     expect(page.locator("#canvas")).to_contain_text(value)
                 def shot(name):
+                    # Check actual browser geometry for visible top-level controls.
+                    broken = page.locator("#canvas > button, #canvas > input, #canvas > select").evaluate_all(
+                        "(els) => els.filter(e => e.clientWidth < 40 || e.clientHeight < 22 || (e.tagName === 'BUTTON' && e.scrollWidth > e.clientWidth+2)).map(e=>e.textContent||e.placeholder)"
+                    )
+                    assert not broken, f"{width}x{height} {name}: clipped controls {broken}"
                     page.screenshot(path=str(out / f"{width}x{height}-{name}.png"))
                 see("ABYSSAL ENHANCED")
                 # Reset session state before each viewport.
@@ -50,7 +55,18 @@ def main():
                     ("Settings",None,"Preferences | Read-only gameplay")]:
                     button(tab).click()
                     if action: button(action).click()
-                    see(expected); shot(tab.lower().replace(" ","-"))
+                    see(expected)
+                    if tab == "Extraction":
+                        page.get_by_role("textbox",name="Target mineral").fill("Amethyst")
+                        page.get_by_role("textbox",name="Host mineral").fill("Calcite")
+                        button("Compare").click(); see("Amethyst vs Calcite")
+                    elif tab == "Batch plans":
+                        page.get_by_role("textbox",name="Comma-separated mineral names").fill("Amethyst, Ruby")
+                        button("Build plan").click(); see("2 minerals")
+                    elif tab == "Commissions":
+                        page.get_by_role("textbox",name="Name / ID").fill("amethyst")
+                        button("Find candidates").click(); see("1 candidates")
+                    shot(tab.lower().replace(" ","-"))
                 button("Close [F1/F8]").click()
                 expect(page.locator("#status")).to_contain_text("Input: game")
                 expect(page.locator("#status")).to_contain_text("Timer: false")
