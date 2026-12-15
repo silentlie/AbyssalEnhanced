@@ -50,28 +50,5 @@ function M.write(prefix,data)
     end
     error('Cannot write output directory; check installation and permissions')
 end
-local terms={'mineral','oremerchant','supplyline','commission','request','inventory','playercontroller','playerstate','license','licence','faceting','facet','jewelry','jewellery','tool','workshop','widget','hud','storage','appraisal'}
-local function relevant(s) s=s:lower(); for _,t in ipairs(terms) do if s:find(t,1,true) then return true end end; return false end
-function M.discover()
-    local out=C.array(); local classes={}; local classInfo=C.array(); local visited=0; local limit=1800
-    ForEachUObject(function(obj)
-        visited=visited+1
-        local name=C.try(function() return obj:GetFullName() end)
-        if type(name)~='string' or not relevant(name) then return end
-        if not (name:find('/Game/AGCMC/',1,true) or name:find('/Script/GCMC',1,true) or name:find('/Script/Voxel',1,true)) then return end
-        if #out>=limit then return end
-        local cls=C.try(function() return obj:GetClass() end)
-        local cn=C.valid(cls) and C.try(function() return cls:GetFullName() end) or nil
-        out[#out+1]={name=name,class=cn}
-        -- Inspect loaded class definitions only, not player values.
-        local kind=name:match('^(%S+)') or ''
-        if (kind=='Class' or kind:find('GeneratedClass',1,true)) and not classes[name] and #classInfo<250 then
-            classes[name]=true; local props,funcs=C.array(),C.array()
-            local pe=select(2,C.try(function() obj:ForEachProperty(function(p) if #props<250 then props[#props+1]=p:GetFullName() end end) end))
-            local fe=select(2,C.try(function() obj:ForEachFunction(function(f) if #funcs<250 then funcs[#funcs+1]=f:GetFullName() end end) end))
-            classInfo[#classInfo+1]={name=name,properties=props,functions=funcs,propertyError=pe,functionError=fe}
-        end
-    end)
-    return {schema=1,source='loaded objects only; no property values',visited=visited,objects=out,classes=classInfo,objectLimit=limit,classLimit=250,possiblyTruncated=#out>=limit or #classInfo>=250}
-end
+function M.discover() return require('ale_discovery').discover() end
 return M

@@ -1,0 +1,32 @@
+Core tests passed
+[AbyssalEnhanced] v0.0.2 loaded; read-only. Open game console (F10), type ale_help. No automation enabled.
+
+[AbyssalEnhanced] ABYSSAL LAPIDARY ENHANCED  0.0.2
+Read-only | Experimental overlay | F8 closes
+F6 / F7: previous / next page; F10: commands
+
+2 results | page 1/1 | Amethyst
+Amethyst | Crystal | H4.0 T1.0 | rank 1
+Amethyst Broodstone | Crystal | H4.0 T1.0 | rank 4
+
+[AbyssalEnhanced] ABYSSAL LAPIDARY ENHANCED  0.0.2
+Read-only | Experimental overlay | F8 closes
+F6 / F7: previous / next page; F10: commands
+
+Amethyst | Crystal | H4.0 T1.0 | rank 1
+ID: Amethyst
+Price coefficient: 0.045
+Physical: 1.0  Acid: 0.5
+Awareness growth: 0.0
+850.0 F: EMineralHeatEffect::Convert 0.0 Citrine
+Modifier: MaterialGain EModifierOperation::Multiply 1.02
+
+Mock UE4SS catalogue and command tests passed
+Discovery v2 metadata crowd-out, per-class caps, signature and instance tests passed
+Numeric enum labels passed
+Minerals 163/163, modifiers 86/86
+0 validation issues; 0 localisation notes
+Checked IDs, selected numeric/boolean properties, nested colour/optics/explosion fields, heat/habit counts, modifier keys/values. Not exhaustive or gameplay validation.
+Minerals 163/163, modifiers 86/86
+0 validation issues; 0 localisation notes
+Checked IDs, selected numeric/boolean properties, nested colour/optics/explosion fields, heat/habit counts, modifier keys/values. Not exhaustive or gameplay validation.

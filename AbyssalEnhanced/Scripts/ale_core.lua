@@ -97,10 +97,12 @@ function M.search(rows,q,opts)
     table.sort(out,function(a,b) local x,y=M.name(a):lower(),M.name(b):lower(); if x==y then return a.id<b.id end; return x<y end); return out
 end
 function M.line(r) return string.format('%s | %s | H%s T%s | rank %s',M.name(r),M.family(r),tostring(r.Hardness or '?'),tostring(r.Toughness or '?'),tostring(r.GemRank or '?')) end
+local heatTypes={[0]='Disintegrate',[1]='Set toughness',[2]='Set hardness',[3]='Set physical efficiency',[4]='Convert',[5]='Decompose'}
+local modifierTypes={[0]='Add',[1]='Multiply'}
 function M.detail(r,mods)
     local s={M.line(r),'ID: '..r.id,'Price coefficient: '..tostring(r.Price or '?'),'Physical: '..tostring(r.PhysicalMultiplier or '?')..'  Acid: '..tostring(r.AcidMultiplier or '?'),'Awareness growth: '..tostring(r.AwarenessGrowth or '?')}
-    if r.HeatStages then for _,stage in ipairs(r.HeatStages) do for _,e in ipairs(stage.Effects or {}) do s[#s+1]=string.format('%s F: %s %s %s',tostring(stage.TemperatureF),tostring(e.Type),tostring(e.Value),tostring(e.TargetMineral or '')) end end end
-    local m=mods and mods[r.id]; if m then for _,e in ipairs(m.Modifiers or {}) do s[#s+1]=string.format('Modifier: %s %s %s',tostring(e.Key),tostring(e.Value.Operation),tostring(e.Value.Value)) end end
+    if r.HeatStages then for _,stage in ipairs(r.HeatStages) do for _,e in ipairs(stage.Effects or {}) do s[#s+1]=string.format('%s F: %s %s %s',tostring(stage.TemperatureF),tostring(heatTypes[e.Type] or e.Type),tostring(e.Value),tostring(e.TargetMineral or '')) end end end
+    local m=mods and mods[r.id]; if m then for _,e in ipairs(m.Modifiers or {}) do s[#s+1]=string.format('Modifier: %s %s %s',tostring(e.Key),tostring(modifierTypes[e.Value.Operation] or e.Value.Operation),tostring(e.Value.Value)) end end
     return table.concat(s,'\n')
 end
 return M

@@ -37,6 +37,8 @@ function M.open(s)
         border:SetPadding({Left=18,Top=14,Right=18,Bottom=14})
         local text=create(get('/Script/UMG.TextBlock'),tree); M.text=text
         border:SetContent(text); text:SetText(FText(s))
+        -- Optional API: keep proven overlay even if wrap is unavailable.
+        pcall(function() text:SetAutoWrapText(true) end)
         text:SetColorAndOpacity({SpecifiedColor={R=0.93,G=0.93,B=0.93,A=1},ColorUseRule=0})
         widget:SetVisibility(3) -- HitTestInvisible; no mouse capture.
         widget:AddToViewport(1000)
