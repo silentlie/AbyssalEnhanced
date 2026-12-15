@@ -92,7 +92,14 @@ function M.active() return session~=nil end
 function M.close()
     local s=session; session=nil
     if not s then return true end
-    if s.ready then remembered=Config.get().rememberFilters and Model.snapshot(s.model) or nil end
+    if s.ready then
+        if Config.get().rememberFilters then
+            -- Capture the latest edit even if close precedes the search debounce.
+            local ok,q=pcall(function() return C.scalar(s.input:GetText()) end)
+            if ok and type(q)=='string' then s.model.query=q end
+            remembered=Model.snapshot(s.model)
+        else remembered=nil end
+    end
     local errors={}
     local function attempt(fn) local ok,e=pcall(fn); if not ok then errors[#errors+1]=tostring(e) end end
     if s.timer then attempt(function() CancelDelayedAction(s.timer) end) end
