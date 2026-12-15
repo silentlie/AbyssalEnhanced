@@ -83,4 +83,47 @@ function M.line(r)
     if not ore or ore=='' or ore=='Gem name placeholder' then ore=short(r.oreAsset) end
     return string.format('%s | %s | %s\n%s / %s | %s\nPool: %s',r.mineral,ore,gate,short(r.owner),r.line or 'Direct',short(r.oreAsset),r.pool)
 end
+-- Display-only translations; retain raw asset IDs in the underlying result/export.
+local merchants={
+    ['OreMerchant_水晶商人']='Crystal Merchant',
+    ['OreMerchant_考古学者']='Archaeologist',
+    ['OreMerchant_集市商人']='Market Merchant',
+    ['OreMerchant_矿工代表']='Miners Representative',
+    ['OreMerchant_玉石与颜料商人']='Jade & Pigment Merchant',
+    ['OreMerchant_神秘商人']='Mystery Merchant',
+    ['OreMerchant_赌石商人']='Gambling Stone Merchant',
+    ['OreMerchant_宝石饲育者']='Gem Breeder',
+    ['OreMerchant_矿权继承人']='Mining Rights Heir',
+    ['OreMerchant_特许供货代表']='Licensed Supply Representative',
+    ['OreMerchant_信鼠训练师']='Rat Trainer',
+    ['OreMerchant_侵入体清除工头']='Intrusion Removal Foreman',
+    ['OreMerchant_清垢工']='Scale Cleaner',
+    ['OreMerchant_俱乐部供货人']='Club Supplier',
+    ['OreMerchant_通气管样本中间人']='Vent Sample Broker'
+}
+local oreKinds={
+    ['晶洞']='Geode',['晶洞_考古']='Archaeology Geode',
+    ['小粒']='Small Gem Ore',['小粒_考古']='Archaeology Small Gem Ore',
+    ['小粒_神秘']='Mystery Small Gem Ore',
+    ['贵金属']='Precious Metal Ore',['类玉']='Jade-like Ore',
+    ['类玉_考古']='Archaeology Jade-like Ore',['绿碧玺']='Verdelite Ore',
+    ['绿碧玺_考古']='Archaeology Verdelite Ore',['榴石']='Garnet Ore',
+    ['颜料矿石']='Pigment Ore',['赌石']='Gambling Stone'
+}
+function M.oreLabel(r)
+    local asset=short(r.oreAsset)
+    local rank,kind=asset:match('^Ore_R(%d+)_(.+))
+    if rank and oreKinds[kind] then return 'R'..rank..' '..oreKinds[kind] end
+    if r.ore and r.ore~='' and r.ore~='Gem name placeholder' and not r.ore:find('[\128-\255]') then
+        return r.ore..(rank and (' (R'..rank..')') or '')
+    end
+    return asset
+end
+function M.compact(r)
+    local owner=short(r.owner)
+    local gate=r.kind=='direct' and 'Direct / licence ?' or
+        ('L'..tostring(r.level or '?')..(r.eligible and ' OK' or ' not verified'))
+    local line=(r.line or 'Direct'):gsub('Supply Line ','Supply ')
+    return string.format('%s | %s | %s\n  %s / %s',r.mineral,M.oreLabel(r),gate,merchants[owner] or owner,line)
+end
 return M

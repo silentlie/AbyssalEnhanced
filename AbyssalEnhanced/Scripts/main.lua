@@ -3,9 +3,10 @@ local R=require('ale_runtime')
 local UI=require('ale_ui')
 local T=require('ale_sources')
 local W=require('ale_where')
-local version='0.0.5'
+local version='0.0.6'
 local sourceData=nil; local sourceResults={}; local sourceLicence=nil
-local data=nil; local results={}; local mods={}; local page=1; local perPage=10
+local data=nil; local results={}; local mods={}; local page=1; local perPage=7
+local selected=1; local listPage=1
 local mode='list'; local query=''; local detail=nil
 local function log(s) print('[AbyssalEnhanced] '..tostring(s)..'\n') end
 local function emit(s,out)
@@ -19,18 +20,22 @@ local function refresh()
 end
 local function ensure() if not data then refresh() end end
 local function render()
-    local lines={'ABYSSAL LAPIDARY ENHANCED  '..version,'Read-only | Experimental overlay | F8 closes','F6 / F7: previous / next page; F10: commands',''}
+    local lines={'ABYSSAL ENHANCED '..version..' | F8 close','F2 catalogue | F3 sources | F4/F5 select','F6/F7 page | Ctrl+F3 all | Ctrl+F4 details',''}
     if mode=='sources' then
-        local count=#sourceResults; local max=math.max(1,math.ceil(count/4)); page=math.max(1,math.min(page,max))
+        local count=#sourceResults; local max=math.max(1,math.ceil(count/3)); page=math.max(1,math.min(page,max))
         lines[#lines+1]=string.format('%s | Licence %s | %d matches | %d/%d',query,tostring(sourceLicence or '?'),count,page,max)
-        lines[#lines+1]='Pool candidates only. Stock/reputation not checked.'
-        for i=(page-1)*4+1,math.min(page*4,count) do lines[#lines+1]=W.line(sourceResults[i]) end
+        lines[#lines+1]='Candidates only; stock/reputation unverified.'
+        for i=(page-1)*3+1,math.min(page*3,count) do lines[#lines+1]=W.compact(sourceResults[i]) end
         if count==0 then lines[#lines+1]='No matching supply lines in captured pools. Not proof of absence.' end
-    elseif mode=='detail' and detail then lines[#lines+1]=C.detail(detail,mods)
+    elseif mode=='detail' and detail then
+        local fields={}; for line in C.detail(detail,mods):gmatch('[^\n]+') do fields[#fields+1]=line end
+        local max=math.max(1,math.ceil(#fields/6)); page=math.max(1,math.min(page,max))
+        lines[#lines+1]=string.format('Details | %d/%d',page,max)
+        for i=(page-1)*6+1,math.min(page*6,#fields) do lines[#lines+1]=fields[i] end
     else
         local max=math.max(1,math.ceil(#results/perPage)); page=math.max(1,math.min(page,max))
         lines[#lines+1]=string.format('%d results | page %d/%d | %s',#results,page,max,query=='' and 'All visible gems' or query)
-        for i=(page-1)*perPage+1,math.min(page*perPage,#results) do lines[#lines+1]=C.line(results[i]) end
+        for i=(page-1)*perPage+1,math.min(page*perPage,#results) do lines[#lines+1]=(i==selected and '> ' or '  ')..C.line(results[i]) end
         if #results==0 then lines[#lines+1]='No matching records (or incomplete runtime data).' end
     end
     return table.concat(lines,'\n')
@@ -40,7 +45,7 @@ local function show(out)
     if UI.visible() then UI.update(s) end
 end
 local function search(q,opts)
-    ensure(); query=q or ''; results=C.search(data.minerals,query,opts or {gems=true}); page=1; mode='list'; detail=nil
+    ensure(); query=q or ''; results=C.search(data.minerals,query,opts or {gems=true}); page=1; selected=1; listPage=1; mode='list'; detail=nil
 end
 local function defaultSearch() search('',{gems=true}) end
 local function status(out)
@@ -63,10 +68,14 @@ ale_gems [name]          Search visible gemstones only
 ale_family <family>      Exact material family, e.g. Crystal or NobleCrystal
 ale_info <name or id>    Mineral details, heat stages and modifiers
 ale_next / ale_prev      Page results
+F2                       Return to gemstone catalogue
+F3 / Ctrl+F3             Find sources for selected gemstone / all licences
+F4 / F5                  Previous / next gemstone (catalogue)
+Ctrl+F4                  Details for selected gemstone
 ale_ui                   Explicitly enable/test UMG overlay (experimental)
 ale_close                Remove overlay
 ale_ui_off               Remove and disable overlay
-F8                       Toggle overlay if enabled; otherwise log results
+F8                       Open or close overlay
 F6 / F7                  Previous / next page while overlay is visible
 Ctrl+F9                  Export runtime data
 ]]
@@ -95,6 +104,7 @@ local function where(a,o,all)
     if not all and type(level)~='number' then emit('Licence unavailable. Load workshop or use ale_where_all.',o); return end
     if not sourceData then sourceData=T.sources() end
     sourceResults=W.find(sourceData,rows,level,all)
+    if mode=='list' then listPage=page end
     sourceLicence=level; query=q; mode='sources'; page=1; detail=nil
     show(o)
     if not UI.visible() then emit('Use ale_ui to display results, F6/F7 to page.',o) end
@@ -114,9 +124,18 @@ commands.ale_info=function(a,o)
     if exact then detail=exact; mode='detail'; show(o); return end
     search(q,{}); if #results==1 then detail=results[1]; mode='detail' end; show(o)
 end
-commands.ale_next=function(_,o) if mode=='detail' then mode='list' else page=page+1 end; show(o) end
-commands.ale_prev=function(_,o) if mode=='detail' then mode='list' else page=page-1 end; show(o) end
-commands.ale_ui=function(_,o) ensure(); if #results==0 and query=='' then defaultSearch() end; UI.enabled=true; UI.open(render()); emit('Experimental overlay enabled. F8 toggles it.',o) end
+local function changePage(delta,o)
+    page=page+delta
+    if mode=='list' then
+        page=math.max(1,math.min(page,math.max(1,math.ceil(#results/perPage))))
+        selected=math.min(#results,(page-1)*perPage+1)
+        listPage=page
+    end
+    show(o)
+end
+commands.ale_next=function(_,o) changePage(1,o) end
+commands.ale_prev=function(_,o) changePage(-1,o) end
+commands.ale_ui=function(_,o) ensure(); if mode=='list' and #results==0 and query=='' then defaultSearch() end; UI.enabled=true; UI.open(render()); emit('Experimental overlay enabled. F8 toggles it.',o) end
 commands.ale_close=function(_,o) UI.close(); emit('Overlay closed',o) end
 commands.ale_ui_off=function(_,o) UI.close(); UI.enabled=false; emit('Overlay disabled for this session',o) end
 for name,fn in pairs(commands) do
@@ -130,11 +149,36 @@ end
 -- No game access on initialisation. No background scans or gameplay hooks.
 key(Key.F8,function()
     if UI.visible() then UI.close(); return end
-    ensure(); if #results==0 and query=='' then defaultSearch() end
-    if UI.enabled then UI.open(render()) else show(); log('Use F10 console: ale_ui to opt in to UMG test.') end
+    ensure(); if mode=='list' and #results==0 and query=='' then defaultSearch() end
+    UI.enabled=true; UI.open(render())
 end)
+local function catalogue()
+    if not UI.visible() then return end
+    defaultSearch()
+    show()
+end
+local function selectDelta(delta)
+    if not UI.visible() or mode~='list' or #results==0 then return end
+    selected=math.max(1,math.min(#results,selected+delta))
+    page=math.floor((selected-1)/perPage)+1; listPage=page
+    show()
+end
+local function selectedSources(all)
+    if not UI.visible() or mode~='list' or not results[selected] then return end
+    where({results[selected].id},nil,all)
+end
+key(Key.F2,catalogue)
+key(Key.F3,function() selectedSources(false) end)
+key(Key.F3,function() selectedSources(true) end,{ModifierKey.CONTROL})
+key(Key.F4,function() selectDelta(-1) end)
+key(Key.F5,function() selectDelta(1) end)
+key(Key.F4,function()
+    if UI.visible() and mode=='list' and results[selected] then
+        detail=results[selected]; mode='detail'; page=1; show()
+    end
+end,{ModifierKey.CONTROL})
 key(Key.F6,function() if UI.visible() then commands.ale_prev({}) end end)
 key(Key.F7,function() if UI.visible() then commands.ale_next({}) end end)
 key(Key.F9,function() commands.ale_export({}) end,{ModifierKey.CONTROL})
-if type(RegisterLoadMapPreHook)=='function' then RegisterLoadMapPreHook(function() guard(function() UI.close(); data=nil; sourceData=nil; sourceResults={}; sourceLicence=nil; results={}; mods={}; query=''; detail=nil; mode='list'; page=1 end) end) end
+if type(RegisterLoadMapPreHook)=='function' then RegisterLoadMapPreHook(function() guard(function() UI.close(); data=nil; sourceData=nil; sourceResults={}; sourceLicence=nil; results={}; mods={}; query=''; detail=nil; mode='list'; page=1; selected=1; listPage=1 end) end) end
 log('v'..version..' loaded; read-only. Open game console (F10), type ale_help. No automation enabled.')
