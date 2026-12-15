@@ -1,0 +1,12 @@
+AbyssalEnhanced/output/*
+!AbyssalEnhanced/output/.keep
+__pycache__/
+*.usmap
+*.uasset
+*.pak
+*.utoc
+*.ucas
+*.sav
+*.dll
+*.exe
+DT_*.json

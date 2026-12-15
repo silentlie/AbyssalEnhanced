@@ -1,0 +1,12 @@
+local C=require('ale_core')
+local r=C.mineral('Amethyst',{MineralName={LocalizedString='Amethyst'},GemRank=1,bHideInCodex=false,Hardness=4,Toughness=1,OreAsMaterial={ObjectPath='/Game/Material_Crystal.0'},HeatStages={{StageId=0,TemperatureF=850,Effects={{Type='Convert',TargetMineral='Citrine',Value=0}}}},CrystalHabits={}})
+assert(r.MineralName=='Amethyst' and r.bHideInCodex==false and r.HeatStages[1].Effects[1].Value==0)
+assert(C.family(r)=='Crystal')
+local r2={id='Rutile',MineralName='Rutile',bHideInCodex=false,GemRank=2,OreAsMaterial='/Game/Material_NobleCrystal.0'}
+assert(#C.search({r,r2},'',{family='Crystal'})==1)
+assert(#C.search({r,r2},'ameth',{gems=true})==1)
+assert(#C.search({r,r2,{id='Hidden',bHideInCodex=true,GemRank=1}},'',{gems=true})==2)
+assert(C.json(C.array())=='[]' and C.json({})=='{}' and C.json({a=false,b=0})=='{"a":false,"b":0}')
+assert(C.json('a\n"\\')=='"a\\n\\"\\\\"')
+assert(C.detail(r,{}):find('850 F',1,true))
+print('Core tests passed')

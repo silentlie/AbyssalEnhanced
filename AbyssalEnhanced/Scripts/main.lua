@@ -1,0 +1,96 @@
+local C=require('ale_core')
+local R=require('ale_runtime')
+local UI=require('ale_ui')
+local version='0.0.1'
+local data=nil; local results={}; local mods={}; local page=1; local perPage=10
+local mode='list'; local query=''; local detail=nil
+local function log(s) print('[AbyssalEnhanced] '..tostring(s)..'\n') end
+local function emit(s,out)
+    log(s); if out then pcall(function() out:Log(tostring(s)) end) end
+end
+local function guard(fn,out)
+    local ok,err=pcall(fn); if not ok then emit('ERROR: '..tostring(err),out) end
+end
+local function refresh()
+    data=R.catalogue(); mods={}; for _,m in ipairs(data.modifiers) do mods[m.id]=m end
+end
+local function ensure() if not data then refresh() end end
+local function render()
+    local lines={'ABYSSAL LAPIDARY ENHANCED  '..version,'Read-only | Experimental overlay | F8 closes','F6 / F7: previous / next page; F10: commands',''}
+    if mode=='detail' and detail then lines[#lines+1]=C.detail(detail,mods)
+    else
+        local max=math.max(1,math.ceil(#results/perPage)); page=math.max(1,math.min(page,max))
+        lines[#lines+1]=string.format('%d results | page %d/%d | %s',#results,page,max,query=='' and 'All visible gems' or query)
+        for i=(page-1)*perPage+1,math.min(page*perPage,#results) do lines[#lines+1]=C.line(results[i]) end
+        if #results==0 then lines[#lines+1]='No matching records (or incomplete runtime data).' end
+    end
+    return table.concat(lines,'\n')
+end
+local function show(out)
+    local s=render(); emit(s,out)
+    if UI.visible() then UI.update(s) end
+end
+local function search(q,opts)
+    ensure(); query=q or ''; results=C.search(data.minerals,query,opts or {gems=true}); page=1; mode='list'; detail=nil
+end
+local function defaultSearch() search('',{gems=true}) end
+local function status(out)
+    if not data then emit('Ready. Use ale_export or ale_find to load data. UI test: ale_ui.',out); return end
+    local d=data.diagnostics
+    emit(string.format('Mineral rows %d | visible %d | gems %d | modifier rows %d | missing fields %d | row errors %d | modifier errors %d',#data.minerals,d.visible,d.gems,#data.modifiers,#d.missingRequiredFields,#d.rowErrors,#d.modifierErrors),out)
+end
+local help=[[
+ale_help                 Show commands
+ale_status               Show current read status
+ale_export               Refresh tables, write JSON snapshot
+ale_discover             Dump loaded game object/class metadata (may hitch)
+ale_find [name]          Search visible minerals and gems
+ale_gems [name]          Search visible gemstones only
+ale_family <family>      Exact material family, e.g. Crystal or NobleCrystal
+ale_info <name or id>    Mineral details, heat stages and modifiers
+ale_next / ale_prev      Page results
+ale_ui                   Explicitly enable/test UMG overlay (experimental)
+ale_close                Remove overlay
+ale_ui_off               Remove and disable overlay
+F8                       Toggle overlay if enabled; otherwise log results
+F6 / F7                  Previous / next page while overlay is visible
+Ctrl+F9                  Export runtime data
+]]
+local commands={}
+commands.ale_help=function(_,o) emit(help,o) end
+commands.ale_status=function(_,o) status(o) end
+commands.ale_export=function(_,o) refresh(); local p=R.write('runtime-minerals',data); status(o); emit('Export: '..p,o) end
+commands.ale_discover=function(_,o) local d=R.discover(); local p=R.write('discovery',d); emit(string.format('Discovery: %d objects, %d classes | %s',#d.objects,#d.classes,p),o) end
+commands.ale_find=function(a,o) search(table.concat(a,' '),{}); show(o) end
+commands.ale_gems=function(a,o) search(table.concat(a,' '),{gems=true}); show(o) end
+commands.ale_family=function(a,o) assert(#a>0,'Usage: ale_family Crystal'); search('',{family=table.concat(a,' ')}); query='Family: '..table.concat(a,' '); show(o) end
+commands.ale_info=function(a,o)
+    ensure(); local q=table.concat(a,' '):lower(); assert(q~='','Usage: ale_info Amethyst')
+    local exact=nil; for _,r in ipairs(data.minerals) do if r.id:lower()==q or C.name(r):lower()==q then exact=r; break end end
+    if exact then detail=exact; mode='detail'; show(o); return end
+    search(q,{}); if #results==1 then detail=results[1]; mode='detail' end; show(o)
+end
+commands.ale_next=function(_,o) if mode=='detail' then mode='list' else page=page+1 end; show(o) end
+commands.ale_prev=function(_,o) if mode=='detail' then mode='list' else page=page-1 end; show(o) end
+commands.ale_ui=function(_,o) ensure(); if #results==0 and query=='' then defaultSearch() end; UI.enabled=true; UI.open(render()); emit('Experimental overlay enabled. F8 toggles it.',o) end
+commands.ale_close=function(_,o) UI.close(); emit('Overlay closed',o) end
+commands.ale_ui_off=function(_,o) UI.close(); UI.enabled=false; emit('Overlay disabled for this session',o) end
+for name,fn in pairs(commands) do
+    RegisterConsoleCommandHandler(name,function(_,params,out) guard(function() fn(params or {},out) end,out); return true end)
+end
+local function onThread(fn) ExecuteInGameThread(function() guard(fn) end) end
+local function key(k,fn,modsKey)
+    local cb=function() onThread(fn) end
+    if modsKey then RegisterKeyBind(k,modsKey,cb) else RegisterKeyBind(k,cb) end
+end
+-- No game access on initialisation. No background scans or gameplay hooks.
+key(Key.F8,function()
+    if UI.visible() then UI.close(); return end
+    ensure(); if #results==0 and query=='' then defaultSearch() end
+    if UI.enabled then UI.open(render()) else show(); log('Use F10 console: ale_ui to opt in to UMG test.') end
+end)
+key(Key.F6,function() if UI.visible() then commands.ale_prev({}) end end)
+key(Key.F7,function() if UI.visible() then commands.ale_next({}) end end)
+key(Key.F9,function() commands.ale_export({}) end,{ModifierKey.CONTROL})
+if type(RegisterLoadMapPreHook)=='function' then RegisterLoadMapPreHook(function() guard(function() UI.close(); data=nil; results={}; mods={}; query=''; detail=nil; mode='list'; page=1 end) end) end
+log('v'..version..' loaded; read-only. Open game console (F10), type ale_help. No automation enabled.')
