@@ -2,7 +2,9 @@ local C=require('ale_core')
 local R=require('ale_runtime')
 local UI=require('ale_ui')
 local T=require('ale_sources')
-local version='0.0.4'
+local W=require('ale_where')
+local version='0.0.5'
+local sourceData=nil; local sourceResults={}; local sourceLicence=nil
 local data=nil; local results={}; local mods={}; local page=1; local perPage=10
 local mode='list'; local query=''; local detail=nil
 local function log(s) print('[AbyssalEnhanced] '..tostring(s)..'\n') end
@@ -18,7 +20,13 @@ end
 local function ensure() if not data then refresh() end end
 local function render()
     local lines={'ABYSSAL LAPIDARY ENHANCED  '..version,'Read-only | Experimental overlay | F8 closes','F6 / F7: previous / next page; F10: commands',''}
-    if mode=='detail' and detail then lines[#lines+1]=C.detail(detail,mods)
+    if mode=='sources' then
+        local count=#sourceResults; local max=math.max(1,math.ceil(count/4)); page=math.max(1,math.min(page,max))
+        lines[#lines+1]=string.format('%s | Licence %s | %d matches | %d/%d',query,tostring(sourceLicence or '?'),count,page,max)
+        lines[#lines+1]='Pool candidates only. Stock/reputation not checked.'
+        for i=(page-1)*4+1,math.min(page*4,count) do lines[#lines+1]=W.line(sourceResults[i]) end
+        if count==0 then lines[#lines+1]='No matching supply lines in captured pools. Not proof of absence.' end
+    elseif mode=='detail' and detail then lines[#lines+1]=C.detail(detail,mods)
     else
         local max=math.max(1,math.ceil(#results/perPage)); page=math.max(1,math.min(page,max))
         lines[#lines+1]=string.format('%d results | page %d/%d | %s',#results,page,max,query=='' and 'All visible gems' or query)
@@ -47,6 +55,9 @@ ale_export               Refresh tables, write JSON snapshot
 ale_discover             Dump loaded game object/class metadata (may hitch)
 ale_sources              Export loaded merchant supply lines and ore references
 ale_player               Read workshop licence and quest array diagnostics
+ale_where <gem>          Find pool candidates within your current licence
+ale_where_all <gem>      Include locked supply lines and direct merchant candidates
+ale_sources_refresh      Refresh cached source definitions
 ale_find [name]          Search visible minerals and gems
 ale_gems [name]          Search visible gemstones only
 ale_family <family>      Exact material family, e.g. Crystal or NobleCrystal
@@ -65,12 +76,34 @@ commands.ale_status=function(_,o) status(o) end
 commands.ale_export=function(_,o) refresh(); local p=R.write('runtime-minerals',data); status(o); emit('Export: '..p,o) end
 commands.ale_discover=function(_,o) local d=R.discover(); local p=R.write('discovery',d); emit(string.format('Discovery v2: %d visited, %d instances, %d assets, %d classes, %d structs | %s',d.visited,#d.instances,#d.assets,#d.classes,#d.structs,p),o) end
 commands.ale_sources=function(_,o)
-    local d=T.sources(); local p=R.write('runtime-sources',d)
+    local d=T.sources(); sourceData=d; local p=R.write('runtime-sources',d)
     emit(string.format('Sources: %d merchants | %d lines | %d ore references | %d diagnostics | %s',#d.merchants,#d.lines,#d.ores,#d.errors,p),o)
 end
 commands.ale_player=function(_,o)
     local d=T.player(); local p=R.write('runtime-player',d)
     emit('Player: licence='..tostring(d.licenseLevel or 'unavailable')..' | quest records='..tostring(d.questRecords or 'unavailable')..' | '..p,o)
+end
+local function where(a,o,all)
+    local q=table.concat(a,' '); assert(q~='','Usage: ale_where Amethyst')
+    ensure()
+    local rows=C.search(data.minerals,q,{})
+    for _,r in ipairs(rows) do
+        if r.id:lower()==q:lower() or C.name(r):lower()==q:lower() then rows={r}; break end
+    end
+    if #rows==0 then emit('No visible mineral matches '..q,o); return end
+    local player=T.player(); local level=player.licenseLevel
+    if not all and type(level)~='number' then emit('Licence unavailable. Load workshop or use ale_where_all.',o); return end
+    if not sourceData then sourceData=T.sources() end
+    sourceResults=W.find(sourceData,rows,level,all)
+    sourceLicence=level; query=q; mode='sources'; page=1; detail=nil
+    show(o)
+    if not UI.visible() then emit('Use ale_ui to display results, F6/F7 to page.',o) end
+end
+commands.ale_where=function(a,o) where(a,o,false) end
+commands.ale_where_all=function(a,o) where(a,o,true) end
+commands.ale_sources_refresh=function(_,o)
+    sourceData=T.sources()
+    emit('Source definitions refreshed: '..#sourceData.ores..' ores. Run ale_where again.',o)
 end
 commands.ale_find=function(a,o) search(table.concat(a,' '),{}); show(o) end
 commands.ale_gems=function(a,o) search(table.concat(a,' '),{gems=true}); show(o) end
@@ -103,5 +136,5 @@ end)
 key(Key.F6,function() if UI.visible() then commands.ale_prev({}) end end)
 key(Key.F7,function() if UI.visible() then commands.ale_next({}) end end)
 key(Key.F9,function() commands.ale_export({}) end,{ModifierKey.CONTROL})
-if type(RegisterLoadMapPreHook)=='function' then RegisterLoadMapPreHook(function() guard(function() UI.close(); data=nil; results={}; mods={}; query=''; detail=nil; mode='list'; page=1 end) end) end
+if type(RegisterLoadMapPreHook)=='function' then RegisterLoadMapPreHook(function() guard(function() UI.close(); data=nil; sourceData=nil; sourceResults={}; sourceLicence=nil; results={}; mods={}; query=''; detail=nil; mode='list'; page=1 end) end) end
 log('v'..version..' loaded; read-only. Open game console (F10), type ale_help. No automation enabled.')
