@@ -3,7 +3,7 @@ local R=require('ale_runtime')
 local UI=require('ale_ui')
 local T=require('ale_sources')
 local W=require('ale_where')
-local version='0.1.0'
+local version='1.0.0-beta.1'
 local modmenuTrial=nil
 local interactive=nil
 local sourceData=nil; local sourceResults={}; local sourceLicence=nil
@@ -77,6 +77,8 @@ Ctrl+F4                  Details for selected gemstone
 ale_ui                   Open keyboard overlay
 F1                       Open/close experimental mouse catalogue in workshop
 ale_modmenu              Optional ModMenu settings (F11, separate install)
+ale_requests / ale_inventory / ale_facets / ale_tools   Export read-only snapshots
+ale_native_colour <record> <condition> confirm         Experimental native colour probe
 ale_close                Remove overlay
 ale_ui_off               Remove and disable overlay
 F8                       Open or close overlay
@@ -151,6 +153,15 @@ commands.ale_modmenu=function(_,o)
     modmenuTrial=require('ale_modmenu_trial')
     local ok,err=modmenuTrial.open(function() return UI.visible() or (interactive and interactive.active()) end)
     if not ok then emit('ModMenu settings unavailable: '..tostring(err)..'; F1/F8 still available.',o) end
+end
+commands.ale_requests=function(_,o) local d=require('ale_live').requests(); emit('Requests: '..R.write('runtime-requests',d),o) end
+commands.ale_inventory=function(_,o) local d=require('ale_live').inventory(); emit('Inventory: '..R.write('runtime-inventory',d),o) end
+commands.ale_facets=function(_,o) local d=require('ale_live').facets(); emit('Facets: '..R.write('runtime-facets',d),o) end
+commands.ale_tools=function(_,o) local d=require('ale_live').tools(); emit('Tools: '..R.write('runtime-tools',d),o) end
+commands.ale_native_colour=function(a,o)
+    assert(a[3]=='confirm','Experimental native struct call: ale_native_colour <record> <condition> confirm. Save first. Not full request matching.')
+    local d=require('ale_live').nativeColour(tonumber(a[1]),tonumber(a[2]))
+    emit('Native colour probe: '..R.write('runtime-native-colour',d)..' | '..#d.rows..' results | '..#d.errors..' diagnostics',o)
 end
 for name,fn in pairs(commands) do
     RegisterConsoleCommandHandler(name,function(_,params,out) guard(function() fn(params or {},out) end,out); return true end)

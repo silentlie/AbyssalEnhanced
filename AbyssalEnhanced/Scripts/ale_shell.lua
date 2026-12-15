@@ -1,12 +1,13 @@
--- Shared application navigation. Only the catalogue and settings are implemented.
+-- Shared application navigation. Functional read-only pages.
 local W=require('ale_widgets')
 local M={}
 M.pages={
     {id='catalogue',label='Catalogue'},
-    {id='commissions',label='Commissions',note='Planned v0.3.0: live request conditions and exact game colour matching.'},
-    {id='inventory',label='Inventory',note='Planned v0.4.0: live inventory and merchant stock.'},
-    {id='extraction',label='Extraction',note='Planned v0.5.0: extraction planning. No automatic tool actions.'},
-    {id='faceting',label='Faceting',note='Planned v0.6.0: facet and jewellery analysis.'},
+    {id='commissions',label='Commissions'},
+    {id='inventory',label='Inventory'},
+    {id='extraction',label='Extraction'},
+    {id='faceting',label='Faceting'},
+    {id='automation',label='Batch plans'},
     {id='settings',label='Settings'}
 }
 function M.mount(s,page)
@@ -31,9 +32,10 @@ function M.build(s)
     s.pages={}; s.navLabels={}; s.navNames={}
     for i,page in ipairs(M.pages) do
         local id=page.id
-        local x=0.08+(i-1)*0.14
+        local width=0.84/#M.pages
+        local x=0.08+(i-1)*width
         local btn,label=W.button(s,page.label,function() M.show(s,id) end)
-        W.place(s,btn,x,0.135,x+0.14,0.185)
+        W.place(s,btn,x,0.135,x+width,0.185)
         s.navLabels[id]=label; s.navNames[id]=page.label
     end
     s.placeholder=W.text(s,'')

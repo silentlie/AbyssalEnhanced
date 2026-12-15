@@ -13,3 +13,6 @@
 | 1.0.0 | Stable public release | Planned |
 
 Release gates: passing CI, in-game validation of native APIs and input lifecycle, documented known limits. Planned pages display explicit unavailable messages and perform no gameplay reads or actions. Do not infer commission rules, prices, or occurrence probability from unrelated data. Prioritise validated gameplay functions over cosmetic rewrites.
+
+## Integrated beta
+1.0.0-beta.1 combines usable read-only foundations for all planned pages in one test build. It does not mark 0.2–0.7 scope complete: native full commission matching, inventory storage/live stock, precise extraction and faceting formulas, and actual gameplay automation remain open. Stable 1.0.0 requires successful in-game acceptance. See TESTING-BETA.md.
