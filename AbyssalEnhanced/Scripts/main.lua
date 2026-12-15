@@ -1,7 +1,8 @@
 local C=require('ale_core')
 local R=require('ale_runtime')
 local UI=require('ale_ui')
-local version='0.0.2'
+local T=require('ale_sources')
+local version='0.0.3'
 local data=nil; local results={}; local mods={}; local page=1; local perPage=10
 local mode='list'; local query=''; local detail=nil
 local function log(s) print('[AbyssalEnhanced] '..tostring(s)..'\n') end
@@ -44,6 +45,8 @@ ale_help                 Show commands
 ale_status               Show current read status
 ale_export               Refresh tables, write JSON snapshot
 ale_discover             Dump loaded game object/class metadata (may hitch)
+ale_sources              Export loaded merchant supply lines and ore references
+ale_player               Read workshop licence and quest array diagnostics
 ale_find [name]          Search visible minerals and gems
 ale_gems [name]          Search visible gemstones only
 ale_family <family>      Exact material family, e.g. Crystal or NobleCrystal
@@ -61,6 +64,14 @@ commands.ale_help=function(_,o) emit(help,o) end
 commands.ale_status=function(_,o) status(o) end
 commands.ale_export=function(_,o) refresh(); local p=R.write('runtime-minerals',data); status(o); emit('Export: '..p,o) end
 commands.ale_discover=function(_,o) local d=R.discover(); local p=R.write('discovery',d); emit(string.format('Discovery v2: %d visited, %d instances, %d assets, %d classes, %d structs | %s',d.visited,#d.instances,#d.assets,#d.classes,#d.structs,p),o) end
+commands.ale_sources=function(_,o)
+    local d=T.sources(); local p=R.write('runtime-sources',d)
+    emit(string.format('Sources: %d merchants | %d lines | %d ore references | %d diagnostics | %s',#d.merchants,#d.lines,#d.ores,#d.errors,p),o)
+end
+commands.ale_player=function(_,o)
+    local d=T.player(); local p=R.write('runtime-player',d)
+    emit('Player: licence='..tostring(d.licenseLevel or 'unavailable')..' | quest records='..tostring(d.questRecords or 'unavailable')..' | '..p,o)
+end
 commands.ale_find=function(a,o) search(table.concat(a,' '),{}); show(o) end
 commands.ale_gems=function(a,o) search(table.concat(a,' '),{gems=true}); show(o) end
 commands.ale_family=function(a,o) assert(#a>0,'Usage: ale_family Crystal'); search('',{family=table.concat(a,' ')}); query='Family: '..table.concat(a,' '); show(o) end
