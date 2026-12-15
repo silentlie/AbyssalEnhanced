@@ -1,17 +1,20 @@
 -- Pure catalogue state. Filters are exact; availability means licence-only pool evidence.
 local C=require('ale_core')
 local W=require('ale_where')
+local P=require('ale_presentation')
 local M={}
 function M.new(rows,mods,licence,getSources)
-    local s={rows=rows,mods=mods,licence=licence,getSources=getSources,query='',family='',rank=0,available=false,selected=nil}
-    s.families={''}; s.ranks={0}
-    local seenF,seenR={},{}
+    local s={rows=rows,mods=mods,licence=licence,getSources=getSources,query='',family='',rank=0,available=false,selected=nil,colour='',sort='Name'}
+    s.families={''}; s.ranks={0}; s.colours={''}; s.sorts={'Name','Rank','Hardness','Toughness','Price','Acid'}
+    local seenF,seenR,seenC={},{},{}
     for _,r in ipairs(C.search(rows,'',{gems=true})) do
         local f=C.family(r)
         if f~='' and not seenF[f] then seenF[f]=true; s.families[#s.families+1]=f end
+        local colour=P.colour(r)
+        if not seenC[colour] then seenC[colour]=true; s.colours[#s.colours+1]=colour end
         if not seenR[r.GemRank] then seenR[r.GemRank]=true; s.ranks[#s.ranks+1]=r.GemRank end
     end
-    table.sort(s.families); table.sort(s.ranks)
+    table.sort(s.families); table.sort(s.ranks); table.sort(s.colours)
     return s
 end
 function M.sources(s,r,all)
@@ -26,8 +29,17 @@ function M.filter(s)
     end
     local out={}
     for _,r in ipairs(C.search(s.rows,s.query,{gems=true,family=s.family~='' and s.family or nil})) do
-        if (s.rank==0 or r.GemRank==s.rank) and (not s.available or s.availableIds[r.id]) then out[#out+1]=r end
+        if (s.rank==0 or r.GemRank==s.rank) and (not s.available or s.availableIds[r.id]) and (s.colour=='' or P.colour(r)==s.colour) then out[#out+1]=r end
     end
+    local field=({Rank='GemRank',Hardness='Hardness',Toughness='Toughness',Price='Price',Acid='AcidMultiplier'})[s.sort]
+    if field then table.sort(out,function(a,b)
+        local av,bv=a[field],b[field]
+        if type(av)=='number' and type(bv)~='number' then return true end
+        if type(av)~='number' and type(bv)=='number' then return false end
+        if type(av)=='number' and av~=bv then return av<bv end
+        local an,bn=C.name(a):lower(),C.name(b):lower()
+        return an==bn and a.id<b.id or an<bn
+    end) end
     local found=false
     for _,r in ipairs(out) do if r.id==s.selected then found=true; break end end
     if not found then s.selected=out[1] and out[1].id or nil end
@@ -37,8 +49,11 @@ function M.cycle(values,value)
     for i,v in ipairs(values) do if v==value then return values[i%#values+1] end end
     return values[1]
 end
+function M.reset(s)
+    s.query=''; s.family=''; s.rank=0; s.colour=''; s.sort='Name'; s.available=false
+end
 function M.detail(s,r)
     if not r then return 'No matching gemstones.' end
-    return C.detail(r,s.mods)
+    return P.detail(r,s.mods)
 end
 return M
