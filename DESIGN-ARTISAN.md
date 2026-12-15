@@ -75,3 +75,6 @@ Partial Chromium artifact 16943055958 (PR run 49673723771, commit 40c2870). All 
 - Make source screenshots deterministic by selecting a known eligible fixture explicitly; preserve actual remembered selection behavior. Add stress-pinned screenshot and status tooltip for long names.
 - Version 1.0.0-beta.4; final screenshots at three resolutions plus 106-row stress case. Both CI gates required, visual review recorded before merge.
 - Stop at native boundary: no unsupported external textures/font assets or gameplay action calls. Header-declared optional brushes and SizeBox need in-game verification.
+
+### Iteration 8 review and final compact-control correction
+Actual artifact 16942818218 (PR run 49674082402, commit 1ac2ec7): 38 captures across three resolutions, including both dense-catalogue states. Title and subtitle fit at 720p; long selected names are visible in the detail pane and status. Reviewed catalogue, stress case and all 1440x900 states. Remaining browser-only defect: select captions clipped because CSS padding consumed their text area. Reduce vertical padding on top-level controls and assert actual inner text space, not only control dimensions. Native UMG style remains pending game acceptance.

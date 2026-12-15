@@ -33,6 +33,10 @@ def main():
                         "(els) => els.filter(e => e.clientWidth < 40 || e.clientHeight < 22 || (e.tagName === 'BUTTON' && e.scrollWidth > e.clientWidth+2)).map(e=>e.textContent||e.placeholder)"
                     )
                     assert not broken, f"{width}x{height} {name}: clipped controls {broken}"
+                    cramped = page.locator("#canvas > button, #canvas > input, #canvas > select").evaluate_all(
+                        "(els)=>els.filter(e=>{const s=getComputedStyle(e);return e.clientHeight-parseFloat(s.paddingTop)-parseFloat(s.paddingBottom)+1<parseFloat(s.fontSize)*1.2}).map(e=>e.textContent||e.placeholder)"
+                    )
+                    assert not cramped, f"{width}x{height} {name}: insufficient text space {cramped}"
                     title = page.locator("#canvas > [data-kind=TextBlock]").filter(has_text="ABYSSAL ENHANCED")
                     assert title.evaluate("(e)=>e.scrollHeight <= e.clientHeight+2"), f"{width}x{height}: clipped title"
                     subtitle = page.locator("#canvas > [data-kind=TextBlock]").filter(has_text="Workshop reference")
