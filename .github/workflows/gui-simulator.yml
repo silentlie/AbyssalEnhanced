@@ -1,0 +1,34 @@
+name: GUI simulator
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    name: Browser GUI simulation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Lua and browser test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.4
+          python3 -m venv .gui-venv
+          .gui-venv/bin/python -m pip install playwright==1.56.0
+          .gui-venv/bin/python -m playwright install --with-deps chromium
+      - name: Exercise production Lua through simulator
+        run: python3 tests/test_gui_simulator.py
+      - name: Browser interactions and screenshots
+        run: .gui-venv/bin/python tests/test_gui_browser.py
+      - name: Upload GUI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gui-screenshots
+          path: gui-screenshots/
+          if-no-files-found: ignore

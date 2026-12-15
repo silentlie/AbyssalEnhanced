@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ALE | native UI simulator</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#171614;color:#e9e3d7;font-family:system-ui,sans-serif}
+header{display:flex;gap:16px;align-items:center;padding:12px 20px;background:#26241f;border-bottom:1px solid #504637;flex-wrap:wrap}
+header strong{color:#e6c88f} header small{color:#b7afa2}
+#status{margin-left:auto;font-size:12px} #error{color:#ffb4a9;font-size:13px;padding:0 16px;white-space:pre-wrap}
+#canvas{position:relative;width:100%;height:calc(100vh - 80px);min-height:560px;background:radial-gradient(ellipse at center,#504940,#26221d 80%);overflow:hidden}
+.widget{font-size:14px;min-width:0;min-height:0}
+.anchored{position:absolute}
+.text{white-space:pre-wrap;overflow:hidden;line-height:1.27;padding:2px}
+button,select,input{font:inherit;color:inherit;border:1px solid #665744;border-radius:3px}
+button{cursor:pointer;background:#483b2c;color:#f4eadd;padding:5px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+button:hover{outline:1px solid #d6b47d;background:#5f4b32}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #d6b47d}
+input,select{background:#1e1b17;padding:5px 8px;color:#eee9e0}
+input::placeholder{color:#b9afa3} select option{background:#28231d;color:#eee9e0}
+.scroll{overflow:auto;display:flex;flex-direction:column;gap:3px;background:#211e1a;padding:5px;border:1px solid #484035;scrollbar-color:#655642 #24201b}
+.scroll>.widget{flex:0 0 auto;width:100%}.scroll>button{min-height:34px;text-align:left}
+.scroll>.text{overflow:visible}
+#closed{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:#b8ad9b}
+</style>
+</head>
+<body>
+<header><strong>ALE GUI simulator</strong><small>Production Lua · Synthetic game data · Approximate browser rendering</small><button id="open">Open / reopen</button><button id="close">Close</button><span id="status"></span></header>
+<div id="error" role="status"></div>
+<main id="canvas" aria-label="Simulated Unreal application"></main>
+<script>
+const token="__ALE_TOKEN__";
+const canvas=document.querySelector('#canvas'), error=document.querySelector('#error');
+let chain=Promise.resolve(), pending=new Map(), typingTimer=null;
+const headers={'Content-Type':'application/json','X-ALE-Token':token};
+function cssColour(c){
+  if(!c)return '';
+  function linear(v){v=Math.max(0,Math.min(1,v));return Math.round(255*(v<=.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-.055))}
+  return 'rgba('+[linear(c.R),linear(c.G),linear(c.B),c.A??1].join(',')+')';
+}
+function send(ev){
+  chain=chain.then(async()=>{
+    const resp=await fetch('/event',{method:'POST',headers,body:JSON.stringify(ev)});
+    const state=await resp.json();
+    if(state.tree!==undefined||state.active!==undefined)render(state);
+    else error.textContent=state.message||'Unexpected server response';
+  }).catch(e=>{error.textContent=String(e)});
+  return chain;
+}
+function flush(){
+  clearTimeout(typingTimer);
+  for(const [id,value] of pending)send({action:'text',id,value});
+  pending.clear();
+}
+function act(ev){flush();send(ev)}
+function make(w){
+  let el;
+  if(w.kind==='Button'){
+    el=document.createElement('button'); el.textContent=w.children[0]?.text||'Button';
+    el.onclick=()=>act({action:'click',id:w.id});
+  }else if(w.kind==='EditableTextBox'){
+    el=document.createElement('input');el.type='text';el.value=pending.get(w.id)??w.text??'';el.placeholder=w.hint||'';
+    el.setAttribute('aria-label',w.hint||'Text input');
+    el.oninput=()=>{pending.set(w.id,el.value);clearTimeout(typingTimer);typingTimer=setTimeout(flush,220)};
+    el.onchange=flush;el.onkeydown=e=>{if(e.key==='Enter')flush()};
+  }else if(w.kind==='ComboBoxString'){
+    el=document.createElement('select');el.setAttribute('aria-label',w.options[0]||'Filter');
+    for(const v of w.options){const o=document.createElement('option');o.textContent=v;el.append(o)}
+    el.selectedIndex=w.index;el.onchange=()=>act({action:'select',id:w.id,value:el.selectedIndex});
+  }else{
+    el=document.createElement('div');
+    if(w.kind==='TextBlock'){el.classList.add('text');el.textContent=w.text;el.style.whiteSpace=w.wrap===false?'nowrap':'pre-wrap'}
+    if(w.kind==='ScrollBox')el.classList.add('scroll');
+    for(const c of w.children||[])el.append(make(c));
+  }
+  el.classList.add('widget');el.dataset.id=w.id;el.dataset.kind=w.kind;
+  el.dataset.scrollReset=w.scrollReset??0;
+  if(w.anchors){
+    const a=w.anchors.Minimum,b=w.anchors.Maximum,o=w.offsets||{};
+    el.classList.add('anchored');
+    Object.assign(el.style,{left:'calc('+a.X*100+'% + '+(o.Left||0)+'px)',top:'calc('+a.Y*100+'% + '+(o.Top||0)+'px)',right:'calc('+(1-b.X)*100+'% + '+(o.Right||0)+'px)',bottom:'calc('+(1-b.Y)*100+'% + '+(o.Bottom||0)+'px)'});
+  }
+  if(w.colour)el.style.color=cssColour(w.colour);
+  if(w.background)el.style.backgroundColor=cssColour(w.background);
+  if(w.kind==='TextBlock')el.style.fontSize=Math.max(12,(w.font||18)*.8)+'px';
+  if(w.align===0)el.style.textAlign='left';
+  return el;
+}
+function render(state){
+  error.textContent=state.ok===false?state.message||'Simulation error':'';
+  document.querySelector('#status').textContent='Input: '+state.inputMode+' | Cursor: '+state.cursor+' | Timer: '+state.timerActive;
+  const scroll=new Map([...canvas.querySelectorAll('.scroll')].map(x=>[x.dataset.id,[x.scrollTop,x.dataset.scrollReset]]));
+  const active=document.activeElement;
+  const focus=active?.dataset?.id, selection=active?.tagName==='INPUT'?[active.selectionStart,active.selectionEnd]:null;
+  if(state.tree){canvas.replaceChildren(...state.tree.children.map(make))}
+  else{const n=document.createElement('div');n.id='closed';n.textContent='Application closed. Use Open / reopen.';canvas.replaceChildren(n)}
+  for(const x of canvas.querySelectorAll('.scroll')){
+    const old=scroll.get(x.dataset.id);if(old&&old[1]===x.dataset.scrollReset)x.scrollTop=old[0];
+  }
+  if(focus){const el=canvas.querySelector('[data-id="'+focus+'"]');if(el){el.focus({preventScroll:true});if(selection&&el.tagName==='INPUT')el.setSelectionRange(...selection)}}
+}
+document.querySelector('#open').onclick=()=>act({action:'open'});
+document.querySelector('#close').onclick=()=>act({action:'close'});
+fetch('/state',{headers}).then(r=>r.json()).then(render).catch(e=>error.textContent=String(e));
+</script>
+</body>
+</html>
