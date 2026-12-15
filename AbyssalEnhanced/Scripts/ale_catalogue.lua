@@ -52,6 +52,20 @@ end
 function M.reset(s)
     s.query=''; s.family=''; s.rank=0; s.colour=''; s.sort='Name'; s.available=false
 end
+function M.snapshot(s)
+    return {query=s.query,family=s.family,rank=s.rank,colour=s.colour,sort=s.sort,available=s.available,selected=s.selected}
+end
+function M.restore(s,saved)
+    if not saved then return end
+    local function has(values,v) for _,x in ipairs(values) do if x==v then return true end end end
+    if type(saved.query)=='string' then s.query=saved.query end
+    if has(s.families,saved.family) then s.family=saved.family end
+    if has(s.ranks,saved.rank) then s.rank=saved.rank end
+    if has(s.colours,saved.colour) then s.colour=saved.colour end
+    if has(s.sorts,saved.sort) then s.sort=saved.sort end
+    if type(saved.available)=='boolean' then s.available=saved.available end
+    if type(saved.selected)=='string' then s.selected=saved.selected end
+end
 function M.detail(s,r)
     if not r then return 'No matching gemstones.' end
     return P.detail(r,s.mods)

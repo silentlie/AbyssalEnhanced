@@ -1,0 +1,27 @@
+local C=require('ale_core')
+local Config=require('ale_config')
+local p=Config.defaults()
+assert(p.rememberFilters and not p.defaultLicenceOnly)
+local decoded=assert(Config.decode(C.json(p)))
+assert(decoded.rememberFilters and not decoded.defaultLicenceOnly)
+assert(not Config.decode('{"schema":2}'))
+assert(not Config.decode('{"defaultLicenceOnly":true,"rememberFilters":no,"schema":1}'))
+local path=os.tmpname()
+os.remove(path)
+assert(Config.saveTo(path,p))
+p.defaultLicenceOnly=true
+assert(Config.saveTo(path,p))
+assert(Config.load(path).defaultLicenceOnly)
+assert(not Config.load(path..'.bak').defaultLicenceOnly)
+os.remove(path); os.remove(path..'.bak')
+local Model=require('ale_catalogue')
+local rows={{id='Amethyst',MineralName='Amethyst',GemRank=1,bHideInCodex=false,OreAsMaterial='Material_Crystal'}}
+local function source() return {ores={},lines={}} end
+local a=Model.new(rows,{},3,source)
+a.query='ameth'; a.family='Crystal'; a.rank=1; a.selected='Amethyst'
+local snapshot=Model.snapshot(a)
+assert(snapshot.rows==nil and snapshot.report==nil and snapshot.licence==nil)
+local b=Model.new(rows,{},4,source); Model.restore(b,snapshot)
+assert(b.query=='ameth' and b.licence==4 and #Model.filter(b)==1)
+Model.restore(b,{family='bad',rank=999,sort='bad'}); assert(b.family=='Crystal' and b.rank==1)
+print('Config persistence, invalid schema rejection and primitive catalogue state passed')

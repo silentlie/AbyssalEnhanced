@@ -22,6 +22,7 @@ local function place(s,w,x,y,r,b)
     assert(C.valid(slot),'No canvas slot')
     slot:SetAnchors({Minimum={X=x,Y=y},Maximum={X=r,Y=b}})
     slot:SetOffsets({Left=4,Top=4,Right=4,Bottom=4})
+    if s.mount then s.pages[s.mount][#s.pages[s.mount]+1]=w end
     return w
 end
 local function button(s,label,action,group)
@@ -31,19 +32,21 @@ local function button(s,label,action,group)
     pcall(function() w:SetClipping(3) end)
     if group then pcall(function() t.Slot:SetHorizontalAlignment(0); t:SetJustification(0) end) end
     pcall(function() w:SetBackgroundColor(Theme.button) end)
-    local item={widget=w,label=t,action=action,pressed=false}
+    local item={widget=w,label=t,action=action,pressed=false,page=s.mount}
     local list=group or s.controls; list[#list+1]=item
     return w,t
 end
 local function set(w,v) w:SetText(FText(v)) end
 
-local function scan(items)
+local function scan(items,page)
     for _,item in ipairs(items) do
+        if not item.page or item.page==page then
         assert(C.valid(item.widget),'Invalid button')
         local pressed=item.widget:IsPressed()
         local released=item.pressed and not pressed
         item.pressed=pressed
         if released and item.widget:IsHovered() then item.action(); return true end
+        else item.pressed=false end
     end
     return false
 end
