@@ -106,7 +106,7 @@ def main():
                 for tab,action,expected in [
                     ("Commissions","Read quest records","Synthetic quest snapshot"),
                     ("Inventory","Read inventory","Synthetic inventory"),
-                    ("Extraction",None,"Compare raw physical"),
+                    ("Extraction",None,"Compare raw mineral properties"),
                     ("Faceting","Read facet data","Synthetic facets"),
                     ("Batch plans",None,"Batch source lookup"),
                     ("Settings",None,"Preferences | Read-only gameplay")]:
@@ -146,6 +146,14 @@ def main():
                     elif tab == "Batch plans":
                         button("Ruby | 0").click(); see("0 candidates")
                         button("Amethyst | 1").click(); see("1 candidates")
+                    if tab == "Commissions":
+                        guidance = page.get_by_text("Approximate colours; native probe in Settings.", exact=True)
+                        expect(guidance).to_have_attribute("title", "Native probe: ale_native_colour RECORD CONDITION confirm (save first).")
+                        assert guidance.evaluate("(e)=>e.scrollHeight <= e.clientHeight+2"), f"{width}x{height}: clipped commission guidance"
+                    if tab == "Settings":
+                        notes = page.locator("#canvas > [data-kind=TextBlock]").filter(has_text="ale_native_colour RECORD CONDITION confirm")
+                        expect(notes).to_contain_text("save first")
+                        assert notes.evaluate("(e)=>e.scrollHeight <= e.clientHeight+2"), f"{width}x{height}: clipped workshop notes"
                     shot(tab.lower().replace(" ","-"))
                 button("Close [F1/F8]").click()
                 expect(page.locator("#status")).to_contain_text("Input: game")
