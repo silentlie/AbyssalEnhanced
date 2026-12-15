@@ -27,6 +27,11 @@ assert(#P.commission(rows,'','Crystal',2,2,'')==1)
 assert(P.find(rows,'ameth').id=='Amethyst' and not P.find(rows,''))
 local duplicate={{id='one',MineralName='Same'},{id='two',MineralName='Same'}}
 assert(not P.find(duplicate,'Same') and P.find(duplicate,'two').id=='two')
+assert(P.reference(rows,rows[1])=='Amethyst')
+assert(P.reference(duplicate,duplicate[2])=='two')
+local collision={{id='first',MineralName='second'},{id='second',MineralName='Other'}}
+assert(P.reference(collision,collision[1])=='first')
+assert(P.find(collision,P.reference(collision,collision[1])).id=='first')
 local b=P.batch({ores={},lines={}},rows,{'Amethyst','Amethyst','Missing'},3)
 assert(#b.items==2 and #b.items[1].candidates==0 and b.items[2].error)
 local Model=require('ale_catalogue')
