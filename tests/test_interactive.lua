@@ -4,12 +4,14 @@ local live,mode,timer,buttons,fields,view=false,'game',nil,{},{},nil
 local failMode=false
 local combos={}; local failCombo=false
 local function obj(name)
-    local w={name=name,children={},Font={Size=24},IsValid=function() return true end}
+    local w={name=name,children={},Font={Size=24},WidgetStyle={},ItemStyle={},IsValid=function() return true end}
     function w:SetText(v) self.value=v end
     function w:GetText() return self.value end
     function w:SetContent(c) self.content=c end
     function w:SetHintText() end
-    function w:SetForegroundColor() end
+    function w:SetForegroundColor() self.foregroundApplied=true end
+    function w:SetWidgetStyle(style) self.WidgetStyle=style end
+    function w:SetItemStyle(style) self.ItemStyle=style end
     function w:AddOption(v) if failCombo then error('unsupported combo') end; self.children[#self.children+1]=v end
     function w:SetSelectedIndex(i) self.index=i end
     function w:GetSelectedIndex() return self.index end
@@ -66,7 +68,9 @@ end
 assert(UI.open(rows,{},3,report)); assert(UI.active() and live and timer and pc.bShowMouseCursor and mode=='ui')
 fields[1].value='no match'; for i=1,10 do timer() end
 click('Reset'); assert(fields[1].value=='')
-assert(#combos==4); combos[1]:SetSelectedIndex(1); timer()
+assert(#combos==4); assert(combos[1].ItemStyle.TextColor.SpecifiedColor.R==0.92)
+assert(fields[1].WidgetStyle.FocusedForegroundColor.SpecifiedColor.R==0.025)
+combos[1]:SetSelectedIndex(1); timer()
 click('Search')
 click('Close [F1/F8]')
 assert(not UI.active() and not live and not timer and not pc.bShowMouseCursor and mode=='game')

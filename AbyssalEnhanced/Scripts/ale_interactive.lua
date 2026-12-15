@@ -7,41 +7,9 @@ local P=require('ale_presentation')
 local M={}
 local session=nil
 local function log(s) print('[AbyssalEnhanced] Interactive: '..tostring(s)..'\n') end
-local function find(name)
-    local o=StaticFindObject('/Script/UMG.'..name)
-    assert(C.valid(o),'Missing UMG '..name); return o
-end
-local function create(s,name)
-    local o=StaticConstructObject(find(name),s.tree)
-    assert(C.valid(o),'Cannot construct '..name); return o
-end
-local function text(s,value)
-    local w=create(s,'TextBlock')
-    w:SetText(FText(value))
-    w:SetColorAndOpacity({SpecifiedColor={R=0.92,G=0.93,B=0.96,A=1},ColorUseRule=0})
-    pcall(function() local f=w.Font; f.Size=18; w:SetFont(f) end)
-    pcall(function() w:SetAutoWrapText(true) end)
-    return w
-end
-local function place(s,w,x,y,r,b)
-    local slot=s.canvas:AddChildToCanvas(w)
-    assert(C.valid(slot),'No canvas slot')
-    slot:SetAnchors({Minimum={X=x,Y=y},Maximum={X=r,Y=b}})
-    slot:SetOffsets({Left=4,Top=4,Right=4,Bottom=4})
-    return w
-end
-local function button(s,label,action,group)
-    local w=create(s,'Button')
-    local t=text(s,label); w:SetContent(t)
-    pcall(function() t:SetAutoWrapText(false) end)
-    pcall(function() w:SetClipping(3) end)
-    if group then pcall(function() t.Slot:SetHorizontalAlignment(0); t:SetJustification(0) end) end
-    pcall(function() w:SetBackgroundColor({R=0.18,G=0.15,B=0.11,A=1}) end)
-    local item={widget=w,label=t,action=action,pressed=false}
-    local list=group or s.controls; list[#list+1]=item
-    return w,t
-end
-local function set(w,v) w:SetText(FText(v)) end
+local Widgets=require('ale_widgets')
+local Theme=require('ale_theme')
+local find,create,text,place,button,set=Widgets.find,Widgets.create,Widgets.text,Widgets.place,Widgets.button,Widgets.set
 local function chosen(s)
     for _,r in ipairs(s.filtered or {}) do if r.id==s.model.selected then return r end end
 end
@@ -83,6 +51,7 @@ local function filter(s,key,values,format,x,y,r,b)
     local w
     local ok,err=pcall(function()
         w=create(s,'ComboBoxString')
+        if not Widgets.comboStyle(w) then log('Dropdown styling unavailable: '..key) end
         for _,v in ipairs(values) do w:AddOption(format(v)) end
         w:SetSelectedIndex(0)
         assert(w:GetSelectedIndex()==0,'ComboBox selection unavailable')
@@ -131,17 +100,8 @@ end
 local function poll(s)
     if session~=s then return end
     if not C.valid(s.root) or not s.root:IsInViewport() then M.close(); return end
-    local function scan(items)
-        for _,item in ipairs(items) do
-            assert(C.valid(item.widget),'Invalid button')
-            local pressed=item.widget:IsPressed()
-            local released=item.pressed and not pressed
-            item.pressed=pressed
-            if released and item.widget:IsHovered() then item.action(); return true end
-        end
-    end
-    if scan(s.controls) then return end
-    if scan(s.rowControls) then return end
+    if Widgets.scan(s.controls) then return end
+    if Widgets.scan(s.rowControls) then return end
     local changed=false
     for _,f in ipairs(s.filters) do
         if f.combo then
@@ -184,17 +144,16 @@ function M.open(rows,mods,licence,getSources)
         -- Full viewport modal with inset contents; no original widgets modified.
         s.canvas=create(s,'CanvasPanel'); s.tree.RootWidget=s.canvas
         local bg=create(s,'Border')
-        bg:SetBrushColor({R=0.035,G=0.027,B=0.021,A=0.98})
+        bg:SetBrushColor(Theme.panel)
         place(s,bg,0.06,0.06,0.94,0.94)
         local heading=text(s,'ABYSSAL ENHANCED | Gemstone catalogue')
-        heading:SetColorAndOpacity({SpecifiedColor={R=0.90,G=0.76,B=0.47,A=1},ColorUseRule=0})
+        heading:SetColorAndOpacity(Theme.slate(Theme.accent))
         place(s,heading,0.08,0.08,0.76,0.13)
         local close=button(s,'Close [F1/F8]',M.close); place(s,close,0.78,0.08,0.92,0.13)
         s.input=create(s,'EditableTextBox'); s.input:SetText(FText(''))
         s.input:SetHintText(FText('Search gemstone name'))
         -- Dark foreground on Unreal's existing light edit box; optional reflected style API.
-        local styled,e=pcall(function() s.input:SetForegroundColor({R=0.025,G=0.025,B=0.025,A=1}) end)
-        if not styled then log('Search contrast fallback: '..tostring(e)) end
+        if not Widgets.inputStyle(s.input) then log('Search contrast styling unavailable') end
         place(s,s.input,0.08,0.14,0.41,0.20)
         local apply=button(s,'Search',function()
             local q=C.scalar(s.input:GetText()); assert(type(q)=='string','Text conversion failed')
