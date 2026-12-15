@@ -3,7 +3,8 @@ local R=require('ale_runtime')
 local UI=require('ale_ui')
 local T=require('ale_sources')
 local W=require('ale_where')
-local version='0.0.6.1'
+local version='0.0.7'
+local interactive=nil
 local sourceData=nil; local sourceResults={}; local sourceLicence=nil
 local data=nil; local results={}; local mods={}; local page=1; local perPage=7
 local selected=1; local listPage=1
@@ -72,7 +73,8 @@ F2                       Return to gemstone catalogue
 F3 / Ctrl+F3             Find sources for selected gemstone / all licences
 F4 / F5                  Previous / next gemstone (catalogue)
 Ctrl+F4                  Details for selected gemstone
-ale_ui                   Explicitly enable/test UMG overlay (experimental)
+ale_ui                   Open keyboard overlay
+F1                       Open/close experimental mouse catalogue in workshop
 ale_close                Remove overlay
 ale_ui_off               Remove and disable overlay
 F8                       Open or close overlay
@@ -135,9 +137,9 @@ local function changePage(delta,o)
 end
 commands.ale_next=function(_,o) changePage(1,o) end
 commands.ale_prev=function(_,o) changePage(-1,o) end
-commands.ale_ui=function(_,o) ensure(); if mode=='list' and #results==0 and query=='' then defaultSearch() end; UI.enabled=true; UI.open(render()); emit('Experimental overlay enabled. F8 toggles it.',o) end
-commands.ale_close=function(_,o) UI.close(); emit('Overlay closed',o) end
-commands.ale_ui_off=function(_,o) UI.close(); UI.enabled=false; emit('Overlay disabled for this session',o) end
+commands.ale_ui=function(_,o) if interactive then interactive.close() end; ensure(); if mode=='list' and #results==0 and query=='' then defaultSearch() end; UI.enabled=true; UI.open(render()); emit('Experimental overlay enabled. F8 toggles it.',o) end
+commands.ale_close=function(_,o) if interactive then interactive.close() end; UI.close(); emit('Overlay closed',o) end
+commands.ale_ui_off=function(_,o) if interactive then interactive.close() end; UI.close(); UI.enabled=false; emit('Overlay disabled for this session',o) end
 for name,fn in pairs(commands) do
     RegisterConsoleCommandHandler(name,function(_,params,out) guard(function() fn(params or {},out) end,out); return true end)
 end
@@ -148,9 +150,26 @@ local function key(k,fn,modsKey)
 end
 -- No game access on initialisation. No background scans or gameplay hooks.
 key(Key.F8,function()
+    if interactive and interactive.active() then interactive.close(); return end
     if UI.visible() then UI.close(); return end
     ensure(); if mode=='list' and #results==0 and query=='' then defaultSearch() end
     UI.enabled=true; UI.open(render())
+end)
+-- Opt-in mouse UI; keep the validated keyboard overlay independent.
+key(Key.F1,function()
+    if interactive and interactive.active() then interactive.close(); return end
+    local player=T.player()
+    assert(type(player.licenseLevel)=='number','Open mouse catalogue only in the workshop, with all game menus closed')
+    ensure()
+    interactive=require('ale_interactive')
+    UI.close()
+    local ok,err=interactive.open(data.minerals,mods,player.licenseLevel,function()
+        if not sourceData then sourceData=T.sources() end
+        return sourceData
+    end)
+    if not ok then
+        log('Interactive UI unavailable: '..tostring(err)..'; F8 keyboard fallback remains available.')
+    end
 end)
 local function catalogue()
     if not UI.visible() then return end
@@ -180,5 +199,5 @@ end,{ModifierKey.CONTROL})
 key(Key.F6,function() if UI.visible() then commands.ale_prev({}) end end)
 key(Key.F7,function() if UI.visible() then commands.ale_next({}) end end)
 key(Key.F9,function() commands.ale_export({}) end,{ModifierKey.CONTROL})
-if type(RegisterLoadMapPreHook)=='function' then RegisterLoadMapPreHook(function() guard(function() UI.close(); data=nil; sourceData=nil; sourceResults={}; sourceLicence=nil; results={}; mods={}; query=''; detail=nil; mode='list'; page=1; selected=1; listPage=1 end) end) end
+if type(RegisterLoadMapPreHook)=='function' then RegisterLoadMapPreHook(function() guard(function() if interactive then interactive.close() end; UI.close(); data=nil; sourceData=nil; sourceResults={}; sourceLicence=nil; results={}; mods={}; query=''; detail=nil; mode='list'; page=1; selected=1; listPage=1 end) end) end
 log('v'..version..' loaded; read-only. Open game console (F10), type ale_help. No automation enabled.')

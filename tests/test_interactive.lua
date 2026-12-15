@@ -1,0 +1,67 @@
+local UI=require('ale_interactive')
+local pc={bShowMouseCursor=false,IsValid=function() return true end}
+local live,mode,timer,buttons,fields,view=false,'game',nil,{},{},nil
+local failMode=false
+local function obj(name)
+    local w={name=name,children={},Font={Size=24},IsValid=function() return true end}
+    function w:SetText(v) self.value=v end
+    function w:GetText() return self.value end
+    function w:SetContent(c) self.content=c end
+    function w:SetHintText() end
+    function w:SetColorAndOpacity() end
+    function w:SetFont() end
+    function w:SetAutoWrapText() end
+    function w:SetBrushColor() end
+    function w:SetBackgroundColor() end
+    function w:SetVisibility() end
+    function w:AddChildToCanvas(c)
+        self.children[#self.children+1]=c
+        return {IsValid=function() return true end,SetAnchors=function() end,SetOffsets=function() end}
+    end
+    function w:AddChild(c) self.children[#self.children+1]=c end
+    function w:ClearChildren() self.children={} end
+    function w:IsPressed() return self.down==true end
+    function w:IsHovered() return self.hover==true end
+    function w:AddToViewport() live=true end
+    function w:IsInViewport() return live end
+    function w:RemoveFromParent() live=false end
+    return w
+end
+local lib=obj('lib')
+function lib:Create() view=obj('root'); return view end
+function lib:SetInputMode_UIOnlyEx() mode='ui'; if failMode then error('mock input error') end end
+function lib:SetInputMode_GameOnly() mode='game' end
+function StaticFindObject(path)
+    if path:find('Default__WidgetBlueprintLibrary',1,true) then return lib end
+    return obj(path:match('%.(.+)$'))
+end
+function StaticConstructObject(class)
+    local w=obj(class.name)
+    if class.name=='Button' then buttons[#buttons+1]=w end
+    if class.name=='EditableTextBox' then fields[#fields+1]=w end
+    return w
+end
+function FText(v) return v end
+package.preload.UEHelpers=function() return {GetPlayerController=function() return pc end} end
+function LoopInGameThreadWithDelay(_,fn) timer=fn; return 1 end
+function CancelDelayedAction() timer=nil; return true end
+local rows={{id='Amethyst',MineralName='Amethyst',GemRank=1,bHideInCodex=false,OreAsMaterial='Material_Crystal'}}
+local function report() return {ores={},lines={}} end
+local function click(label)
+    for i=#buttons,1,-1 do
+        local b=buttons[i]
+        if b.content and b.content.value==label then
+            b.hover=true; b.down=true; timer(); b.down=false; timer(); b.hover=false; return
+        end
+    end
+    error('Missing button '..label)
+end
+assert(UI.open(rows,{},3,report)); assert(UI.active() and live and timer and pc.bShowMouseCursor and mode=='ui')
+fields[1].value='no match'; click('Search')
+click('Family: All')
+click('Close [F1/F8]')
+assert(not UI.active() and not live and not timer and not pc.bShowMouseCursor and mode=='game')
+assert(UI.open(rows,{},3,report)); local stale=timer; UI.close(); stale(); assert(not timer)
+pc.bShowMouseCursor=true; assert(not UI.open(rows,{},3,report)); assert(pc.bShowMouseCursor and mode=='game')
+pc.bShowMouseCursor=false; failMode=true; assert(not UI.open(rows,{},3,report)); assert(not live and not timer and not pc.bShowMouseCursor and mode=='game')
+print('Interactive construction, search, controls, input restoration and failure cleanup passed')

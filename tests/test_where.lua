@@ -17,3 +17,6 @@ assert(W.oreLabel(translated)=='R1 Geode')
 assert(W.compact(translated):find('Crystal Merchant',1,true))
 assert(W.oreLabel({ore='English Ore',oreAsset='Ore_R2_unknown'})=='English Ore (R2)')
 print('Source label tests passed')
+
+local locked=W.find(d,minerals,3,true)[2]
+assert(W.compact(locked):find('Requires licence 5',1,true))

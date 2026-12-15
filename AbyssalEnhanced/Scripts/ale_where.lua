@@ -50,7 +50,7 @@ function M.find(report,minerals,licence,all)
                 local tags={}; for label in pairs(labels) do tags[#tags+1]=label end; table.sort(tags)
                 results[#results+1]={id=id,mineral=requested[id],ore=x.ore.Name,oreAsset=entry.Ore,
                     owner=owner,line=line.LineName,lineAsset=line.asset,level=level,kind=kind,
-                    eligible=eligible,weight=entry.SpawnWeight,baseCost=x.ore.CostPerVoxel,
+                    eligible=eligible,licenceKnown=type(licence)=='number',weight=entry.SpawnWeight,baseCost=x.ore.CostPerVoxel,
                     pool=table.concat(tags,', '),repLow=entry.SumReputationLow,repHigh=entry.SumReputationHigh}
             end
         end
@@ -108,7 +108,8 @@ local oreKinds={
     ['贵金属']='Precious Metal Ore',['类玉']='Jade-like Ore',
     ['类玉_考古']='Archaeology Jade-like Ore',['绿碧玺']='Verdelite Ore',
     ['绿碧玺_考古']='Archaeology Verdelite Ore',['榴石']='Garnet Ore',
-    ['颜料矿石']='Pigment Ore',['赌石']='Gambling Stone'
+    ['颜料矿石']='Pigment Ore',['赌石']='Gambling Stone',
+    ['侵入体拆除料']='Intrusion Demolition Ore',['地基拆除料']='Foundation Demolition Ore',['侵入体硬壳料']='Intrusion Shell Ore'
 }
 function M.oreLabel(r)
     local asset=short(r.oreAsset)
@@ -122,7 +123,7 @@ end
 function M.compact(r)
     local owner=short(r.owner)
     local gate=r.kind=='direct' and 'Direct / licence ?' or
-        ('L'..tostring(r.level or '?')..(r.eligible and ' OK' or ' not verified'))
+        (r.eligible and ('L'..tostring(r.level)..' OK') or (r.licenceKnown and type(r.level)=='number' and ('Requires licence '..r.level) or ('L'..tostring(r.level or '?')..' / eligibility unknown')))
     local line=(r.line or 'Direct'):gsub('Supply Line ','Supply ')
     return string.format('%s | %s | %s\n  %s / %s',r.mineral,M.oreLabel(r),gate,merchants[owner] or owner,line)
 end
