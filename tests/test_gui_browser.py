@@ -79,6 +79,16 @@ def main():
                     elif tab == "Commissions":
                         page.get_by_role("textbox",name="Name / ID").fill("amethyst")
                         button("Find candidates").click(); see("1 candidates")
+                    if tab == "Inventory":
+                        button("French  x1").click(); see("FaceNum:")
+                        shot("inventory-item")
+                        button("Read inventory").click(); see("Amethyst (faceted gem)")
+                    elif tab == "Faceting":
+                        button("Score history").click(); see("Score: 92"); shot("facet-scores")
+                        button("All methods").click(); see("Owned 1")
+                    elif tab == "Batch plans":
+                        button("Ruby | 0").click(); see("0 candidates")
+                        button("Amethyst | 1").click(); see("1 candidates")
                     shot(tab.lower().replace(" ","-"))
                 button("Close [F1/F8]").click()
                 expect(page.locator("#status")).to_contain_text("Input: game")

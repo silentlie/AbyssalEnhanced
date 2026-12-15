@@ -45,3 +45,6 @@ Artifact 16940989354, PR run 49670779580, commit a22e50e. Property values now fo
 - Darken muted text to improve nominal contrast. Verify report proxy text dispatch with a non-string FText test double.
 - Identify the redesigned build as 1.0.0-beta.3. No gameplay changes; native runtime verification still required.
 - Final screenshot review must show header containment and property grid; document remaining decorative assets/Unreal limits rather than endlessly adjusting simulated styling.
+
+## Iteration 5 (second feedback loop) — functional page architecture
+Beta.3 review: inventory, faceting and batch reports occupy wide empty panels with unstructured scroll text. Use a shared native master/detail collection with clickable records, selection state, result count, detail pane and page-scoped polling. Inventory uses translated merchant labels, field/value properties, filter/reset and explicit player summary. Facets have all/owned views and separate history; batch plans allow selecting each mineral and adding the catalogue selection. Keep exports, all raw details and no gameplay writes. Verify item selection, empty search/reset, owned methods, score history and individual batch routes. Review screenshots before refining. No new native class or asset dependency.

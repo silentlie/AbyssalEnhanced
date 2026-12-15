@@ -104,7 +104,11 @@ local function poll(s)
     if session~=s then return end
     if not C.valid(s.root) or not s.root:IsInViewport() then M.close(); return end
     if Widgets.scan(s.controls,s.page) then return end
-    if s.page~='catalogue' then return end
+    if s.page~='catalogue' then
+        local group=s.pageRows and s.pageRows[s.page]
+        if group then Widgets.scan(group,s.page) end
+        return
+    end
     if Widgets.scan(s.rowControls,s.page) then return end
     local changed=false
     for _,f in ipairs(s.filters) do

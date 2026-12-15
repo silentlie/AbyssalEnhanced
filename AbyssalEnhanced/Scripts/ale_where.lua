@@ -120,6 +120,10 @@ function M.oreLabel(r)
     end
     return asset
 end
+function M.merchantLabel(asset)
+    local owner=short(asset)
+    return merchants[owner] or owner
+end
 function M.compact(r)
     local owner=short(r.owner)
     local gate=r.kind=='direct' and 'Direct / licence ?' or
