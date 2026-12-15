@@ -111,18 +111,25 @@ function M.open(rows,mods,licence,getSources)
     if session then return true end
     local s={controls={},rowControls={},model=Model.new(rows,mods,licence,getSources)}
     session=s
+    local stage='preflight'
     local ok,err=pcall(function()
         assert(type(LoopInGameThreadWithDelay)=='function' and type(CancelDelayedAction)=='function','Game-thread timer API unavailable')
         s.pc=require('UEHelpers').GetPlayerController()
         assert(C.valid(s.pc),'No local player controller')
-        s.oldCursor=s.pc.bShowMouseCursor
-        assert(s.oldCursor==false,'Close game menus before opening the mouse catalogue')
+        -- The game manages cursor visibility independently of menu state.
+        -- Accept both booleans; do not infer input mode from this flag.
+        local raw=C.get(s.pc,'bShowMouseCursor')
+        s.oldCursor=C.scalar(raw)
+        log('Cursor before open: '..tostring(s.oldCursor)..' (raw type '..type(raw)..')')
+        assert(type(s.oldCursor)=='boolean','Cannot read cursor state; refusing to change player input')
+        stage='widget root'
         s.lib=find('Default__WidgetBlueprintLibrary')
         s.root=s.lib:Create(s.pc,find('UserWidget'),s.pc)
         assert(C.valid(s.root),'Cannot create window')
         s.tree=StaticConstructObject(find('WidgetTree'),s.root)
         assert(C.valid(s.tree),'Cannot create widget tree')
         s.root.WidgetTree=s.tree
+        stage='canvas and controls'
         -- Full viewport modal with inset contents; no original widgets modified.
         s.canvas=create(s,'CanvasPanel'); s.tree.RootWidget=s.canvas
         local bg=create(s,'Border')
@@ -154,21 +161,26 @@ function M.open(rows,mods,licence,getSources)
         s.swatch=create(s,'Border'); place(s,s.swatch,0.89,0.27,0.92,0.33)
         local scroll=create(s,'ScrollBox'); place(s,scroll,0.53,0.34,0.92,0.90)
         s.detail=text(s,''); scroll:AddChild(s.detail)
+        stage='populate catalogue'
         redraw(s)
+        stage='attach viewport'
         s.root:SetVisibility(0)
         s.root:AddToViewport(1000)
         assert(s.root:IsInViewport(),'Window not in viewport')
         -- Only enter modal input after successful construction.
+        stage='set modal input'
         s.ownsInput=true
         s.lib:SetInputMode_UIOnlyEx(s.pc,s.input,0,true)
         s.pc.bShowMouseCursor=true
+        stage='start polling timer'
         s.timer=LoopInGameThreadWithDelay(20,function()
             local good,e=pcall(poll,s)
             if not good then log(e); M.close() end
         end)
         assert(type(s.timer)=='number','Timer creation failed')
     end)
-    if not ok then M.close(); return false,err end
+    if not ok then M.close(); return false,stage..': '..tostring(err) end
+    log('Catalogue opened successfully')
     return true
 end
 return M
