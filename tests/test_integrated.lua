@@ -6,7 +6,7 @@ local function obj(name,fields)
     return fields
 end
 local prefix=' /Engine/Transient.GameEngine_1:BP_GCMCGameInstance_C_1.'
-local quest=obj('BP_QuestSubsystem_C'..prefix..'Quest',{Quests={{RequestType=1,RewardCurrencyAmount=20,Conditions={{ConditionType=2,AcceptedMinerals={'Amethyst'},AcceptedColorFamilies={1}}}}}})
+local quest=obj('BP_QuestSubsystem_C'..prefix..'Quest',{Quests={{CustomerRequest={RequestType=1,RewardCurrencyAmount=20,Conditions={{ConditionType=23,AcceptedMinerals={'Amethyst'},AcceptedColorFamilies={1}}}}},{DA_Quest=obj('Quest asset',{QuestName='Story'})}},RequestOfferGroups={Daily={GeneratedDay=1,Entries={{Request={RequestType=0,Conditions={}},bAccepted=false,bCompleted=false}}}}})
 local item={Data_17_B034672D4F65A1A6CEF7DFB95097F2B0='/Game/Test',Num_18_9A541F8F48D46343BB1898BF747E488D=2,Details_16_08FF735E42DE547762A391ADC75E158A={Weight=5}}
 local inv=obj('BP_CharacterSubsystem_C'..prefix..'Character',{Items={Gems={ItemDatas_3_28F8F1D544E3D5116DBFFAA42FE6A953={item}}}})
 local method=obj('BPPDA_Item_FacetMethod_C /Game/AGCMC/Facet.Method',{AngleTolerance=2})
@@ -14,7 +14,10 @@ local score=obj('FacetResultSaveActor /Game/AGCMC/Maps/Map_Game.Map_Game:Persist
 local tool=obj('BPPDA_Item_Tool_C /Game/AGCMC/Tools.Tool',{RepairCurrencyCost=3})
 local objects={quest,inv,method,score,tool}
 function ForEachUObject(cb) for _,o in ipairs(objects) do cb(o) end end
-local q=L.requests(); assert(#q.rows==1 and q.rows[1].conditions[1].AcceptedMinerals[1]=='Amethyst')
+local q=L.requests(); assert(#q.rows==2 and q.rows[1].conditions[1].AcceptedMinerals[1]=='Amethyst')
+assert(q.rows[1].conditions[1].typeLabel=='Mineral_Color' and q.rows[1].conditions[1].acceptedColourLabels[1]=='Orange')
+assert(q.rows[2].kind=='authored quest' and q.rows[2].QuestName=='Story')
+assert(#q.offers==1 and q.offers[1].bAccepted==false and q.complete)
 local d=L.inventory(); assert(#d.rows==1 and d.rows[1].count==2 and d.rows[1].details[1].value==5)
 local f=L.facets(); assert(#f.rows==1 and #f.scores==1 and f.scores[1].FinalScore==90)
 assert(#L.tools().rows==1)
@@ -34,6 +37,11 @@ function StaticFindObject(path)
     if path:find('DT_MineralMaterial',1,true) then return dt end
 end
 local native=L.nativeColour(1,1); assert(#native.rows==2 and native.rows[1].match==true and native.rows[2].match==false)
+quest.Quests[1].CustomerRequest.Conditions[1].ConditionType=2
+assert(#L.nativeColour(1,1).rows==0)
+local Display=require('ale_display')
+assert(Display.itemName({details={{key='MineralRowName',value='Amethyst'}}},rows)=='Amethyst (faceted gem)')
+assert(Display.name('/Game/A.FacetMethod_OldSingleCut')=='Old Single Cut')
 objects={}
 assert(#L.requests().errors>0 and #L.inventory().errors>0)
 print('Live readers, native colour mock, extraction comparison, manual filters and batch planning passed')

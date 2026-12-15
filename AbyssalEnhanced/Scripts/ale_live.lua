@@ -2,6 +2,7 @@
 -- Do not retain UObject/struct handles between commands or frames.
 local C=require('ale_core')
 local R=require('ale_runtime')
+local E=require('ale_request_labels')
 local M={}
 local function scalar(o,k) return C.scalar(C.get(o,k)) end
 local function errorAt(d,k,e) d.errors[#d.errors+1]={field=k,error=tostring(e or 'unavailable')} end
@@ -56,20 +57,59 @@ local function condition(v,d)
     r.AcceptedMinerals=scalars(v,'AcceptedMinerals',d)
     r.AcceptedColorFamilies=scalars(v,'AcceptedColorFamilies',d)
     if r.ConditionType==nil then errorAt(d,'ConditionType') end
+    r.typeLabel=E.condition(r.ConditionType)
+    if r.typeLabel=='Mineral_Color' then
+        r.colourLabel=E.colour(r.ColorFamily); r.acceptedColourLabels=C.array()
+        for _,v in ipairs(r.AcceptedColorFamilies or {}) do r.acceptedColourLabels[#r.acceptedColourLabels+1]=E.colour(v) end
+    elseif r.typeLabel=='Mineral_Type' then r.familyLabel=E.family(r.MineralType)
+    elseif r.typeLabel=='Facet_Shape' then r.shapeLabel=E.shape(r.FacetShape) end
+    return r
+end
+local function request(v,d)
+    local r=C.fields(v,{'Origin','RequestType','TextScenario','DeadlineDay','TimeLeft','RewardCurrencyAmount','RewardItemType','RewardItemAmount','ReputationReward','DepositCurrencyAmount','bCanAbandon','bDayDeadlineInitialized','TimeLimitDays','TimeLimitMinutes','RewardEXP','PriceFactor','bProvidedItemsClaimed'})
+    r.kind='request'; r.typeLabel=E.request(r.RequestType); r.originLabel=E.origin(r.Origin)
+    r.conditions=seq(v,'Conditions',function(c) return condition(c,d) end,d)
+    if r.RequestType==nil then errorAt(d,'RequestType','request type unavailable') end
     return r
 end
 function M.requests()
-    local d=report('quest records; not necessarily active commissions')
+    local d=report('quest journal and offer groups; not all are active commissions')
+    d.schema=2; d.offers=C.array()
     local o=one(d,'BP_QuestSubsystem_C',gameInstance); if not o then return d end
     local i=0
     local a=seq(o,'Quests',function(v)
         i=i+1
-        local r=C.fields(v,{'Origin','RequestType','TextScenario','DeadlineDay','TimeLeft','RewardCurrencyAmount','RewardItemType','RewardItemAmount','ReputationReward','DepositCurrencyAmount','bCanAbandon'})
-        r.index=i; r.conditions=seq(v,'Conditions',function(c) return condition(c,d) end,d)
-        if r.RequestType==nil then errorAt(d,'Quests['..i..']','request type unavailable; record schema not verified') end
+        -- FQuest is a wrapper, not FCustomerRequest. DA_Quest denotes authored quests.
+        local da=C.unwrap(C.get(v,'DA_Quest'))
+        local r
+        if C.valid(da) then
+            r=C.fields(da,{'QuestName','QuestDescription_Short','bMainQuest','TalentPointAward','ReputationAward'})
+            r.kind='authored quest'; r.asset=full(da)
+        else
+            local cr=C.unwrap(C.get(v,'CustomerRequest'))
+            if cr~=nil then r=request(cr,d)
+            else r={kind='unreadable'}; errorAt(d,'Quests['..i..'].CustomerRequest') end
+        end
+        r.index=i
         return r
     end,d)
-    if a then d.rows=a; d.complete=true end
+    if a then d.rows=a end
+    local ok,e=pcall(function()
+        map(C.unwrap(C.get(o,'RequestOfferGroups')),function(k,v)
+            local group=C.scalar(k)
+            local entries=seq(v,'Entries',function(entry)
+                local raw=C.unwrap(C.get(entry,'Request'))
+                local r
+                if raw~=nil then r=request(raw,d) else r={kind='unreadable'}; errorAt(d,'Offer.Request') end
+                r.bAccepted=scalar(entry,'bAccepted'); r.bCompleted=scalar(entry,'bCompleted')
+                r.group=group; r.GeneratedDay=scalar(v,'GeneratedDay')
+                return r
+            end,d)
+            for _,r in ipairs(entries or {}) do d.offers[#d.offers+1]=r end
+        end)
+    end)
+    if not ok then errorAt(d,'RequestOfferGroups',e) end
+    d.complete=a~=nil and #d.errors==0
     return d
 end
 local itemKeys={data='Data_17_B034672D4F65A1A6CEF7DFB95097F2B0',count='Num_18_9A541F8F48D46343BB1898BF747E488D',details='Details_16_08FF735E42DE547762A391ADC75E158A',price='Price_41_F5E48C544D681677211CA3975B2E0158'}
@@ -84,6 +124,7 @@ function M.inventory()
             local a=seq(v,'ItemDatas_3_28F8F1D544E3D5116DBFFAA42FE6A953',function(item)
                 local ref=C.get(item,itemKeys.data)
                 local r={group=group,asset=full(ref) or C.scalar(ref),count=scalar(item,itemKeys.count),price=scalar(item,itemKeys.price),details=C.array()}
+                if C.valid(C.unwrap(ref)) then r.name=scalar(C.unwrap(ref),'ItemName') end
                 if not r.asset or r.count==nil then errorAt(d,'item identity/count') end
                 local ok2,e2=pcall(function()
                     map(C.unwrap(C.get(item,itemKeys.details)),function(dk,dv)
@@ -111,7 +152,9 @@ function M.facets()
     table.sort(d.rows,function(a,b) return a.asset<b.asset end)
     local o=one(d,'FacetResultSaveActor',workshop)
     if o then d.scores=seq(o,'FacetResultScores',function(v)
-        return C.fields(v,{'FacetTechnique','MineralIndex','FinalScore'})
+        local r=C.fields(v,{'FacetTechnique','MineralIndex','FinalScore'})
+        if not r.FacetTechnique then errorAt(d,'FacetTechnique','soft object reference not resolved') end
+        return r
     end,d) end
     return d
 end
@@ -137,11 +180,14 @@ function M.nativeColour(qi,ci)
         index=index+1
         if index==qi then
             local j=0
-            seq(q,'Conditions',function(c)
+            local cr=C.unwrap(C.get(q,'CustomerRequest'))
+            if C.valid(C.unwrap(C.get(q,'DA_Quest'))) then errorAt(d,'record','authored quest, not customer request'); return true end
+            seq(cr,'Conditions',function(c)
                 j=j+1
                 if j==ci then
                     found=true
                     d.condition=condition(c,d)
+                    if d.condition.typeLabel~='Mineral_Color' then errorAt(d,'condition','not a Mineral_Color condition'); return true end
                     local dt=R.table('DT_MineralMaterial')
                     dt:ForEachRow(function(id,row)
                         local rawColor=C.get(row,'Color')

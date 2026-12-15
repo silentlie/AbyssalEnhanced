@@ -36,7 +36,8 @@ local function redraw(s)
     set(s.availableLabel,s.model.available and 'My licence' or 'All gems')
     if s.direction then set(s.direction,s.model.descending and 'Descending' or 'Ascending') end
     pcall(function() s.list:ScrollToStart() end)
-    set(s.status,tostring(#s.filtered)..' results | Licence '..s.model.licence..' | Display colours approximate | Read-only')
+    local pinned=s.compareId and Plan.find(s.model.rows,s.compareId)
+    set(s.status,tostring(#s.filtered)..' results | Licence '..s.model.licence..' | Pinned: '..(pinned and C.name(pinned) or 'None')..' | Display colours approximate')
     details(s)
 end
 -- Native combo boxes have no Lua delegate requirement: read selection on the existing timer.
@@ -147,7 +148,7 @@ function M.open(rows,mods,licence,getSources)
         local bg=create(s,'Border')
         bg:SetBrushColor(Theme.panel)
         place(s,bg,0.06,0.06,0.94,0.94)
-        local heading=text(s,'ABYSSAL ENHANCED 1.0.0-beta.1')
+        local heading=text(s,'ABYSSAL ENHANCED 1.0.0-beta.2')
         heading:SetColorAndOpacity(Theme.slate(Theme.accent))
         place(s,heading,0.08,0.08,0.76,0.13)
         local close=button(s,'Close [F1/F8]',M.close); place(s,close,0.78,0.08,0.92,0.13)
@@ -172,7 +173,12 @@ function M.open(rows,mods,licence,getSources)
         local resetButton=button(s,'Reset',function() reset(s) end); place(s,resetButton,0.42,0.26,0.51,0.31)
         local direction,label=button(s,'Ascending',function() s.model.descending=not s.model.descending; redraw(s) end); place(s,direction,0.53,0.26,0.67,0.31)
         s.direction=label
-        local pin=button(s,'Pin compare',function() local r=chosen(s); s.compareId=r and r.id or nil end); place(s,pin,0.67,0.26,0.79,0.31)
+        local pin,pinLabel; pin,pinLabel=button(s,'Pin compare',function()
+            local r=chosen(s)
+            if s.compareId then s.compareId=nil; set(pinLabel,'Pin compare')
+            elseif r then s.compareId=r.id; set(pinLabel,'Clear pin') end
+            redraw(s)
+        end); place(s,pin,0.67,0.26,0.79,0.31)
         local compare=button(s,'Compare',function()
             local r=chosen(s); local p=s.compareId and Plan.find(s.model.rows,s.compareId)
             if p and r then set(s.detail,Plan.compare(p,r)) else set(s.detail,'Select a mineral and Pin compare, then select another and Compare.') end
