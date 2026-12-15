@@ -9,11 +9,11 @@ local function create(s,name)
     local o=StaticConstructObject(find(name),s.tree)
     assert(C.valid(o),'Cannot construct '..name); return o
 end
-local function text(s,value)
+local function text(s,value,colour,size)
     local w=create(s,'TextBlock')
     w:SetText(FText(value))
-    w:SetColorAndOpacity(Theme.slate(Theme.text))
-    pcall(function() local f=w.Font; f.Size=18; w:SetFont(f) end)
+    w:SetColorAndOpacity(Theme.slate(colour or (s.mount and Theme.ink or Theme.text)))
+    pcall(function() local f=w.Font; f.Size=size or 18; w:SetFont(f) end)
     pcall(function() w:SetAutoWrapText(true) end)
     return w
 end
@@ -27,16 +27,28 @@ local function place(s,w,x,y,r,b)
 end
 local function button(s,label,action,group)
     local w=create(s,'Button')
-    local t=text(s,label); w:SetContent(t)
+    local t=text(s,label,group and Theme.ink or Theme.text); w:SetContent(t)
     pcall(function() t:SetAutoWrapText(false) end)
     pcall(function() w:SetClipping(3) end)
     if group then pcall(function() t.Slot:SetHorizontalAlignment(0); t:SetJustification(0) end) end
-    pcall(function() w:SetBackgroundColor(Theme.button) end)
+    pcall(function() w:SetBackgroundColor(group and Theme.paperRow or Theme.button) end)
     local item={widget=w,label=t,action=action,pressed=false,page=s.mount}
     local list=group or s.controls; list[#list+1]=item
     return w,t
 end
 local function set(w,v) w:SetText(FText(v)) end
+local function selected(w,t,active,isRow)
+    pcall(function() w:SetBackgroundColor(active and Theme.selected or (isRow and Theme.paperRow or Theme.button)) end)
+    pcall(function() t:SetColorAndOpacity(Theme.slate((isRow and not active) and Theme.ink or (active and Theme.accent or Theme.text))) end)
+end
+-- Layer native Borders behind content; no custom textures or material assumptions.
+local function panel(s,x,y,r,b,colour)
+    local w=create(s,'Border'); w:SetBrushColor(colour)
+    place(s,w,x,y,r,b)
+    -- SelfHitTestInvisible, children none. Shell may restore Visible on page activation;
+    -- it remains behind all interactive content in canvas order.
+    return w
+end
 
 local function scan(items,page)
     for _,item in ipairs(items) do
@@ -72,4 +84,4 @@ local function comboStyle(w)
         w:SetItemStyle(style)
     end)
 end
-return {find=find,create=create,text=text,place=place,button=button,set=set,scan=scan,inputStyle=inputStyle,comboStyle=comboStyle}
+return {find=find,create=create,text=text,place=place,button=button,set=set,scan=scan,inputStyle=inputStyle,comboStyle=comboStyle,selected=selected,panel=panel}

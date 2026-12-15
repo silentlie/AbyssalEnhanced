@@ -8,8 +8,9 @@ local R=require('ale_runtime')
 local Shell=require('ale_shell')
 local V=require('ale_widgets')
 local Display=require('ale_display')
+local Theme=require('ale_theme')
 local M={}
-local function title(s,t,x,y,r,b) return V.place(s,V.text(s,t),x,y,r,b) end
+local function title(s,t,x,y,r,b) return V.place(s,V.text(s,t,Theme.ink,20),x,y,r,b) end
 local function input(s,hint,x,y,r,b)
     local w=V.create(s,'EditableTextBox'); w:SetText(FText('')); w:SetHintText(FText(hint))
     V.inputStyle(w); return V.place(s,w,x,y,r,b)
@@ -21,8 +22,10 @@ local function button(s,label,fn,x,y,r,b)
     return V.place(s,V.button(s,label,fn),x,y,r,b)
 end
 local function area(s,x,y,r,b)
+    V.panel(s,x-0.004,y-0.004,r+0.004,b+0.004,Theme.brass)
+    V.panel(s,x,y,r,b,Theme.detail)
     local scroll=V.create(s,'ScrollBox'); V.place(s,scroll,x,y,r,b)
-    local t=V.text(s,''); scroll:AddChild(t); return t
+    local t=V.text(s,'',Theme.text); scroll:AddChild(t); return t
 end
 local function output(t,lines) V.set(t,type(lines)=='table' and table.concat(lines,'\n') or lines) end
 local function diagnostics(d)

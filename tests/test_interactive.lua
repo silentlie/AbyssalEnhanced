@@ -69,8 +69,8 @@ end
 assert(UI.open(rows,{},3,report)); assert(UI.active() and live and timer and pc.bShowMouseCursor and mode=='ui')
 fields[1].value='no match'; for i=1,10 do timer() end
 click('Reset'); assert(fields[1].value=='')
-assert(#combos==4); assert(combos[1].ItemStyle.TextColor.SpecifiedColor.R==0.92)
-assert(fields[1].WidgetStyle.FocusedForegroundColor.SpecifiedColor.R==0.025)
+assert(#combos==4); assert(combos[1].ItemStyle.TextColor.SpecifiedColor.R==require('ale_theme').menuText.R)
+assert(fields[1].WidgetStyle.FocusedForegroundColor.SpecifiedColor.R==require('ale_theme').ink.R)
 combos[1]:SetSelectedIndex(1); timer()
 click('Search')
 click('Ascending'); click('Descending')

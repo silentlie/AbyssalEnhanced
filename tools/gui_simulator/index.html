@@ -18,9 +18,9 @@ button,select,input{font:inherit;color:inherit;border:1px solid #665744;border-r
 button{cursor:pointer;background:#483b2c;color:#f4eadd;padding:5px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 button:hover{outline:1px solid #d6b47d;background:#5f4b32}
 button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #d6b47d}
-input,select{background:#1e1b17;padding:5px 8px;color:#eee9e0}
-input::placeholder{color:#b9afa3} select option{background:#28231d;color:#eee9e0}
-.scroll{overflow:auto;display:flex;flex-direction:column;gap:3px;background:#211e1a;padding:5px;border:1px solid #484035;scrollbar-color:#655642 #24201b}
+input,select{background:#eee0c6;padding:5px 8px;color:#29211e}
+input::placeholder{color:#66513d} select option{background:#302522;color:#f0dfc1}
+.scroll{overflow:auto;display:flex;flex-direction:column;gap:3px;background:transparent;padding:8px;scrollbar-color:#b68c4e #49352a}
 .scroll>.widget{flex:0 0 auto;width:100%}.scroll>button{min-height:34px;text-align:left}
 .scroll>.text{overflow:visible}
 #closed{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:#b8ad9b}
@@ -59,6 +59,7 @@ function make(w){
   let el;
   if(w.kind==='Button'){
     el=document.createElement('button'); el.textContent=w.children[0]?.text||'Button';
+    if(w.children[0]?.colour)el.style.color=cssColour(w.children[0].colour);
     el.onclick=()=>act({action:'click',id:w.id});
   }else if(w.kind==='EditableTextBox'){
     el=document.createElement('input');el.type='text';el.value=pending.get(w.id)??w.text??'';el.placeholder=w.hint||'';
@@ -84,7 +85,7 @@ function make(w){
   }
   if(w.colour)el.style.color=cssColour(w.colour);
   if(w.background)el.style.backgroundColor=cssColour(w.background);
-  if(w.kind==='TextBlock')el.style.fontSize=Math.max(12,(w.font||18)*.8)+'px';
+  if(w.kind==='TextBlock')el.style.fontSize=Math.max(12,(w.font||18)*.85)+'px';
   if(w.align===0)el.style.textAlign='left';
   return el;
 }
