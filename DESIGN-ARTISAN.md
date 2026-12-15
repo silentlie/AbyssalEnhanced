@@ -66,3 +66,12 @@ Actual artifact 16941957470 (PR run 49673175606, corrected commit 616470e). Revi
 - Decorative panels are hit-test invisible; preserve that state across tab navigation and renderer serialization.
 - Pin without rebuilding the catalogue, highlight comparison mode, expose source raw pool/weight/cost/reputation values, clarify settings precedence, refuse ambiguous exact display names.
 - Run Chromium at 1280x720, 1440x900, 1920x1080; stress-test a separate 106-gem synthetic fixture with long names, scrolling, tooltips and close. No claim of native game performance.
+
+### Iteration 7 review
+Partial Chromium artifact 16943055958 (PR run 49673723771, commit 40c2870). All twelve 1280x720 page/state captures were generated and reviewed. Rounded outlines and diamond indicators are rendered from production widget properties. The stacked title/subtitle clip vertically at 720p; fix their anchors. Second viewport failed the source screenshot because Reset correctly preserves selection and Ruby is above the synthetic licence. Explicitly select Agate before testing sources at every resolution. Lua and simulator transport passed. Dense catalogue browser scenario did not execute on this run.
+
+## Iteration 8 specification
+- Place title and subtitle side by side with sufficient height at 720p; assert both text blocks fit vertically on every captured screen.
+- Make source screenshots deterministic by selecting a known eligible fixture explicitly; preserve actual remembered selection behavior. Add stress-pinned screenshot and status tooltip for long names.
+- Version 1.0.0-beta.4; final screenshots at three resolutions plus 106-row stress case. Both CI gates required, visual review recorded before merge.
+- Stop at native boundary: no unsupported external textures/font assets or gameplay action calls. Header-declared optional brushes and SizeBox need in-game verification.

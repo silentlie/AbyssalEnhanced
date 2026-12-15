@@ -38,6 +38,7 @@ def main():
             expect(canvas).to_contain_text("1 results")
             page.get_by_role("button",name="Pin compare",exact=True).click()
             expect(canvas).to_contain_text("Pinned: "+name)
+            page.screenshot(path=str(out / "1280x720-stress-pinned.png"))
             page.get_by_role("button",name="Close [F1/F8]",exact=True).click()
             expect(page.locator("#status")).to_contain_text("Input: game")
             browser.close()

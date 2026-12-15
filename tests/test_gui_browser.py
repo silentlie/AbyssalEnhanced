@@ -33,13 +33,20 @@ def main():
                         "(els) => els.filter(e => e.clientWidth < 40 || e.clientHeight < 22 || (e.tagName === 'BUTTON' && e.scrollWidth > e.clientWidth+2)).map(e=>e.textContent||e.placeholder)"
                     )
                     assert not broken, f"{width}x{height} {name}: clipped controls {broken}"
+                    title = page.locator("#canvas > [data-kind=TextBlock]").filter(has_text="ABYSSAL ENHANCED")
+                    assert title.evaluate("(e)=>e.scrollHeight <= e.clientHeight+2"), f"{width}x{height}: clipped title"
+                    subtitle = page.locator("#canvas > [data-kind=TextBlock]").filter(has_text="Workshop reference")
+                    assert subtitle.evaluate("(e)=>e.scrollHeight <= e.clientHeight+2"), f"{width}x{height}: clipped subtitle"
                     page.screenshot(path=str(out / f"{width}x{height}-{name}.png"))
                 see("ABYSSAL ENHANCED")
                 # Reset session state before each viewport.
                 if not button("> Catalogue").count():
                     button("Catalogue").click()
                 button("Reset").click()
-                see("12 results"); shot("catalogue")
+                see("12 results")
+                page.get_by_role("button",name=__import__("re").compile(r"^>? ?Agate \|")).click()
+                expect(page.locator(".scroll").nth(1)).to_contain_text("Agate")
+                shot("catalogue")
                 button("My licence").click(); see("Raw entry weight:"); shot("catalogue-sources")
                 button("Details").click(); see("PROPERTIES")
                 header = page.locator("#canvas > [data-kind=HorizontalBox]")
