@@ -32,12 +32,16 @@ local function button(s,label,action,group)
     pcall(function() w:SetClipping(3) end)
     if group then pcall(function() t.Slot:SetHorizontalAlignment(0); t:SetJustification(0) end) end
     pcall(function() w:SetBackgroundColor(group and Theme.paperRow or Theme.button) end)
+    pcall(function() w:SetToolTipText(FText(label)) end)
     local item={widget=w,label=t,action=action,pressed=false,page=s.mount}
     local list=group or s.controls; list[#list+1]=item
     return w,t
 end
 local function set(w,v)
     if type(w)=='table' and w.aleReport then w:SetText(v) else w:SetText(FText(v)) end
+end
+local function tooltip(w,v)
+    pcall(function() w:SetToolTipText(FText(v)) end)
 end
 local function selected(w,t,active,isRow)
     pcall(function() w:SetBackgroundColor(active and Theme.selected or (isRow and Theme.paperRow or Theme.button)) end)
@@ -122,6 +126,33 @@ local function report(s,scroll)
         pcall(function() scroll:ScrollToStart() end)
     end}
 end
+-- Explicitly read dropdown selection when the caller submits a form.
+-- If native combo construction fails, the same options are exposed by a cycle button.
+local function choice(s,values,format,x,y,r,b)
+    local combo
+    local ok=pcall(function()
+        combo=create(s,'ComboBoxString')
+        for _,value in ipairs(values) do combo:AddOption(format(value)) end
+        combo:SetSelectedIndex(0)
+        assert(combo:GetSelectedIndex()==0,'Combo selection unavailable')
+        place(s,combo,x,y,r,b)
+        pcall(function()
+            local style=combo.ItemStyle
+            style.TextColor=Theme.slate(Theme.menuText)
+            style.SelectedTextColor=Theme.slate(Theme.menuText)
+            combo:SetItemStyle(style)
+        end)
+    end)
+    if ok then
+        return function() return values[combo:GetSelectedIndex()+1] or values[1] end,
+            function() combo:SetSelectedIndex(0) end
+    end
+    if combo and C.valid(combo) then pcall(function() combo:RemoveFromParent() end) end
+    local i=1; local btn,label
+    btn,label=button(s,format(values[i]),function() i=i%#values+1; set(label,format(values[i])) end)
+    place(s,btn,x,y,r,b)
+    return function() return values[i] end,function() i=1; set(label,format(values[i])) end
+end
 local function scan(items,page)
     for _,item in ipairs(items) do
         if not item.page or item.page==page then
@@ -156,4 +187,4 @@ local function comboStyle(w)
         w:SetItemStyle(style)
     end)
 end
-return {find=find,create=create,text=text,place=place,button=button,set=set,scan=scan,inputStyle=inputStyle,comboStyle=comboStyle,selected=selected,panel=panel,columns=columns,report=report}
+return {find=find,create=create,text=text,place=place,button=button,set=set,scan=scan,inputStyle=inputStyle,comboStyle=comboStyle,selected=selected,panel=panel,columns=columns,report=report,choice=choice,tooltip=tooltip}

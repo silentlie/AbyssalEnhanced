@@ -91,6 +91,7 @@ function make(w){
   }
   el.classList.add('widget');el.dataset.id=w.id;el.dataset.kind=w.kind;
   el.dataset.scrollReset=w.scrollReset??0;
+  if(w.tooltip)el.title=w.tooltip;
   if(w.anchors){
     const a=w.anchors.Minimum,b=w.anchors.Maximum,o=w.offsets||{};
     el.classList.add('anchored');

@@ -24,6 +24,7 @@ function M.render(s,rows,selected,format,onSelect)
         local id=r.id; local caption=format(r)
         local w,t=W.button(s,caption,function() M.select(s,id,onSelect) end,s.rowControls)
         local item=s.rowControls[#s.rowControls]; item.id=id; item.caption=caption
+        W.tooltip(w,caption)
         if structured then
             local ok,box,cells=pcall(function()
                 local c=r.Color

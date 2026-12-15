@@ -73,16 +73,20 @@ def main():
                         page.get_by_role("textbox",name="Target mineral").fill("Amethyst")
                         page.get_by_role("textbox",name="Host mineral").fill("Calcite")
                         button("Compare").click(); see("Amethyst vs Calcite")
+                        button("Host details").click(); expect(page.locator(".scroll").nth(1)).to_contain_text("Calcite")
                     elif tab == "Batch plans":
                         page.get_by_role("textbox",name="Comma-separated mineral names").fill("Amethyst, Ruby")
                         button("Build plan").click(); see("2 minerals")
                     elif tab == "Commissions":
                         page.get_by_role("textbox",name="Name / ID").fill("amethyst")
                         button("Find candidates").click(); see("1 candidates")
+                        button("Offers").click(); see("Offer 1 | Not accepted"); shot("commission-offers")
+                        button("Journal").click(); see("Condition 1: Mineral_Color")
                     if tab == "Inventory":
-                        button("French  x1").click(); see("FaceNum:")
+                        button("French  x1").click(); expect(page.locator(".scroll").first).to_contain_text("French")
+                        expect(page.locator(".scroll").first).to_contain_text("FaceNum:")
                         shot("inventory-item")
-                        button("Read inventory").click(); see("Amethyst (faceted gem)")
+                        button("Read inventory").click(); expect(page.locator(".scroll").first).to_contain_text("MineralRowName: Amethyst")
                     elif tab == "Faceting":
                         button("Score history").click(); see("Score: 92"); shot("facet-scores")
                         button("All methods").click(); see("Owned 1")

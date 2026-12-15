@@ -48,3 +48,12 @@ Artifact 16940989354, PR run 49670779580, commit a22e50e. Property values now fo
 
 ## Iteration 5 (second feedback loop) — functional page architecture
 Beta.3 review: inventory, faceting and batch reports occupy wide empty panels with unstructured scroll text. Use a shared native master/detail collection with clickable records, selection state, result count, detail pane and page-scoped polling. Inventory uses translated merchant labels, field/value properties, filter/reset and explicit player summary. Facets have all/owned views and separate history; batch plans allow selecting each mineral and adding the catalogue selection. Keep exports, all raw details and no gameplay writes. Verify item selection, empty search/reset, owned methods, score history and individual batch routes. Review screenshots before refining. No new native class or asset dependency.
+
+### Iteration 5 review
+Actual Chromium artifact 16940009975 (PR run 49672548604). Reviewed 1440x900 inventory, item, facet, score, batch, commission, extraction and settings screenshots. New ledgers establish useful master/detail layouts. However, refreshed inventory screenshot still showed French because browser text assertion matched an item already present in the list; assert selected report data specifically. Auxiliary reports left an unrelated selected row highlighted. Commission and extraction still use old flat layouts. Native custom art remains unavailable; header dump confirms Widget:SetToolTipText but captured mineral Texture fields are absent.
+
+## Iteration 6 specification
+- Commission journal/offer selection with separate condition detail, three views, family and colour dropdowns with cycling fallback, manual licence-only candidate option, clear filters. No claim of verified eligibility.
+- Extraction side-by-side comparison and reference, use catalogue selection/pin, swap, target/host property references and tool definitions; ambiguous-name suggestions. Preserve raw-property caveat.
+- Explicit selected-row clearing for auxiliary views; native tooltips with full labels, recorded in the simulator. Fix screenshot assertions to wait for detail-specific content, not just names anywhere.
+- Add modest native brass rules and nested frame to better approach the chosen style without fake browser-only textures. No new unverified gameplay APIs.

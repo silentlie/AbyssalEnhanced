@@ -18,6 +18,7 @@ local function widget(kind)
     function w:SetText(v) self.value=v end
     function w:GetText() return self.value end
     function w:SetHintText(v) self.hint=v end
+    function w:SetToolTipText(v) self.tooltip=v end
     function w:SetContent(c) self.children={c}; self.content=c end
     function w:GetContent() return self.content end
     function w:SetFont(f) self.Font=f end
@@ -85,7 +86,7 @@ local function serial(w)
         local child=serial(c); if child then children[#children+1]=child end
     end
     return {id=w.id,kind=w.kind,text=w.value,hint=w.hint,anchors=w.anchors,offsets=w.offsets,
-        font=w.Font.Size,colour=w.colour,background=w.background,wrap=w.wrap,align=w.align,fill=w.fill,padding=w.padding,overflow=w.overflow,
+        tooltip=w.tooltip,font=w.Font.Size,colour=w.colour,background=w.background,wrap=w.wrap,align=w.align,fill=w.fill,padding=w.padding,overflow=w.overflow,
         options=w.options,index=w.index,children=children,scrollReset=w.scrollReset}
 end
 function M.snapshot()

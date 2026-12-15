@@ -16,7 +16,7 @@ function M.find(rows,query)
 end
 function M.compare(target,host)
     local n=P.number
-    local out={C.name(target)..' vs '..C.name(host),'Raw mineral properties, not guaranteed extraction outcomes.',''}
+    local out={C.name(target)..' vs '..C.name(host),'Raw mineral properties, not guaranteed extraction outcomes.','','PROPERTIES','Values: '..C.name(target)..' / '..C.name(host)}
     for _,p in ipairs({{'Hardness','Hardness'},{'Toughness','Toughness'},{'PhysicalMultiplier','Physical multiplier'},{'AcidMultiplier','Acid multiplier'},{'ThermalConductivity','Thermal conductivity'},{'AwarenessGrowth','Awareness growth'},{'ToolDurabilityLossFactor','Durability loss factor'}}) do
         out[#out+1]=p[2]..': '..n(target[p[1]])..' / '..n(host[p[1]])
     end
@@ -24,7 +24,7 @@ function M.compare(target,host)
         if target.AcidMultiplier>0 then out[#out+1]='Host/target acid multiplier ratio: '..n(host.AcidMultiplier/target.AcidMultiplier)
         elseif host.AcidMultiplier>0 then out[#out+1]='Target acid multiplier is zero; host is positive (raw fields).' end
     end
-    out[#out+1]=''; out[#out+1]='Heat thresholds (F; configuration only)'
+    out[#out+1]=''; out[#out+1]='HEAT THRESHOLDS'; out[#out+1]='Fahrenheit; configuration only'
     for _,r in ipairs({target,host}) do
         local stages={}
         for _,s in ipairs(r.HeatStages or {}) do
