@@ -2,12 +2,18 @@ local UI=require('ale_interactive')
 local pc={bShowMouseCursor=false,IsValid=function() return true end}
 local live,mode,timer,buttons,fields,view=false,'game',nil,{},{},nil
 local failMode=false
+local combos={}; local failCombo=false
 local function obj(name)
     local w={name=name,children={},Font={Size=24},IsValid=function() return true end}
     function w:SetText(v) self.value=v end
     function w:GetText() return self.value end
     function w:SetContent(c) self.content=c end
     function w:SetHintText() end
+    function w:SetForegroundColor() end
+    function w:AddOption(v) if failCombo then error('unsupported combo') end; self.children[#self.children+1]=v end
+    function w:SetSelectedIndex(i) self.index=i end
+    function w:GetSelectedIndex() return self.index end
+    function w:ScrollToStart() end
     function w:SetColorAndOpacity() end
     function w:SetFont() end
     function w:SetAutoWrapText() end
@@ -38,6 +44,7 @@ end
 function StaticConstructObject(class)
     local w=obj(class.name)
     if class.name=='Button' then buttons[#buttons+1]=w end
+    if class.name=='ComboBoxString' then combos[#combos+1]=w end
     if class.name=='EditableTextBox' then fields[#fields+1]=w end
     return w
 end
@@ -57,8 +64,10 @@ local function click(label)
     error('Missing button '..label)
 end
 assert(UI.open(rows,{},3,report)); assert(UI.active() and live and timer and pc.bShowMouseCursor and mode=='ui')
-fields[1].value='no match'; click('Search')
-click('Family: All')
+fields[1].value='no match'; for i=1,10 do timer() end
+click('Reset'); assert(fields[1].value=='')
+assert(#combos==4); combos[1]:SetSelectedIndex(1); timer()
+click('Search')
 click('Close [F1/F8]')
 assert(not UI.active() and not live and not timer and not pc.bShowMouseCursor and mode=='game')
 assert(UI.open(rows,{},3,report)); local stale=timer; UI.close(); stale(); assert(not timer)
@@ -70,7 +79,9 @@ pc.bShowMouseCursor=nil
 local ok,err=UI.open(rows,{},3,report)
 assert(not ok and err:find('preflight',1,true) and not live and not timer and mode=='game')
 assert(pc.bShowMouseCursor==nil)
-pc.bShowMouseCursor=false; failMode=true; assert(not UI.open(rows,{},3,report)); assert(not live and not timer and not pc.bShowMouseCursor and mode=='game')
+pc.bShowMouseCursor=false; failCombo=true
+assert(UI.open(rows,{},3,report)); click('Family: All'); UI.close(); assert(not live)
+failCombo=false; failMode=true; assert(not UI.open(rows,{},3,report)); assert(not live and not timer and not pc.bShowMouseCursor and mode=='game')
 pc.bShowMouseCursor=true
 assert(not UI.open(rows,{},3,report))
 assert(not live and not timer and pc.bShowMouseCursor and mode=='game')
