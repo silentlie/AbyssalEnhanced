@@ -170,6 +170,14 @@ local function report(s,scroll)
         pcall(function() scroll:ScrollToStart() end)
     end}
 end
+local function comboStyle(w)
+    return pcall(function()
+        local style=w.ItemStyle
+        style.TextColor=Theme.slate(Theme.menuText)
+        style.SelectedTextColor=Theme.slate(Theme.menuText)
+        w:SetItemStyle(style)
+    end)
+end
 -- Explicitly read dropdown selection when the caller submits a form.
 -- If native combo construction fails, the same options are exposed by a cycle button.
 local function choice(s,values,format,x,y,r,b)
@@ -179,13 +187,8 @@ local function choice(s,values,format,x,y,r,b)
         for _,value in ipairs(values) do combo:AddOption(format(value)) end
         combo:SetSelectedIndex(0)
         assert(combo:GetSelectedIndex()==0,'Combo selection unavailable')
+        comboStyle(combo)
         place(s,combo,x,y,r,b)
-        pcall(function()
-            local style=combo.ItemStyle
-            style.TextColor=Theme.slate(Theme.menuText)
-            style.SelectedTextColor=Theme.slate(Theme.menuText)
-            combo:SetItemStyle(style)
-        end)
     end)
     if ok then
         return function() return values[combo:GetSelectedIndex()+1] or values[1] end,
@@ -222,13 +225,5 @@ local function inputStyle(w)
     -- Older UE4SS/UMG builds may only expose the foreground property.
     if not ok then ok=pcall(function() w:SetForegroundColor(Theme.ink) end) end
     return ok
-end
-local function comboStyle(w)
-    return pcall(function()
-        local style=w.ItemStyle
-        style.TextColor=Theme.slate(Theme.menuText)
-        style.SelectedTextColor=Theme.slate(Theme.menuText)
-        w:SetItemStyle(style)
-    end)
 end
 return {find=find,create=create,text=text,place=place,button=button,set=set,scan=scan,inputStyle=inputStyle,comboStyle=comboStyle,selected=selected,panel=panel,columns=columns,report=report,choice=choice,tooltip=tooltip}
