@@ -1,0 +1,67 @@
+"""Real Chromium interaction + screenshot artifacts of the simulated UMG layout."""
+import sys
+import threading
+from pathlib import Path
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools" / "gui_simulator"))
+from server import Simulator, serve
+
+def main():
+    sim = Simulator()
+    httpd = serve(sim, 0)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    out = ROOT / "gui-screenshots"
+    out.mkdir(exist_ok=True)
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            for width,height in [(1440,900),(1920,1080)]:
+                page = browser.new_page(viewport={"width":width,"height":height})
+                page.goto(f"http://127.0.0.1:{httpd.server_port}/")
+                if not sim.state["active"]:
+                    page.get_by_role("button",name="Open / reopen",exact=True).click()
+                def button(label):
+                    return page.get_by_role("button",name=label,exact=True)
+                def see(value):
+                    expect(page.locator("#canvas")).to_contain_text(value)
+                def shot(name):
+                    page.screenshot(path=str(out / f"{width}x{height}-{name}.png"))
+                see("ABYSSAL ENHANCED")
+                # Reset session state before each viewport.
+                if not button("> Catalogue").count():
+                    button("Catalogue").click()
+                button("Reset").click()
+                see("12 results"); shot("catalogue")
+                page.get_by_role("textbox",name="Search gemstone name").fill("amethyst")
+                see("1 results"); button("Pin compare").click(); see("Pinned: Amethyst")
+                button("Reset").click(); see("12 results")
+                page.get_by_role("button",name="Ruby | Corundum",exact=False).click()
+                button("Compare").click(); see("Amethyst vs Ruby"); shot("comparison")
+                button("Clear pin").click(); see("Pinned: None")
+                for tab,action,expected in [
+                    ("Commissions","Read quest records","Synthetic quest snapshot"),
+                    ("Inventory","Read inventory","Synthetic inventory"),
+                    ("Extraction",None,"Compare raw physical"),
+                    ("Faceting","Read facet data","Synthetic facets"),
+                    ("Batch plans",None,"Batch source lookup"),
+                    ("Settings",None,"Preferences | Read-only gameplay")]:
+                    button(tab).click()
+                    if action: button(action).click()
+                    see(expected); shot(tab.lower().replace(" ","-"))
+                button("Close [F1/F8]").click()
+                expect(page.locator("#status")).to_contain_text("Input: game")
+                expect(page.locator("#status")).to_contain_text("Timer: false")
+                page.close()
+            browser.close()
+        print("Chromium interaction tests and screenshot capture passed")
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=3)
+        sim.close()
+
+if __name__ == "__main__":
+    main()

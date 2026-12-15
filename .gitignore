@@ -10,3 +10,8 @@ __pycache__/
 *.dll
 *.exe
 DT_*.json
+
+# Development-only GUI simulation outputs
+/gui-screenshots/
+/.gui-venv/
+__pycache__/
