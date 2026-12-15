@@ -95,6 +95,13 @@ def main():
                 button("Reset").click(); see("12 results")
                 page.get_by_role("button",name="Ruby | Corundum",exact=False).click()
                 button("Compare").click(); see("Amethyst vs Ruby"); shot("comparison")
+                button("Extraction").click()
+                button("Use selected gem").click()
+                button("Use pinned gem").click()
+                expect(page.get_by_role("textbox",name="Target mineral")).to_have_value("Ruby")
+                expect(page.get_by_role("textbox",name="Host mineral")).to_have_value("Amethyst")
+                button("Compare").click(); see("Ruby vs Amethyst"); shot("extraction-handoff")
+                button("Catalogue").click()
                 button("Clear pin").click(); see("Pinned: None")
                 for tab,action,expected in [
                     ("Commissions","Read quest records","Synthetic quest snapshot"),
@@ -112,7 +119,11 @@ def main():
                         button("Compare").click(); see("Amethyst vs Calcite")
                         button("Host details").click(); expect(page.locator(".scroll").nth(1)).to_contain_text("Calcite")
                     elif tab == "Batch plans":
-                        page.get_by_role("textbox",name="Comma-separated mineral names").fill("Amethyst, Ruby")
+                        batch_input = page.get_by_role("textbox",name="Comma-separated mineral names")
+                        batch_input.fill("")
+                        button("Add selected gem").click()
+                        expect(batch_input).to_have_value("Ruby")
+                        batch_input.fill("Amethyst, Ruby")
                         button("Build plan").click(); see("2 minerals")
                     elif tab == "Commissions":
                         page.get_by_role("textbox",name="Name / ID").fill("amethyst")
@@ -123,6 +134,11 @@ def main():
                         button("French  x1").click(); expect(page.locator(".scroll").first).to_contain_text("French")
                         expect(page.locator(".scroll").first).to_contain_text("FaceNum:")
                         shot("inventory-item")
+                        button("Read inventory").click(); expect(page.locator(".scroll").first).to_contain_text("MineralRowName: Amethyst")
+                        selected = page.locator(".scroll").nth(1).get_by_role("button", name=__import__("re").compile(r"^>"))
+                        expect(selected).to_have_count(1)
+                        button("Export snapshot").click(); see("Exported: simulation only")
+                        expect(selected).to_have_count(0)
                         button("Read inventory").click(); expect(page.locator(".scroll").first).to_contain_text("MineralRowName: Amethyst")
                     elif tab == "Faceting":
                         button("Score history").click(); see("Score: 92"); shot("facet-scores")
