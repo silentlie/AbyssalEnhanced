@@ -74,6 +74,7 @@ assert(fields[1].WidgetStyle.FocusedForegroundColor.SpecifiedColor.R==0.025)
 combos[1]:SetSelectedIndex(1); timer()
 click('Search')
 click('Ascending'); click('Descending')
+click('Pin compare'); click('Compare'); click('Clear pin')
 local Live=require('ale_live')
 Live.requests=function() return {kind='Mock requests',rows={},errors={}} end
 Live.inventory=function() return {kind='Mock inventory',rows={},errors={}} end

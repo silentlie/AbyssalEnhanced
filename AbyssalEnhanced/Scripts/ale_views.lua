@@ -7,6 +7,7 @@ local Plan=require('ale_planning')
 local R=require('ale_runtime')
 local Shell=require('ale_shell')
 local V=require('ale_widgets')
+local Display=require('ale_display')
 local M={}
 local function title(s,t,x,y,r,b) return V.place(s,V.text(s,t),x,y,r,b) end
 local function input(s,hint,x,y,r,b)
@@ -47,14 +48,20 @@ local function requests(s)
     local snap
     button(s,'Read quest records',safely(left,function()
         snap=Live.requests(); local a=diagnostics(snap)
-        for _,r in ipairs(snap.rows) do
-            a[#a+1]=''; a[#a+1]='Record '..r.index..' | type '..tostring(r.RequestType or '?')..' | deadline '..P.number(r.DeadlineDay)
-            a[#a+1]='Reward amount: '..P.number(r.RewardCurrencyAmount)
-            for i,c in ipairs(r.conditions or {}) do
-                a[#a+1]='Condition '..i..' | type '..tostring(c.ConditionType or '?')
-                a[#a+1]='Names: '..C.json(c.AcceptedMinerals or C.array())..' | colour enum: '..tostring(c.ColorFamily or '?')
-                a[#a+1]='Values: '..P.number(c.FloatValue)..' / '..P.number(c.IntValue)
+        local function add(r,label)
+            a[#a+1]=''; a[#a+1]=label..' | '..(r.QuestName or r.typeLabel or r.kind or '?')
+            if r.kind=='authored quest' then a[#a+1]=r.QuestDescription_Short or ''
+            else
+                a[#a+1]='Deadline '..P.number(r.DeadlineDay)..' | reward '..P.number(r.RewardCurrencyAmount)
+                if r.TextScenario and r.TextScenario~='' then a[#a+1]=r.TextScenario end
+                for i,c in ipairs(r.conditions or {}) do a[#a+1]='Condition '..i..': '..Display.condition(c) end
             end
+        end
+        for _,r in ipairs(snap.rows) do add(r,'Journal '..r.index) end
+        a[#a+1]=''; a[#a+1]='OFFER GROUPS'
+        for i,r in ipairs(snap.offers or {}) do
+            local state=r.bCompleted==true and 'Completed' or (r.bAccepted==true and 'Accepted' or (r.bAccepted==false and r.bCompleted==false and 'Not accepted' or 'Unknown'))
+            add(r,'Offer '..i..' | '..state)
         end
         output(left,a)
     end),0.08,0.26,0.31,0.31)
@@ -90,16 +97,16 @@ local function inventory(s)
         if snap.player then lines[#lines+1]='Player: '..C.json(snap.player) end
         local needle=value(q):lower()
         for _,r in ipairs(snap.rows or {}) do
-            local name=Plan.short(r.asset)
-            if (name..' '..tostring(r.group or '')..' '..tostring(r.OwnerMerchant or '')..' '..tostring(r.LineName or '')):lower():find(needle,1,true) then
+            local name=Display.itemName(r,s.model.rows)
+            if (name..' '..tostring(r.asset or '')..' '..tostring(r.group or '')..' '..tostring(r.OwnerMerchant or '')..' '..tostring(r.LineName or '')):lower():find(needle,1,true) then
                 lines[#lines+1]=''; lines[#lines+1]=name
-                if r.count~=nil then lines[#lines+1]='Count: '..P.number(r.count)..' | group '..tostring(r.group or '?')
+                if r.count~=nil then lines[#lines+1]='Count: '..P.number(r.count)..' | group '..tostring(r.group or '?')..' | recorded price '..P.number(r.price)
                 elseif r.OpenLicenseLevel~=nil then
                     lines[#lines+1]=Plan.short(r.OwnerMerchant)..' | '..tostring(r.LineName or '?')..' | licence '..P.number(r.OpenLicenseLevel)
                     lines[#lines+1]='Daily limit '..P.number(r.MaxGoodsPerDay)..' | call price '..P.number(r.CallPrice)
                     for _,e in ipairs(r.entries or {}) do lines[#lines+1]='  '..Plan.short(e.Ore)..' | weight '..P.number(e.SpawnWeight)..' | reputation '..P.number(e.SumReputationLow)..' to '..P.number(e.SumReputationHigh) end
                 end
-                for _,d in ipairs(r.details or {}) do lines[#lines+1]='  '..tostring(d.key)..': '..tostring(d.value or '?') end
+                for _,d in ipairs(r.details or {}) do lines[#lines+1]='  '..tostring(d.key)..': '..(d.value==nil and '?' or tostring(d.value)) end
             end
         end
         output(t,lines)
@@ -126,7 +133,7 @@ local function extraction(s)
     end),0.70,0.26,0.92,0.31)
     button(s,'Read tool definitions',safely(t,function()
         local d=Live.tools(); local a=diagnostics(d)
-        for _,r in ipairs(d.rows) do a[#a+1]=Plan.short(r.asset)..' | repair cost '..P.number(r.RepairCurrencyCost)..' | repair time '..P.number(r.MaxRepairTime) end
+        for _,r in ipairs(d.rows) do a[#a+1]=Display.name(r.asset)..' | repair cost '..P.number(r.RepairCurrencyCost)..' | repair time '..P.number(r.MaxRepairTime)..' | repair '..tostring(r.CanRepair)..' | upgrade '..tostring(r.CanUpgrade) end
         output(t,a)
     end),0.08,0.32,0.32,0.37)
     output(t,'Compare raw physical/acid factors, heat stages and hazards. No unverified tool-efficiency or safe-temperature formula.')
@@ -139,8 +146,14 @@ local function faceting(s)
     local snap
     button(s,'Read facet data',safely(t,function()
         snap=Live.facets(); local a=diagnostics(snap)
-        a[#a+1]='FACET DEFINITIONS'
-        for _,r in ipairs(snap.rows) do a[#a+1]=Plan.short(r.asset)..' | angle tol '..P.number(r.AngleTolerance)..' | distance tol '..P.number(r.DistanceTolerance) end
+        local inv=Live.inventory(); local owned=Display.facets(inv)
+        a[#a+1]='FACET DEFINITIONS | owned copies from character inventory'
+        for _,r in ipairs(snap.rows) do
+            local o=owned[r.asset]; local d=o and o.details or {}
+            a[#a+1]=Display.name(r.asset)..' | angle tol '..P.number(r.AngleTolerance)..' | distance tol '..P.number(r.DistanceTolerance)
+            if o then a[#a+1]='  Owned '..P.number(o.count)..' | faces '..tostring(d.FaceNum or '?')..' | shape '..tostring(d.FacetShape or '?')..' | price addend '..tostring(d.SellPriceAddendFactor or '?')
+            else a[#a+1]='  Not found in captured inventory (not proof of locked method)' end
+        end
         a[#a+1]=''; a[#a+1]='RECORDED SCORES'
         for _,r in ipairs(snap.scores or {}) do
             local name=tostring(r.MineralIndex or '?')

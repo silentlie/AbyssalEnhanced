@@ -11,3 +11,6 @@ This is one install for testing every module; not stable 1.0.0. Save first. Use 
 - Settings: change and save UI preferences, reopen, restart and check. Check movement after closing and map transition.
 
 CI covers mock readers/models and existing UI; native integration and performance remain unverified. Unknown data must remain unknown. Stable release requires acceptance and validated action APIs, not merely a version number.
+
+## Beta.2 targeted stabilisation
+Read quest records again; journal and offers are separate (may overlap). Authored quests show names; requests show nested conditions, enum labels and rewards. Native colour probe accepts only journal Mineral_Color conditions; save before explicit use, no automatic native matching. Verify Pin compare shows the selected name in status and Clear pin resets it. Verify inventory names and owned facet metadata. Soft facet references may remain unresolved and are reported. Header dump remains local. Live stock, storage, full matching, probability and automation are not implemented by this patch.
