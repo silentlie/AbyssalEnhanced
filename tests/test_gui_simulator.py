@@ -64,7 +64,7 @@ def main():
         click(sim,"French  x1"); text(sim,"FaceNum:")
         fill(sim,"Filter item / merchant asset name","missing"); click(sim,"Filter"); text(sim,"No matching records")
         click(sim,"Clear filter"); text(sim,"Amethyst (faceted gem)")
-        click(sim,"Extraction"); fill(sim,"Target mineral","Amethyst"); fill(sim,"Host mineral","Calcite"); click(sim,"Compare"); text(sim,"ratio: 4")
+        click(sim,"Extraction"); fill(sim,"Target mineral","Amethyst"); fill(sim,"Host mineral","Calcite"); click(sim,"Compare"); assert any(n["kind"] == "HorizontalBox" and [c["text"] for c in n["children"]] == ["Host/target acid multiplier ratio:", "4"] for n in nodes(sim))
         click(sim,"Host details"); text(sim,"Calcite")
         click(sim,"Swap"); click(sim,"Compare"); text(sim,"Calcite vs Amethyst")
         click(sim,"Faceting"); click(sim,"Read facet data"); text(sim,"Owned 1")
