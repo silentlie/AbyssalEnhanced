@@ -44,25 +44,26 @@ button>.hbox{height:100%;text-align:left}
 <script>
 const token="__ALE_TOKEN__";
 const canvas=document.querySelector('#canvas'), error=document.querySelector('#error');
-let chain=Promise.resolve(), pending=new Map(), typingTimer=null;
+let chain=Promise.resolve(), pending=new Map(), edits=new Map(), typingTimer=null;
 const headers={'Content-Type':'application/json','X-ALE-Token':token};
 function cssColour(c){
   if(!c)return '';
   function linear(v){v=Math.max(0,Math.min(1,v));return Math.round(255*(v<=.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-.055))}
   return 'rgba('+[linear(c.R),linear(c.G),linear(c.B),c.A??1].join(',')+')';
 }
-function send(ev){
+function send(ev,edit){
   chain=chain.then(async()=>{
     const resp=await fetch('/event',{method:'POST',headers,body:JSON.stringify(ev)});
     const state=await resp.json();
+    if(edit && edits.get(ev.id)===edit)edits.delete(ev.id);
     if(state.tree!==undefined||state.active!==undefined)render(state);
     else error.textContent=state.message||'Unexpected server response';
-  }).catch(e=>{error.textContent=String(e)});
+  }).catch(e=>{if(edit && edits.get(ev.id)===edit)edits.delete(ev.id);error.textContent=String(e)});
   return chain;
 }
 function flush(){
   clearTimeout(typingTimer);
-  for(const [id,value] of pending)send({action:'text',id,value});
+  for(const [id,edit] of pending)send({action:'text',id,value:edit.value},edit);
   pending.clear();
 }
 function act(ev){flush();send(ev)}
@@ -77,9 +78,9 @@ function make(w){
     }else{el.textContent=child?.text||'Button';if(child?.colour)el.style.color=cssColour(child.colour)}
     el.onclick=()=>act({action:'click',id:w.id});
   }else if(w.kind==='EditableTextBox'){
-    el=document.createElement('input');el.type='text';el.value=pending.get(w.id)??w.text??'';el.placeholder=w.hint||'';
+    el=document.createElement('input');el.type='text';el.value=edits.get(w.id)?.value??w.text??'';el.placeholder=w.hint||'';
     el.setAttribute('aria-label',w.hint||'Text input');
-    el.oninput=()=>{pending.set(w.id,el.value);clearTimeout(typingTimer);typingTimer=setTimeout(flush,220)};
+    el.oninput=()=>{const edit={value:el.value};edits.set(w.id,edit);pending.set(w.id,edit);clearTimeout(typingTimer);typingTimer=setTimeout(flush,220)};
     el.onchange=flush;el.onkeydown=e=>{if(e.key==='Enter')flush()};
   }else if(w.kind==='ComboBoxString'){
     el=document.createElement('select');el.setAttribute('aria-label',w.options[0]||'Filter');
