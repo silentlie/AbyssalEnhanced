@@ -35,6 +35,14 @@ local function widget(kind)
     function w:GetSelectedIndex() return self.index end
     function w:SetVisibility(v) self.visibility=v end
     function w:AddChild(c) self.children[#self.children+1]=c end
+    function w:AddChildToHorizontalBox(c)
+        self:AddChild(c)
+        local slot={IsValid=function() return true end}
+        function slot:SetSize(v) c.fill=v.Value end
+        function slot:SetPadding(v) c.padding=v end
+        return slot
+    end
+    function w:SetTextOverflowPolicy(v) self.overflow=v end
     function w:ClearChildren() self.children={}; self.scrollReset=(self.scrollReset or 0)+1 end
     function w:ScrollToStart() self.scrollReset=(self.scrollReset or 0)+1 end
     function w:AddChildToCanvas(c)
@@ -77,7 +85,7 @@ local function serial(w)
         local child=serial(c); if child then children[#children+1]=child end
     end
     return {id=w.id,kind=w.kind,text=w.value,hint=w.hint,anchors=w.anchors,offsets=w.offsets,
-        font=w.Font.Size,colour=w.colour,background=w.background,wrap=w.wrap,align=w.align,
+        font=w.Font.Size,colour=w.colour,background=w.background,wrap=w.wrap,align=w.align,fill=w.fill,padding=w.padding,overflow=w.overflow,
         options=w.options,index=w.index,children=children,scrollReset=w.scrollReset}
 end
 function M.snapshot()

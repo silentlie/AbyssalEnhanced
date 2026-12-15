@@ -1,11 +1,13 @@
--- Shared linear colours; construct fresh SlateColor structs at the Unreal boundary.
+-- Artisan's Lapidary palette. Unreal uses linear RGB; source tokens use sRGB.
+local function rgb(hex)
+    local function linear(n) n=n/255; return n<=0.04045 and n/12.92 or ((n+0.055)/1.055)^2.4 end
+    return {R=linear(tonumber(hex:sub(1,2),16)),G=linear(tonumber(hex:sub(3,4),16)),B=linear(tonumber(hex:sub(5,6),16)),A=1}
+end
 local M={
-    panel={R=0.035,G=0.027,B=0.021,A=0.98},
-    text={R=0.92,G=0.93,B=0.96,A=1},
-    accent={R=0.90,G=0.76,B=0.47,A=1},
-    button={R=0.18,G=0.15,B=0.11,A=1},
-    ink={R=0.025,G=0.025,B=0.025,A=1},
-    menuText={R=0.92,G=0.93,B=0.96,A=1}
+    panel=rgb('29211E'), brass=rgb('B68C4E'), parchment=rgb('D9C29E'),
+    paperRow=rgb('C5A77E'), detail=rgb('302522'), text=rgb('F0DFC1'),
+    accent=rgb('E9C481'), button=rgb('695341'), selected=rgb('593B61'),
+    ink=rgb('29211E'), menuText=rgb('F0DFC1'), muted=rgb('5C4938')
 }
 function M.slate(c)
     return {SpecifiedColor={R=c.R,G=c.G,B=c.B,A=c.A},ColorUseRule=0}

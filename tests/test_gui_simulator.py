@@ -14,7 +14,12 @@ def nodes(sim):
     return list(walk(sim.state.get("tree")))
 
 def label(node):
-    return node["children"][0]["text"] if node["kind"] == "Button" else node["text"]
+    if node["kind"] != "Button":
+        return node["text"]
+    child = node["children"][0]
+    if child["kind"] == "HorizontalBox":
+        return " | ".join(c["text"] for c in child["children"] if c["kind"] == "TextBlock" and c["text"])
+    return child["text"]
 
 def click(sim, text):
     node = next(n for n in nodes(sim) if n["kind"] == "Button" and label(n) == text)
@@ -33,6 +38,8 @@ def main():
         text(sim, "12 results")
         assert sim.state["active"] and sim.state["timerActive"]
         assert any(n.get("anchors") for n in nodes(sim))
+        assert any(n["kind"] == "HorizontalBox" and len(n["children"]) == 6 and n.get("anchors") for n in nodes(sim))
+        text(sim, "Hardness:")
         fill(sim, "Search gemstone name", "amethyst")
         text(sim, "1 results")
         click(sim, "Pin compare")

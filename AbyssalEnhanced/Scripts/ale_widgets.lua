@@ -9,11 +9,11 @@ local function create(s,name)
     local o=StaticConstructObject(find(name),s.tree)
     assert(C.valid(o),'Cannot construct '..name); return o
 end
-local function text(s,value)
+local function text(s,value,colour,size)
     local w=create(s,'TextBlock')
     w:SetText(FText(value))
-    w:SetColorAndOpacity(Theme.slate(Theme.text))
-    pcall(function() local f=w.Font; f.Size=18; w:SetFont(f) end)
+    w:SetColorAndOpacity(Theme.slate(colour or (s.mount and Theme.ink or Theme.text)))
+    pcall(function() local f=w.Font; f.Size=size or 18; w:SetFont(f) end)
     pcall(function() w:SetAutoWrapText(true) end)
     return w
 end
@@ -27,17 +27,101 @@ local function place(s,w,x,y,r,b)
 end
 local function button(s,label,action,group)
     local w=create(s,'Button')
-    local t=text(s,label); w:SetContent(t)
+    local t=text(s,label,group and Theme.ink or Theme.text); w:SetContent(t)
     pcall(function() t:SetAutoWrapText(false) end)
     pcall(function() w:SetClipping(3) end)
     if group then pcall(function() t.Slot:SetHorizontalAlignment(0); t:SetJustification(0) end) end
-    pcall(function() w:SetBackgroundColor(Theme.button) end)
+    pcall(function() w:SetBackgroundColor(group and Theme.paperRow or Theme.button) end)
     local item={widget=w,label=t,action=action,pressed=false,page=s.mount}
     local list=group or s.controls; list[#list+1]=item
     return w,t
 end
-local function set(w,v) w:SetText(FText(v)) end
+local function set(w,v)
+    if type(w)=='table' and w.aleReport then w:SetText(v) else w:SetText(FText(v)) end
+end
+local function selected(w,t,active,isRow)
+    pcall(function() w:SetBackgroundColor(active and Theme.selected or (isRow and Theme.paperRow or Theme.button)) end)
+    pcall(function() t:SetColorAndOpacity(Theme.slate((isRow and not active) and Theme.ink or (active and Theme.accent or Theme.text))) end)
+end
+-- Layer native Borders behind content; no custom textures or material assumptions.
+local function panel(s,x,y,r,b,colour)
+    local w=create(s,'Border'); w:SetBrushColor(colour)
+    place(s,w,x,y,r,b)
+    -- SelfHitTestInvisible, children none. Shell may restore Visible on page activation;
+    -- it remains behind all interactive content in canvas order.
+    return w
+end
 
+-- Header and row share fill weights. HorizontalBoxSlot:SetSize is in the UHT dump.
+-- If native construction/marshalling is unsupported, callers keep the plain row.
+local function columns(s,values,colour,swatch)
+    local box=create(s,'HorizontalBox')
+    local cells={}
+    local weights={0.055,0.365,0.25,0.10,0.115,0.115}
+    local function add(widget,i)
+        local slot=box:AddChildToHorizontalBox(widget)
+        assert(C.valid(slot),'No horizontal slot')
+        slot:SetSize({SizeRule=1,Value=weights[i]})
+        slot:SetPadding({Left=3,Top=1,Right=3,Bottom=1})
+    end
+    if swatch then
+        local b=create(s,'Border'); b:SetBrushColor(swatch); add(b,1)
+    else add(text(s,'',colour,16),1) end
+    for i,value in ipairs(values) do
+        local c=text(s,value,colour,16); c:SetAutoWrapText(false)
+        pcall(function() c:SetTextOverflowPolicy(1) end)
+        add(c,i+1); cells[#cells+1]=c
+    end
+    return box,cells
+end
+-- Preserve every line of the report, with an explicit first-line title and section hierarchy.
+-- The proxy exposes the same SetText interface as a native text block.
+local function report(s,scroll)
+    local function populate(value)
+        scroll:ClearChildren()
+        local body={}
+        local function flush()
+            if #body>0 then scroll:AddChild(text(s,table.concat(body,'\n'),Theme.text)); body={} end
+        end
+        local first=true
+        local properties=false
+        local afterBlank=false
+        local function pair(key,val)
+            local row=create(s,'HorizontalBox')
+            for i,entry in ipairs({key..':',val}) do
+                local c=text(s,entry,Theme.text,18)
+                local slot=row:AddChildToHorizontalBox(c)
+                assert(C.valid(slot),'No property slot')
+                slot:SetSize({SizeRule=1,Value=i==1 and 0.60 or 0.40})
+                slot:SetPadding({Left=2,Top=2,Right=2,Bottom=2})
+            end
+            scroll:AddChild(row)
+        end
+        for line in (value..'\n'):gmatch('(.-)\n') do
+            if first then
+                scroll:AddChild(text(s,line,Theme.accent,23)); first=false
+            elseif line=='' then
+                flush(); properties=false; afterBlank=true
+            elseif line:match('^[A-Z][A-Z _]+$') then
+                flush(); scroll:AddChild(text(s,line,Theme.accent,20))
+                properties=line=='PROPERTIES'; afterBlank=false
+            elseif properties and line:match('^[^:]+: .+$') then
+                flush()
+                local key,val=line:match('^([^:]+): (.+)$')
+                pair(key,val)
+            elseif afterBlank and #line<=100 then
+                flush(); scroll:AddChild(text(s,line,Theme.accent,19)); afterBlank=false
+            else body[#body+1]=line; afterBlank=false end
+        end
+        flush()
+    end
+    return {aleReport=true,SetText=function(_,value)
+        assert(type(value)=='string','Report requires a Lua string')
+        local ok=pcall(populate,value)
+        if not ok then scroll:ClearChildren(); scroll:AddChild(text(s,value,Theme.text)) end
+        pcall(function() scroll:ScrollToStart() end)
+    end}
+end
 local function scan(items,page)
     for _,item in ipairs(items) do
         if not item.page or item.page==page then
@@ -72,4 +156,4 @@ local function comboStyle(w)
         w:SetItemStyle(style)
     end)
 end
-return {find=find,create=create,text=text,place=place,button=button,set=set,scan=scan,inputStyle=inputStyle,comboStyle=comboStyle}
+return {find=find,create=create,text=text,place=place,button=button,set=set,scan=scan,inputStyle=inputStyle,comboStyle=comboStyle,selected=selected,panel=panel,columns=columns,report=report}
