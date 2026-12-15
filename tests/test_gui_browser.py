@@ -48,6 +48,30 @@ def main():
                     button("Catalogue").click()
                 button("Reset").click()
                 see("12 results")
+                if width == 1280:
+                    # Force old text response to render while a newer edit is queued.
+                    page.evaluate("""() => {
+                        const original = window.fetch.bind(window);
+                        window.editGates = [];
+                        window.fetch = async (url, opts) => {
+                            const response = await original(url, opts);
+                            if (url === '/event' && JSON.parse(opts.body).action === 'text'
+                                && window.editGates.length < 2) {
+                                await new Promise(resolve => window.editGates.push(resolve));
+                            }
+                            return response;
+                        };
+                    }""")
+                    field = page.get_by_role("textbox", name="Search gemstone name")
+                    field.fill("am"); field.press("Enter")
+                    page.wait_for_function("window.editGates.length === 1")
+                    field.fill("amethyst"); field.press("Enter")
+                    page.evaluate("window.editGates[0]()")
+                    page.wait_for_function("window.editGates.length === 2")
+                    expect(field).to_have_value("amethyst")
+                    page.evaluate("window.editGates[1]()")
+                    see("1 results")
+                    button("Reset").click(); see("12 results")
                 page.get_by_role("button",name=__import__("re").compile(r"^>? ?Agate \|")).click()
                 expect(page.locator(".scroll").nth(1)).to_contain_text("Agate")
                 shot("catalogue")
