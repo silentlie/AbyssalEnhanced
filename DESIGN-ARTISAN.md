@@ -84,3 +84,9 @@ Actual artifact 16942818218 (PR run 49674082402, commit 1ac2ec7): 38 captures ac
 - Preserve newer simulator text edits while an older request is in flight. Distinguish unsent and unacknowledged edits; clear an edit only when its own response arrives and it has not been superseded. Keep serial event ordering and existing focus/caret restoration.
 - Remember the actual current native catalogue search text on close, even when the 20 ms polling/debounce has not applied it yet. Safely fall back to the last applied query if the input widget cannot be read; do not change any game data or input cleanup behavior.
 - Add a deterministic Chromium regression with two gated responses and a Lua regression for close before the debounce threshold. Retain screenshots at three resolutions, stress tests and both CI gates. Review results and document limitations before merging.
+
+## Iteration 10 specification — reliable cross-workshop references
+- When transferring a selected or pinned mineral to extraction or batch planning, retain the friendly display name only if it resolves back to the exact same row; otherwise use its stable row ID. Never silently choose a different mineral when names collide.
+- Export confirmation is an auxiliary report rather than selected-record details. Clear the highlighted ledger row on successful export or export-before-read without changing the snapshot or the list.
+- Apply the shared combo styling before native commission dropdowns are attached, consistent with catalogue controls; preserve cycling fallback.
+- Test colliding names and ID/display-name conflicts in Lua. In Chromium exercise selected/pinned transfer, batch addition and export selection clearing, capture a representative handoff state, and preserve earlier regression checks. No changes to game data or eligibility logic.
