@@ -90,3 +90,14 @@ Actual artifact 16942818218 (PR run 49674082402, commit 1ac2ec7): 38 captures ac
 - Export confirmation is an auxiliary report rather than selected-record details. Clear the highlighted ledger row on successful export or export-before-read without changing the snapshot or the list.
 - Apply the shared combo styling before native commission dropdowns are attached, consistent with catalogue controls; preserve cycling fallback.
 - Test colliding names and ID/display-name conflicts in Lua. In Chromium exercise selected/pinned transfer, batch addition and export selection clearing, capture a representative handoff state, and preserve earlier regression checks. No changes to game data or eligibility logic.
+
+### Iteration 9 review
+Commit 02ec171: Lua and Chromium passed (PR runs 49678342524, 49678342600); artifact 16944023131 contains 38 screenshots. Visually reviewed all 14 compact 720p states, full catalogue, commission journal, settings and dense pinned state. Dropdown captions now fit. The commission colour-probe instruction wraps and clips above its results panel at 720p; other report bodies intentionally scroll. The deterministic delayed-response test passed.
+
+### Iteration 10 first review
+Commit 345e382: Lua passed (49678515767); GUI job 49678515745 failed after successful selected/pinned transfer, comparison and inventory export checks. The extraction screen correctly preserved its prior comparison, but the existing test still expected the initial empty report. Assert its permanent subtitle instead. No state reset needed.
+
+## Iteration 11 specification — readable commission guidance
+- Shorten the commission colour guidance to one visible line, preserve the exact native probe command in a tooltip and Settings workshop notes, including the save-first warning.
+- Add a browser geometry check for the commission guidance and the Settings notes; check tooltip content and permanent instruction text. Preserve the existing layout, functional tests, game-read-only contract and all three viewport captures.
+- Fix the stale extraction test expectation from iteration 10. Review actual screenshots and require both workflow gates before treating the loop as complete.
