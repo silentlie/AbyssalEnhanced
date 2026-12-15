@@ -1,6 +1,7 @@
 -- Targeted read-only extraction; use only explicitly requested snapshots.
 local C=require('ale_core')
 local M={}
+local Composition=require('ale_composition')
 local function full(o)
     o=C.unwrap(o)
     if C.valid(o) then return C.try(function() return o:GetFullName() end) end
@@ -36,7 +37,7 @@ local entryFields={
     CostFactorLower='CostFactor_Lower_24_E633C65A4034298485FEC680FD8FD59B',
     CostFactorUpper='CostFactor_Upper_25_270D7A9D49BB96082AB289982E33BA1D',
     OverrideCost='OverrideCost_28_837647E844DCE021DBEB749F4B790569',
-    CostPerVoxelOverride='CostPerVoxel_Override_43_E63FF21E450E865CF9C52E654',
+    CostPerVoxelOverride='CostPerVoxel_Override_43_E63FF21E450E865CF9C4308D9C52E654',
     OverrideCurrencyType='OverrideCurrencyType_29_708B68C64260B7B29B634D8DCC6080A5',
     CurrencyTypeOverride='CurrencyType_Override_9_FD421E0540C626A4DC2DD8A70A1FB00C',
     SpawnWeight='SpawnWeight_18_5EBE0E544271E118FDDAD286E86A483A',
@@ -51,7 +52,7 @@ local function array(o,k,fn,errors,source)
     return a
 end
 function M.sources()
-    local report={schema=1,source='loaded assets only; not live merchant stock',merchants=C.array(),lines=C.array(),ores=C.array(),errors=C.array()}
+    local report={schema=2,source='loaded assets only; not live merchant stock',merchants=C.array(),lines=C.array(),ores=C.array(),errors=C.array()}
     local found=collect({PDA_IntEnt_OreMerchant_C=true,PDA_OreSupplyLine_C=true})
     local seenOre={}
     local function readOre(o,ref)
@@ -59,6 +60,7 @@ function M.sources()
         seenOre[ref]=true
         local r={asset=ref}
         required(r,o,{'Name','OreIndex','CostPerVoxel','InitialCondition'},report.errors,ref)
+        r.composition=Composition.read(o,ref,report.errors)
         report.ores[#report.ores+1]=r
     end
     local function readEntries(o,source)
@@ -73,9 +75,11 @@ function M.sources()
                     local ref=full(v)
                     if ref then r.Ore=ref; readOre(C.unwrap(v),ref) end
                 end
-                -- Currency override is nullable; other missing fields remain visible as diagnostics.
-                if r[k]==nil and k~='CurrencyTypeOverride' then diagnostic(report.errors,source,'SOreEntry['..(i-1)..'].'..k) end
+                -- Validate conditional fields after the flags have been read (pairs order is unspecified).
+                if r[k]==nil and k~='CurrencyTypeOverride' and k~='CostPerVoxelOverride' then diagnostic(report.errors,source,'SOreEntry['..(i-1)..'].'..k) end
             end
+            if r.OverrideCost==true and r.CostPerVoxelOverride==nil then diagnostic(report.errors,source,'SOreEntry['..(i-1)..'].CostPerVoxelOverride') end
+            if r.OverrideCurrencyType==true and r.CurrencyTypeOverride==nil then diagnostic(report.errors,source,'SOreEntry['..(i-1)..'].CurrencyTypeOverride') end
             return r
         end,report.errors,source)
     end

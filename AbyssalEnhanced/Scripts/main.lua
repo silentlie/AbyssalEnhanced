@@ -2,7 +2,7 @@ local C=require('ale_core')
 local R=require('ale_runtime')
 local UI=require('ale_ui')
 local T=require('ale_sources')
-local version='0.0.3'
+local version='0.0.4'
 local data=nil; local results={}; local mods={}; local page=1; local perPage=10
 local mode='list'; local query=''; local detail=nil
 local function log(s) print('[AbyssalEnhanced] '..tostring(s)..'\n') end
