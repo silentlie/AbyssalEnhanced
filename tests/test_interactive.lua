@@ -106,7 +106,9 @@ click('Batch plans'); assert(live)
 field('Comma-separated mineral names').value='Amethyst'; click('Build plan')
 click('Settings'); assert(live)
 click('Catalogue'); assert(fields[1].value=='')
-fields[1].value='amethyst'; for i=1,10 do timer() end
+fields[1].value='no match'; for i=1,10 do timer() end
+-- Close with an uncommitted edit, before eight debounce ticks.
+fields[1].value='amethyst'
 click('Close [F1/F8]')
 assert(not UI.active() and not live and not timer and not pc.bShowMouseCursor and mode=='game')
 local previousFields=#fields
