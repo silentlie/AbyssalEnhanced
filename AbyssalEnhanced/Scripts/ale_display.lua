@@ -5,7 +5,7 @@ local M={}
 local translations={['Misc_异象胶片']='Anomaly film',['Document_备用金指南']='Reserve fund guide',['Relic_老旧的戒环']='Old ring',['Relic_钟']='Clock',['Relic_锈蚀的钥匙']='Rusty key',['Relic_齿轮']='Gear'}
 function M.short(s)
     if type(s)~='string' then return '?' end
-    return s:match('%.([^%./]+)
+    return s:match('%.([^%./]+)$') or s
 end
 function M.name(s)
     local name=M.short(s)
