@@ -78,3 +78,9 @@ Partial Chromium artifact 16943055958 (PR run 49673723771, commit 40c2870). All 
 
 ### Iteration 8 review and final compact-control correction
 Actual artifact 16942818218 (PR run 49674082402, commit 1ac2ec7): 38 captures across three resolutions, including both dense-catalogue states. Title and subtitle fit at 720p; long selected names are visible in the detail pane and status. Reviewed catalogue, stress case and all 1440x900 states. Remaining browser-only defect: select captions clipped because CSS padding consumed their text area. Reduce vertical padding on top-level controls and assert actual inner text space, not only control dimensions. Native UMG style remains pending game acceptance.
+
+## Iteration 9 specification — input consistency and session restoration
+- Baseline: commit 172e72c, compact control correction; Lua checks run 49674507646 and GUI simulator run 49674507656 both succeeded.
+- Preserve newer simulator text edits while an older request is in flight. Distinguish unsent and unacknowledged edits; clear an edit only when its own response arrives and it has not been superseded. Keep serial event ordering and existing focus/caret restoration.
+- Remember the actual current native catalogue search text on close, even when the 20 ms polling/debounce has not applied it yet. Safely fall back to the last applied query if the input widget cannot be read; do not change any game data or input cleanup behavior.
+- Add a deterministic Chromium regression with two gated responses and a Lua regression for close before the debounce threshold. Retain screenshots at three resolutions, stress tests and both CI gates. Review results and document limitations before merging.
