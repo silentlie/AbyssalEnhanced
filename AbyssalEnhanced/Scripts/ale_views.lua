@@ -65,12 +65,16 @@ local function requests(s)
     local hi=input(s,'Max rank',0.66,0.32,0.78,0.37)
     local colour=input(s,'Display colour',0.79,0.32,0.92,0.37)
     button(s,'Find candidates',safely(right,function()
-        local a=Plan.commission(s.model.rows,value(q),value(fam),tonumber(value(lo)),tonumber(value(hi)),value(colour))
+        local min,max=tonumber(value(lo)),tonumber(value(hi))
+        assert(value(lo)=='' or (min and min>=0 and min%1==0),'Invalid minimum rank')
+        assert(value(hi)=='' or (max and max>=0 and max%1==0),'Invalid maximum rank')
+        assert(not min or not max or min<=max,'Minimum exceeds maximum')
+        local a=Plan.commission(s.model.rows,value(q),value(fam),min,max,value(colour))
         local lines={#a..' candidates; manual constraints only. Not verified commission matches.'}
         for _,r in ipairs(a) do lines[#lines+1]=P.row(r) end
         output(right,lines)
     end),0.53,0.38,0.92,0.43)
-    title(s,'Native colour probe: use ale_native_colour <record> <condition> in console.',0.53,0.43,0.92,0.49)
+    title(s,'Native colour probe: ale_native_colour RECORD CONDITION confirm (save first).',0.53,0.43,0.92,0.49)
     output(left,'Read quest records to inspect conditions. Records may include non-active quests.')
     output(right,'Enter known requirements. Display colour is approximate; weight, quality and facet conditions are not evaluated.')
 end

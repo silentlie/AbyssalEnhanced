@@ -34,7 +34,7 @@ local function redraw(s)
         if f.label then set(f.label,f.format(s.model[f.key])) end
     end
     set(s.availableLabel,s.model.available and 'My licence' or 'All gems')
-    if s.direction then pcall(function() set(s.direction:GetContent(),s.model.descending and 'Descending' or 'Ascending') end) end
+    if s.direction then set(s.direction,s.model.descending and 'Descending' or 'Ascending') end
     pcall(function() s.list:ScrollToStart() end)
     set(s.status,tostring(#s.filtered)..' results | Licence '..s.model.licence..' | Display colours approximate | Read-only')
     details(s)
@@ -170,8 +170,8 @@ function M.open(rows,mods,licence,getSources)
         filter(s,'colour',s.model.colours,function(v) return v=='' and 'Colour: All' or v end,0.08,0.26,0.25,0.31)
         filter(s,'sort',s.model.sorts,function(v) return 'Sort: '..v end,0.25,0.26,0.42,0.31)
         local resetButton=button(s,'Reset',function() reset(s) end); place(s,resetButton,0.42,0.26,0.51,0.31)
-        local direction=button(s,'Ascending',function() s.model.descending=not s.model.descending; redraw(s) end); place(s,direction,0.53,0.26,0.67,0.31)
-        s.direction=direction
+        local direction,label=button(s,'Ascending',function() s.model.descending=not s.model.descending; redraw(s) end); place(s,direction,0.53,0.26,0.67,0.31)
+        s.direction=label
         local pin=button(s,'Pin compare',function() local r=chosen(s); s.compareId=r and r.id or nil end); place(s,pin,0.67,0.26,0.79,0.31)
         local compare=button(s,'Compare',function()
             local r=chosen(s); local p=s.compareId and Plan.find(s.model.rows,s.compareId)

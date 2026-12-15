@@ -41,7 +41,7 @@ function M.commission(rows,query,family,minRank,maxRank,colour)
     local out={}
     for _,r in ipairs(C.search(rows,query,{gems=true,family=family~='' and family or nil})) do
         if (not minRank or r.GemRank>=minRank) and (not maxRank or r.GemRank<=maxRank) and
-            (not colour or colour=='' or P.colour(r)==colour) then out[#out+1]=r end
+            (not colour or colour=='' or P.colour(r):lower()==colour:lower()) then out[#out+1]=r end
     end
     return out
 end
