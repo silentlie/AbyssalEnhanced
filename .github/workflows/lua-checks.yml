@@ -2,17 +2,19 @@ name: Lua checks
 on:
   push:
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   lua:
+    name: Lua regression gate
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y lua5.4
-      - name: Compile check every Lua file
-        run: find AbyssalEnhanced/Scripts tests -type f -name '*.lua' -print0 | xargs -0 -n1 luac5.4 -p
-      - name: Source finder and extraction mocks
-        run: |
-          lua5.4 tests/test_where.lua
-          lua5.4 tests/test_sources.lua
+        with:
+          persist-credentials: false
+      - name: Install Lua 5.4
+        run: sudo apt-get update && sudo apt-get install -y lua5.4
+      - name: Syntax and all offline regression suites
+        run: python3 tests/run_ci.py
