@@ -49,9 +49,12 @@ local function safely(t,fn)
         if not ok then output(t,'Unavailable: '..tostring(e)) end
     end
 end
-local function export(t,prefix,d)
-    if not d then output(t,'Refresh first.'); return end
-    local path=R.write(prefix,d); output(t,'Exported: '..path)
+local function export(t,prefix,d,ledger)
+    local function show(message)
+        if ledger then ledger:show(message) else output(t,message) end
+    end
+    if not d then show('Refresh first.'); return end
+    local path=R.write(prefix,d); show('Exported: '..path)
 end
 local function requests(s)
     Shell.mount(s,'commissions')
@@ -91,7 +94,7 @@ local function requests(s)
         ledger:replace(rows,snap.kind..' | '..#rows..' shown | '..#(snap.errors or {})..' diagnostics','No captured records in this view.')
     end
     button(s,'Read quest records',safely(left,function() snap=Live.requests(); show('all') end),0.08,0.26,0.31,0.31)
-    button(s,'Export',safely(left,function() export(left,'runtime-requests',snap) end),0.32,0.26,0.51,0.31)
+    button(s,'Export',safely(left,function() export(left,'runtime-requests',snap,ledger) end),0.32,0.26,0.51,0.31)
     button(s,'All records',safely(left,function() show('all') end),0.08,0.32,0.22,0.37)
     button(s,'Journal',safely(left,function() show('journal') end),0.23,0.32,0.37,0.37)
     button(s,'Offers',safely(left,function() show('offers') end),0.38,0.32,0.51,0.37)
@@ -180,7 +183,7 @@ local function inventory(s)
         snap={kind='Merchant supply definitions',rows=report.lines,errors=report.errors}; show()
     end),0.61,0.26,0.78,0.31)
     button(s,'Filter',safely(t,show),0.79,0.26,0.92,0.31)
-    button(s,'Export snapshot',safely(t,function() export(t,'runtime-inventory-view',snap) end),0.08,0.32,0.27,0.37)
+    button(s,'Export snapshot',safely(t,function() export(t,'runtime-inventory-view',snap,ledger) end),0.08,0.32,0.27,0.37)
     button(s,'Player summary',safely(t,function()
         if not snap or not snap.player then output(t,'Read character inventory first.'); return end
         local a={'Player snapshot','','PROPERTIES'}
@@ -219,11 +222,11 @@ local function extraction(s)
     end),0.70,0.26,0.92,0.31)
     button(s,'Use selected gem',safely(t,function()
         local r=s.model.selected and Plan.find(s.model.rows,s.model.selected)
-        if r then target:SetText(FText(C.name(r))) else output(t,'Select a catalogue gemstone first.') end
+        if r then target:SetText(FText(Plan.reference(s.model.rows,r))) else output(t,'Select a catalogue gemstone first.') end
     end),0.08,0.32,0.26,0.37)
     button(s,'Use pinned gem',safely(t,function()
         local r=s.compareId and Plan.find(s.model.rows,s.compareId)
-        if r then host:SetText(FText(C.name(r))) else output(t,'Pin a catalogue gemstone first.') end
+        if r then host:SetText(FText(Plan.reference(s.model.rows,r))) else output(t,'Pin a catalogue gemstone first.') end
     end),0.27,0.32,0.44,0.37)
     button(s,'Swap',safely(t,function()
         local a,b=value(target),value(host); target:SetText(FText(b)); host:SetText(FText(a))
@@ -280,7 +283,7 @@ local function faceting(s)
         local r=Plan.find(s.model.rows,value(q)); assert(r,'Enter a unique mineral name')
         ledger:show(P.detail(r,s.model.mods))
     end),0.66,0.26,0.92,0.31)
-    button(s,'Export facet data',safely(t,function() export(t,'runtime-facets',snap) end),0.08,0.32,0.28,0.37)
+    button(s,'Export facet data',safely(t,function() export(t,'runtime-facets',snap,ledger) end),0.08,0.32,0.28,0.37)
     button(s,'All methods',safely(t,function() methods(false) end),0.29,0.32,0.45,0.37)
     button(s,'Owned methods',safely(t,function() methods(true) end),0.46,0.32,0.63,0.37)
     button(s,'Score history',safely(t,function()
@@ -324,11 +327,11 @@ local function batch(s)
         end
         ledger:replace(rows,'Licence '..snap.licence..' | '..#snap.items..' minerals','No minerals in plan.')
     end),0.66,0.26,0.92,0.31)
-    button(s,'Export plan',safely(t,function() export(t,'acquisition-plan',snap) end),0.08,0.32,0.29,0.37)
+    button(s,'Export plan',safely(t,function() export(t,'acquisition-plan',snap,ledger) end),0.08,0.32,0.29,0.37)
     button(s,'Add selected gem',safely(t,function()
         local r=s.model.selected and Plan.find(s.model.rows,s.model.selected)
         if not r then output(t,'Select a gemstone in Catalogue first.'); return end
-        local current=value(q); q:SetText(FText(current=='' and C.name(r) or (current..', '..C.name(r))))
+        local current,ref=value(q),Plan.reference(s.model.rows,r); q:SetText(FText(current=='' and ref or (current..', '..ref)))
     end),0.30,0.32,0.49,0.37)
     output(t,'Batch source lookup and export only. Select a mineral to inspect its routes.')
 end
