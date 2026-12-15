@@ -1,0 +1,7 @@
+# v0.0.7 - experimental interactive catalogue
+
+F1 opens the mouse-driven native catalogue in the workshop with game menus closed. F1/F8 or Close exits. F8 alone still opens the established keyboard catalogue. Search text + Search button; cycle exact family and rank; toggle licence-match candidates; scroll rows, select a gemstone, view details or sources. Colour swatch displays stored linear RGB (not the commission colour class). The licence filter is based on captured positive-weight pools and does not check stock or reputation.
+
+Mouse UI is explicitly opt-in because UE4SS reflected calls and native input focus require real-game verification. Assumes ordinary gameplay input mode when opening; refuses if cursor already visible. Temporarily enters UI-only input, restores game-only mode and prior cursor state on close, failed construction or map transition. Uses a 20ms game-thread button-state sampler only while open, no background object scans; fast clicks may be missed. Source snapshot built only on request, potentially brief hitch. No gameplay automation. Some translated labels are approximate. Commission matching deferred until the native request colour function can be tested.
+
+Tests use synthetic fixtures, not game assets. Run python tests/run_ci.py. In-game acceptance: test search, filters, scrolling, selection, sources, Close, F1/F8, normal movement after closing, and reopen/map transition. If native API fails, keyboard F8 remains the fallback; inspect UE4SS.log for Interactive messages.
