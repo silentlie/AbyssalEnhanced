@@ -18,6 +18,14 @@ function M.find(rows,query)
     if query~='' and #a==1 then return a[1] end
     return nil,#a
 end
+-- Prefer a friendly name only when it resolves to the intended mineral.
+-- A row ID takes priority over an equally named but different display row.
+function M.reference(rows,r)
+    local name=C.name(r)
+    local match=M.find(rows,name)
+    if match and match.id==r.id then return name end
+    return r.id
+end
 function M.compare(target,host)
     local n=P.number
     local out={C.name(target)..' vs '..C.name(host),'Raw mineral properties, not guaranteed extraction outcomes.','','PROPERTIES','Values: '..C.name(target)..' / '..C.name(host)}
