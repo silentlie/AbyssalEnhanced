@@ -21,13 +21,15 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 input,select{background:#eee0c6;padding:5px 8px;color:#29211e}
 input::placeholder{color:#66513d} select option{background:#302522;color:#f0dfc1}
 .scroll{overflow:auto;display:flex;flex-direction:column;gap:3px;background:transparent;padding:8px;scrollbar-color:#b68c4e #49352a}
-.scroll>.widget{flex:0 0 auto;width:100%}.scroll>button{min-height:34px;text-align:left}
+.scroll>.widget{flex:0 0 auto;width:100%}.scroll>button{min-height:30px;text-align:left;padding:3px 6px}
 .scroll>.text{overflow:visible}
 .hbox{display:flex;align-items:stretch;width:100%;min-width:0}
 .hbox>.widget{min-width:0;overflow:hidden}
 .hbox>.text{white-space:nowrap;text-overflow:ellipsis;align-content:center}
 button>.hbox{height:100%;text-align:left}
-.scroll>.hbox{min-height:30px;border-bottom:1px solid #b68c4e}
+.scroll>.hbox{min-height:26px;border-bottom:1px solid #78604c}
+.scroll>.hbox>.text{white-space:pre-wrap;overflow:visible}
+.scroll>.hbox>.text:last-child{text-align:right}
 #closed{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:#b8ad9b}
 </style>
 </head>

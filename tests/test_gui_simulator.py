@@ -38,7 +38,8 @@ def main():
         text(sim, "12 results")
         assert sim.state["active"] and sim.state["timerActive"]
         assert any(n.get("anchors") for n in nodes(sim))
-        assert any(n["kind"] == "HorizontalBox" and len(n["children"]) == 6 for n in nodes(sim))
+        assert any(n["kind"] == "HorizontalBox" and len(n["children"]) == 6 and n.get("anchors") for n in nodes(sim))
+        text(sim, "Hardness:")
         fill(sim, "Search gemstone name", "amethyst")
         text(sim, "1 results")
         click(sim, "Pin compare")

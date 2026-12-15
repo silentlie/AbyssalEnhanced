@@ -36,7 +36,9 @@ local function button(s,label,action,group)
     local list=group or s.controls; list[#list+1]=item
     return w,t
 end
-local function set(w,v) w:SetText(FText(v)) end
+local function set(w,v)
+    if type(w)=='table' and w.aleReport then w:SetText(v) else w:SetText(FText(v)) end
+end
 local function selected(w,t,active,isRow)
     pcall(function() w:SetBackgroundColor(active and Theme.selected or (isRow and Theme.paperRow or Theme.button)) end)
     pcall(function() t:SetColorAndOpacity(Theme.slate((isRow and not active) and Theme.ink or (active and Theme.accent or Theme.text))) end)
@@ -60,7 +62,7 @@ local function columns(s,values,colour,swatch)
         local slot=box:AddChildToHorizontalBox(widget)
         assert(C.valid(slot),'No horizontal slot')
         slot:SetSize({SizeRule=1,Value=weights[i]})
-        slot:SetPadding({Left=3,Top=2,Right=3,Bottom=2})
+        slot:SetPadding({Left=3,Top=1,Right=3,Bottom=1})
     end
     if swatch then
         local b=create(s,'Border'); b:SetBrushColor(swatch); add(b,1)
@@ -82,18 +84,39 @@ local function report(s,scroll)
             if #body>0 then scroll:AddChild(text(s,table.concat(body,'\n'),Theme.text)); body={} end
         end
         local first=true
+        local properties=false
+        local afterBlank=false
+        local function pair(key,val)
+            local row=create(s,'HorizontalBox')
+            for i,entry in ipairs({key..':',val}) do
+                local c=text(s,entry,Theme.text,18)
+                local slot=row:AddChildToHorizontalBox(c)
+                assert(C.valid(slot),'No property slot')
+                slot:SetSize({SizeRule=1,Value=i==1 and 0.60 or 0.40})
+                slot:SetPadding({Left=2,Top=2,Right=2,Bottom=2})
+            end
+            scroll:AddChild(row)
+        end
         for line in (value..'\n'):gmatch('(.-)\n') do
             if first then
                 scroll:AddChild(text(s,line,Theme.accent,23)); first=false
             elseif line=='' then
-                flush()
+                flush(); properties=false; afterBlank=true
             elseif line:match('^[A-Z][A-Z _]+$') then
                 flush(); scroll:AddChild(text(s,line,Theme.accent,20))
-            else body[#body+1]=line end
+                properties=line=='PROPERTIES'; afterBlank=false
+            elseif properties and line:match('^[^:]+: .+$') then
+                flush()
+                local key,val=line:match('^([^:]+): (.+)$')
+                pair(key,val)
+            elseif afterBlank and #line<=100 then
+                flush(); scroll:AddChild(text(s,line,Theme.accent,19)); afterBlank=false
+            else body[#body+1]=line; afterBlank=false end
         end
         flush()
     end
-    return {SetText=function(_,value)
+    return {aleReport=true,SetText=function(_,value)
+        assert(type(value)=='string','Report requires a Lua string')
         local ok=pcall(populate,value)
         if not ok then scroll:ClearChildren(); scroll:AddChild(text(s,value,Theme.text)) end
         pcall(function() scroll:ScrollToStart() end)

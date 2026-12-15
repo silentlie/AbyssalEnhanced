@@ -40,7 +40,7 @@ function M.detail(r,mods)
     local n=M.number
     local colour,hex=M.colour(r)
     local out={C.name(r),C.family(r)..' | Rank '..n(r.GemRank),'',
-        'PROPERTIES','Hardness: '..n(r.Hardness)..'   Toughness: '..n(r.Toughness),
+        'PROPERTIES','Hardness: '..n(r.Hardness),'Toughness: '..n(r.Toughness),
         'Price coefficient: '..n(r.Price),'Physical multiplier: '..n(r.PhysicalMultiplier)..'x',
         'Acid multiplier: '..n(r.AcidMultiplier)..'x','Awareness growth: '..n(r.AwarenessGrowth),
         'Display colour: '..colour..(hex and (' '..hex) or '')}

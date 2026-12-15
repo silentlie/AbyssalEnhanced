@@ -19,14 +19,7 @@ function M.select(s,id,onSelect)
 end
 function M.render(s,rows,selected,format,onSelect)
     s.list:ClearChildren(); s.rowControls={}
-    if s.columnSupport==nil then
-        s.columnSupport=pcall(function() W.columns(s,{'Mineral','Family','Rank','H','T'},Theme.ink) end)
-    end
     local structured=s.columnSupport
-    if structured then
-        local ok,header=pcall(W.columns,s,{'Mineral','Family','Rank','H','T'},Theme.ink)
-        if ok then s.list:AddChild(header) else structured=false; s.columnSupport=false end
-    end
     for _,r in ipairs(rows) do
         local id=r.id; local caption=format(r)
         local w,t=W.button(s,caption,function() M.select(s,id,onSelect) end,s.rowControls)

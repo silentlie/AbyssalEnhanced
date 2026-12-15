@@ -24,3 +24,14 @@ Artifact 16939912906, PR run 49669737716, commit 90fef42. Reviewed catalogue and
 - Restore version display and add workshop notes card in settings. Reduce commission probe text size.
 - Screenshot populated extraction, batch and manual commission search; assert minimum visible top-level control geometry and no truncated button labels.
 - Native HorizontalBox, HorizontalBoxSlot:SetSize/SetPadding, TextBlock:SetTextOverflowPolicy are declared in supplied UHT headers. No custom fonts or illustrated specimens without verified assets; browser should not pretend those exist.
+
+## Iteration 2 review (actual Chromium images)
+Artifact 16939578726, PR run 49670303106, commit 4459f45. Reviewed catalogue at both resolutions and the six other populated pages at 1440x900. Mineral columns and swatches are readable. Header scrolls away; rows are somewhat tall, detail values remain inline; pin and detail/source selection lack distinct active appearance. Report proxy also needs to accept raw Lua strings before FText conversion at the native boundary.
+
+## Iteration 3 revised specification
+- Fixed native column header outside scroll box; fall back to plain rows without a misleading header. Slightly more compact rows.
+- Gold-on-plum selected detail/source and pin controls. Keep labels unchanged; do not alter gameplay actions.
+- Separate aligned property labels and values using reflected HorizontalBox slots; gold section headings; retain original single-text fallback.
+- Route raw Lua report text directly to the proxy, then construct FText only at native widgets.
+- Regression test fixed header visibility while scrolling and property labels. Verify both resolutions and review screenshots.
+- Final acceptance is offline design quality, not proof of native FText, Slate brush tint, font, or lifetime semantics. Custom illustrations/serif font and texture fidelity remain native asset work.

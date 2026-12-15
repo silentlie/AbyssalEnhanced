@@ -40,6 +40,12 @@ def main():
                     button("Catalogue").click()
                 button("Reset").click()
                 see("12 results"); shot("catalogue")
+                header = page.locator("#canvas > [data-kind=HorizontalBox]")
+                expect(header).to_contain_text("Mineral")
+                listing = page.locator(".scroll").first
+                listing.evaluate("(e) => e.scrollTop = e.scrollHeight")
+                expect(header).to_be_visible()
+                listing.evaluate("(e) => e.scrollTop = 0")
                 page.get_by_role("textbox",name="Search gemstone name").fill("amethyst")
                 see("1 results"); button("Pin compare").click(); see("Pinned: Amethyst")
                 button("Reset").click(); see("12 results")

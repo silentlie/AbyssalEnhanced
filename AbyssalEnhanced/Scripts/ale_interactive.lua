@@ -19,7 +19,11 @@ local find,create,text,place,button,set=Widgets.find,Widgets.create,Widgets.text
 local function chosen(s)
     for _,r in ipairs(s.filtered or {}) do if r.id==s.model.selected then return r end end
 end
+local function detailMode(s,mode)
+    for key,pair in pairs(s.detailButtons or {}) do Widgets.selected(pair[1],pair[2],key==mode,false) end
+end
 local function details(s)
+    detailMode(s,'details')
     local r=chosen(s)
     set(s.detail,Model.detail(s.model,r))
     if r and r.Color and type(r.Color.R)=='number' and type(r.Color.G)=='number' and type(r.Color.B)=='number' then
@@ -73,6 +77,7 @@ local function reset(s)
 end
 local function sources(s,all)
     local r=chosen(s); if not r then return end
+    detailMode(s,all and 'all' or 'licence')
     local found=Model.sources(s.model,r,all)
     local lines={C.name(r)..' | '..#found..' candidates','Pool evidence only; stock/reputation unknown.',''}
     for _,x in ipairs(found) do lines[#lines+1]=W.compact(x); lines[#lines+1]='' end
@@ -180,20 +185,29 @@ function M.open(rows,mods,licence,getSources)
             local r=chosen(s)
             if s.compareId then s.compareId=nil; set(pinLabel,'Pin compare')
             elseif r then s.compareId=r.id; set(pinLabel,'Clear pin') end
+            Widgets.selected(pin,pinLabel,s.compareId~=nil,false)
             redraw(s)
         end); place(s,pin,0.67,0.31,0.79,0.36)
         local compare=button(s,'Compare',function()
             local r=chosen(s); local p=s.compareId and Plan.find(s.model.rows,s.compareId)
+            detailMode(s,'comparison')
             if p and r then set(s.detail,Plan.compare(p,r)) else set(s.detail,'Select a mineral and Pin compare, then select another and Compare.') end
         end); place(s,compare,0.79,0.31,0.92,0.36)
         s.status=text(s,''); place(s,s.status,0.08,0.365,0.92,0.405)
         place(s,text(s,'MINERALS  |  H hardness · T toughness',Theme.ink,18),0.08,0.415,0.51,0.46)
         Widgets.panel(s,0.075,0.465,0.515,0.925,Theme.brass)
         Widgets.panel(s,0.08,0.47,0.51,0.92,Theme.parchment)
-        s.list=create(s,'ScrollBox'); place(s,s.list,0.08,0.47,0.51,0.92)
-        local detailButton=button(s,'Details',function() details(s) end); place(s,detailButton,0.53,0.41,0.62,0.46)
-        local sourceButton=button(s,'My licence',function() sources(s,false) end); place(s,sourceButton,0.62,0.41,0.75,0.46)
-        local allButton=button(s,'All sources',function() sources(s,true) end); place(s,allButton,0.75,0.41,0.88,0.46)
+        local ok,header=pcall(Widgets.columns,s,{'Mineral','Family','Rank','H','T'},Theme.ink)
+        s.columnSupport=ok
+        if ok then
+            place(s,header,0.088,0.47,0.502,0.51)
+            Widgets.panel(s,0.084,0.51,0.506,0.514,Theme.brass)
+        end
+        s.list=create(s,'ScrollBox'); place(s,s.list,0.08,ok and 0.515 or 0.47,0.51,0.92)
+        local detailButton,detailLabel=button(s,'Details',function() details(s) end); place(s,detailButton,0.53,0.41,0.62,0.46)
+        local sourceButton,sourceLabel=button(s,'My licence',function() sources(s,false) end); place(s,sourceButton,0.62,0.41,0.75,0.46)
+        local allButton,allLabel=button(s,'All sources',function() sources(s,true) end); place(s,allButton,0.75,0.41,0.88,0.46)
+        s.detailButtons={details={detailButton,detailLabel},licence={sourceButton,sourceLabel},all={allButton,allLabel}}
         s.swatch=create(s,'Border'); place(s,s.swatch,0.89,0.41,0.92,0.46)
         Widgets.panel(s,0.525,0.465,0.925,0.925,Theme.brass)
         Widgets.panel(s,0.53,0.47,0.92,0.92,Theme.detail)
