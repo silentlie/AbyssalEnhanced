@@ -89,7 +89,7 @@ local ok,err=UI.open(rows,{},3,report)
 assert(not ok and err:find('preflight',1,true) and not live and not timer and mode=='game')
 assert(pc.bShowMouseCursor==nil)
 pc.bShowMouseCursor=false; failCombo=true
-assert(UI.open(rows,{},3,report)); click('Family: All'); UI.close(); assert(not live)
+assert(UI.open(rows,{},3,report)); click('Crystal'); click('Family: All'); UI.close(); assert(not live)
 failCombo=false; failMode=true; assert(not UI.open(rows,{},3,report)); assert(not live and not timer and not pc.bShowMouseCursor and mode=='game')
 pc.bShowMouseCursor=true
 assert(not UI.open(rows,{},3,report))
