@@ -52,6 +52,16 @@ function StaticConstructObject(class)
     return w
 end
 function FText(v) return v end
+-- Verify report proxies receive raw strings even when FText is a non-string wrapper.
+local W=require('ale_widgets')
+local originalFText=FText
+FText=function(v) assert(type(v)=='string'); return {wrapped=v} end
+local captured
+W.set({aleReport=true,SetText=function(_,v) captured=v end},'report body')
+assert(captured=='report body')
+W.set({SetText=function(_,v) captured=v end},'native text')
+assert(captured.wrapped=='native text')
+FText=originalFText
 package.preload.UEHelpers=function() return {GetPlayerController=function() return pc end} end
 function LoopInGameThreadWithDelay(_,fn) timer=fn; return 1 end
 function CancelDelayedAction() timer=nil; return true end

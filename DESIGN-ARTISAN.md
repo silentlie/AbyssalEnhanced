@@ -35,3 +35,13 @@ Artifact 16939578726, PR run 49670303106, commit 4459f45. Reviewed catalogue at 
 - Route raw Lua report text directly to the proxy, then construct FText only at native widgets.
 - Regression test fixed header visibility while scrolling and property labels. Verify both resolutions and review screenshots.
 - Final acceptance is offline design quality, not proof of native FText, Slate brush tint, font, or lifetime semantics. Custom illustrations/serif font and texture fidelity remain native asset work.
+
+## Iteration 3 review (actual Chromium images)
+Artifact 16940989354, PR run 49670779580, commit a22e50e. Property values now form a clean key/value grid and active Details/Pin styling is clear. The fixed header is clipped/overflows the left panel in the simulator because a generic 100%-width flex rule overrides absolute anchors; tests confirmed visibility but not containment. Other pages retain the consistent visual system. Palette contrast calculation: ink/parchment 9.14:1, ink/row 6.92:1, ivory/button 5.50:1, gold/selection 5.70:1, ivory/leather 11.34:1; muted/parchment 4.33:1 needs improvement. These are nominal sRGB token ratios, not native rendering measurements.
+
+## Iteration 4 revised specification
+- Fix browser absolute HorizontalBox width while leaving native anchors unchanged.
+- Assert fixed header and all six cells fit inside left list bounds at both resolutions, in addition to scroll persistence and interaction assertions.
+- Darken muted text to improve nominal contrast. Verify report proxy text dispatch with a non-string FText test double.
+- Identify the redesigned build as 1.0.0-beta.3. No gameplay changes; native runtime verification still required.
+- Final screenshot review must show header containment and property grid; document remaining decorative assets/Unreal limits rather than endlessly adjusting simulated styling.

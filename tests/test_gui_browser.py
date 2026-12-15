@@ -43,6 +43,13 @@ def main():
                 header = page.locator("#canvas > [data-kind=HorizontalBox]")
                 expect(header).to_contain_text("Mineral")
                 listing = page.locator(".scroll").first
+                hb, lb = header.bounding_box(), listing.bounding_box()
+                assert hb and lb and hb["x"] >= lb["x"]-2 and hb["x"]+hb["width"] <= lb["x"]+lb["width"]+2, (hb, lb)
+                cells = header.locator(":scope > .widget")
+                assert cells.count() == 6
+                for cell in cells.all():
+                    cb = cell.bounding_box()
+                    assert cb and cb["x"] >= hb["x"]-2 and cb["x"]+cb["width"] <= hb["x"]+hb["width"]+2, (cb, hb)
                 listing.evaluate("(e) => e.scrollTop = e.scrollHeight")
                 expect(header).to_be_visible()
                 listing.evaluate("(e) => e.scrollTop = 0")

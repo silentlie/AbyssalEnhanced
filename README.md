@@ -1,4 +1,4 @@
-# Abyssal Lapidary Enhanced 1.0.0-beta.2
+# Abyssal Lapidary Enhanced 1.0.0-beta.3
 
 Read-only native companion for Abyssal Lapidary on Windows, built with UE4SS Lua and Unreal UMG. Initial baseline tested with UE4SS 4.0.0 and Unreal 5.7.4. See [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md) and [development](DEVELOPMENT.md).
 
