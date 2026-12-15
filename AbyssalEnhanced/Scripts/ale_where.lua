@@ -112,7 +112,7 @@ local oreKinds={
 }
 function M.oreLabel(r)
     local asset=short(r.oreAsset)
-    local rank,kind=asset:match('^Ore_R(%d+)_(.+))
+    local rank,kind=asset:match('^Ore_R(%d+)_(.+)$')
     if rank and oreKinds[kind] then return 'R'..rank..' '..oreKinds[kind] end
     if r.ore and r.ore~='' and r.ore~='Gem name placeholder' and not r.ore:find('[\128-\255]') then
         return r.ore..(rank and (' (R'..rank..')') or '')

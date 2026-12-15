@@ -3,7 +3,7 @@ local R=require('ale_runtime')
 local UI=require('ale_ui')
 local T=require('ale_sources')
 local W=require('ale_where')
-local version='0.0.6'
+local version='0.0.6.1'
 local sourceData=nil; local sourceResults={}; local sourceLicence=nil
 local data=nil; local results={}; local mods={}; local page=1; local perPage=7
 local selected=1; local listPage=1

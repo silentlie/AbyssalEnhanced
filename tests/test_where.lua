@@ -11,3 +11,9 @@ assert(#W.find(d,minerals,3,true)==3)
 assert(#W.find(d,minerals,nil,false)==0)
 assert(W.line(r[1]):find('within licence',1,true))
 print('Source finder tests passed')
+
+local translated={mineral='Amethyst',ore='Gem name placeholder',oreAsset='BPPDA_Ore_C /Game/Example/Ore_R1_晶洞.Ore_R1_晶洞',owner='PDA_IntEnt_OreMerchant_C /Game/Example/OreMerchant_水晶商人.OreMerchant_水晶商人',line='Supply I',level=1,eligible=true,kind='line'}
+assert(W.oreLabel(translated)=='R1 Geode')
+assert(W.compact(translated):find('Crystal Merchant',1,true))
+assert(W.oreLabel({ore='English Ore',oreAsset='Ore_R2_unknown'})=='English Ore (R2)')
+print('Source label tests passed')
