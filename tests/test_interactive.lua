@@ -62,6 +62,16 @@ click('Family: All')
 click('Close [F1/F8]')
 assert(not UI.active() and not live and not timer and not pc.bShowMouseCursor and mode=='game')
 assert(UI.open(rows,{},3,report)); local stale=timer; UI.close(); stale(); assert(not timer)
-pc.bShowMouseCursor=true; assert(not UI.open(rows,{},3,report)); assert(pc.bShowMouseCursor and mode=='game')
+-- Regression: a visible cursor does not imply an open game menu.
+pc.bShowMouseCursor=true; assert(UI.open(rows,{},3,report))
+assert(UI.active() and live and pc.bShowMouseCursor and mode=='ui')
+UI.close(); assert(not live and not timer and pc.bShowMouseCursor and mode=='game')
+pc.bShowMouseCursor=nil
+local ok,err=UI.open(rows,{},3,report)
+assert(not ok and err:find('preflight',1,true) and not live and not timer and mode=='game')
+assert(pc.bShowMouseCursor==nil)
 pc.bShowMouseCursor=false; failMode=true; assert(not UI.open(rows,{},3,report)); assert(not live and not timer and not pc.bShowMouseCursor and mode=='game')
-print('Interactive construction, search, controls, input restoration and failure cleanup passed')
+pc.bShowMouseCursor=true
+assert(not UI.open(rows,{},3,report))
+assert(not live and not timer and pc.bShowMouseCursor and mode=='game')
+print('Interactive construction, both cursor states, unknown state rejection and failure cleanup passed')

@@ -1,0 +1,3 @@
+# v0.0.7.1 — cursor preflight hotfix
+
+Runtime log confirmed the old false-only cursor check rejected F1 before widget construction. Accept true and false cursor flags, refuse unreadable state, restore the saved boolean after closing or failed input setup. Add stage-specific failure logs. Keep the existing requirement to open from ordinary workshop gameplay with menus closed; restoring GameOnly remains an assumption, not an exact restoration of unknown prior input mode. Native game-specific cursor functions are not called. Add regression tests for both boolean states and unreadable state. No changes to data extraction or gameplay. In-game validation pending.
