@@ -4,7 +4,7 @@ local W=require('ale_where')
 local P=require('ale_presentation')
 local M={}
 function M.new(rows,mods,licence,getSources)
-    local s={rows=rows,mods=mods,licence=licence,getSources=getSources,query='',family='',rank=0,available=false,selected=nil,colour='',sort='Name'}
+    local s={rows=rows,mods=mods,licence=licence,getSources=getSources,query='',family='',rank=0,available=false,selected=nil,colour='',sort='Name',descending=false}
     s.families={''}; s.ranks={0}; s.colours={''}; s.sorts={'Name','Rank','Hardness','Toughness','Price','Acid'}
     local seenF,seenR,seenC={},{},{}
     for _,r in ipairs(C.search(rows,'',{gems=true})) do
@@ -36,10 +36,11 @@ function M.filter(s)
         local av,bv=a[field],b[field]
         if type(av)=='number' and type(bv)~='number' then return true end
         if type(av)~='number' and type(bv)=='number' then return false end
-        if type(av)=='number' and av~=bv then return av<bv end
+        if type(av)=='number' and av~=bv then if s.descending then return av>bv else return av<bv end end
         local an,bn=C.name(a):lower(),C.name(b):lower()
         return an==bn and a.id<b.id or an<bn
     end) end
+    if s.sort=='Name' and s.descending then table.sort(out,function(a,b) local an,bn=C.name(a):lower(),C.name(b):lower(); if an==bn then return a.id>b.id end; return an>bn end) end
     local found=false
     for _,r in ipairs(out) do if r.id==s.selected then found=true; break end end
     if not found then s.selected=out[1] and out[1].id or nil end
@@ -50,10 +51,10 @@ function M.cycle(values,value)
     return values[1]
 end
 function M.reset(s)
-    s.query=''; s.family=''; s.rank=0; s.colour=''; s.sort='Name'; s.available=false
+    s.query=''; s.family=''; s.rank=0; s.colour=''; s.sort='Name'; s.available=false; s.descending=false
 end
 function M.snapshot(s)
-    return {query=s.query,family=s.family,rank=s.rank,colour=s.colour,sort=s.sort,available=s.available,selected=s.selected}
+    return {query=s.query,family=s.family,rank=s.rank,colour=s.colour,sort=s.sort,available=s.available,selected=s.selected,descending=s.descending}
 end
 function M.restore(s,saved)
     if not saved then return end
@@ -64,6 +65,7 @@ function M.restore(s,saved)
     if has(s.colours,saved.colour) then s.colour=saved.colour end
     if has(s.sorts,saved.sort) then s.sort=saved.sort end
     if type(saved.available)=='boolean' then s.available=saved.available end
+    if type(saved.descending)=='boolean' then s.descending=saved.descending end
     if type(saved.selected)=='string' then s.selected=saved.selected end
 end
 function M.detail(s,r)

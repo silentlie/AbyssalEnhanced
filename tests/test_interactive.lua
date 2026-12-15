@@ -8,7 +8,8 @@ local function obj(name)
     function w:SetText(v) self.value=v end
     function w:GetText() return self.value end
     function w:SetContent(c) self.content=c end
-    function w:SetHintText() end
+    function w:GetContent() return self.content end
+    function w:SetHintText(v) self.hint=v end
     function w:SetForegroundColor() self.foregroundApplied=true end
     function w:SetWidgetStyle(style) self.WidgetStyle=style end
     function w:SetItemStyle(style) self.ItemStyle=style end
@@ -55,7 +56,7 @@ package.preload.UEHelpers=function() return {GetPlayerController=function() retu
 function LoopInGameThreadWithDelay(_,fn) timer=fn; return 1 end
 function CancelDelayedAction() timer=nil; return true end
 local rows={{id='Amethyst',MineralName='Amethyst',GemRank=1,bHideInCodex=false,OreAsMaterial='Material_Crystal'}}
-local function report() return {ores={},lines={}} end
+local function report() return {ores={},lines={},errors={}} end
 local function click(label)
     for i=#buttons,1,-1 do
         local b=buttons[i]
@@ -72,14 +73,33 @@ assert(#combos==4); assert(combos[1].ItemStyle.TextColor.SpecifiedColor.R==0.92)
 assert(fields[1].WidgetStyle.FocusedForegroundColor.SpecifiedColor.R==0.025)
 combos[1]:SetSelectedIndex(1); timer()
 click('Search')
-click('Commissions'); assert(live)
-click('Inventory'); assert(live)
+click('Ascending'); click('Descending')
+local Live=require('ale_live')
+Live.requests=function() return {kind='Mock requests',rows={},errors={}} end
+Live.inventory=function() return {kind='Mock inventory',rows={},errors={}} end
+Live.tools=function() return {kind='Mock tools',rows={},errors={}} end
+Live.facets=function() return {kind='Mock facets',rows={},errors={},scores={}} end
+local function field(hint)
+    for _,w in ipairs(fields) do if w.hint==hint then return w end end
+    error('Missing field '..hint)
+end
+click('Commissions'); assert(live); click('Read quest records')
+field('Name / ID').value='ameth'; click('Find candidates')
+click('Inventory'); assert(live); click('Read inventory'); click('Merchant lines'); click('Filter')
+click('Extraction'); assert(live)
+field('Target mineral').value='Amethyst'; field('Host mineral').value='Amethyst'
+click('Compare'); click('Read tool definitions')
+click('Faceting'); assert(live); click('Read facet data')
+field('Mineral name / ID').value='Amethyst'; click('Mineral modifiers')
+click('Batch plans'); assert(live)
+field('Comma-separated mineral names').value='Amethyst'; click('Build plan')
 click('Settings'); assert(live)
 click('Catalogue'); assert(fields[1].value=='')
 fields[1].value='amethyst'; for i=1,10 do timer() end
 click('Close [F1/F8]')
 assert(not UI.active() and not live and not timer and not pc.bShowMouseCursor and mode=='game')
-assert(UI.open(rows,{},3,report)); assert(fields[#fields].value=='amethyst'); local stale=timer; UI.close(); stale(); assert(not timer)
+local previousFields=#fields
+assert(UI.open(rows,{},3,report)); assert(fields[previousFields+1].value=='amethyst'); local stale=timer; UI.close(); stale(); assert(not timer)
 -- Regression: a visible cursor does not imply an open game menu.
 pc.bShowMouseCursor=true; assert(UI.open(rows,{},3,report))
 assert(UI.active() and live and pc.bShowMouseCursor and mode=='ui')
