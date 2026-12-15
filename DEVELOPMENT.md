@@ -24,3 +24,7 @@ For server-side enforcement, a repository administrator should protect main (Set
 - Verify no new Lua errors. Never treat synthetic tests as proof of native UI geometry, Unreal reflection compatibility, performance or game safety.
 
 Add a regression test for each confirmed defect before modifying behaviour.
+
+## Architecture
+
+Follow [ARCHITECTURE.md](ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md). F1 application acceptance: navigate all tabs; ensure hidden pages cannot receive clicks, preserve search/filter/selection on return and reopen, reset, save preferences, restart and verify preferences, close and verify movement, repeat after map transition. Optional ModMenu settings must not be required for F1. F8 remains independent. Test UI components with synthetic mocks and actual game separately. The CI merge policy is procedural unless repository rulesets are enabled.

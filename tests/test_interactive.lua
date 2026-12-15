@@ -21,7 +21,7 @@ local function obj(name)
     function w:SetAutoWrapText() end
     function w:SetBrushColor() end
     function w:SetBackgroundColor() end
-    function w:SetVisibility() end
+    function w:SetVisibility(v) self.visibility=v end
     function w:AddChildToCanvas(c)
         self.children[#self.children+1]=c
         return {IsValid=function() return true end,SetAnchors=function() end,SetOffsets=function() end}
@@ -72,9 +72,14 @@ assert(#combos==4); assert(combos[1].ItemStyle.TextColor.SpecifiedColor.R==0.92)
 assert(fields[1].WidgetStyle.FocusedForegroundColor.SpecifiedColor.R==0.025)
 combos[1]:SetSelectedIndex(1); timer()
 click('Search')
+click('Commissions'); assert(live)
+click('Inventory'); assert(live)
+click('Settings'); assert(live)
+click('Catalogue'); assert(fields[1].value=='')
+fields[1].value='amethyst'; for i=1,10 do timer() end
 click('Close [F1/F8]')
 assert(not UI.active() and not live and not timer and not pc.bShowMouseCursor and mode=='game')
-assert(UI.open(rows,{},3,report)); local stale=timer; UI.close(); stale(); assert(not timer)
+assert(UI.open(rows,{},3,report)); assert(fields[#fields].value=='amethyst'); local stale=timer; UI.close(); stale(); assert(not timer)
 -- Regression: a visible cursor does not imply an open game menu.
 pc.bShowMouseCursor=true; assert(UI.open(rows,{},3,report))
 assert(UI.active() and live and pc.bShowMouseCursor and mode=='ui')

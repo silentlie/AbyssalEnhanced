@@ -101,7 +101,7 @@ dofile('AbyssalEnhanced/Scripts/main.lua')
 assert(reads==0,'game accessed during startup')
 assert(preMap,'missing map cleanup hook')
 for _,name in ipairs({'help','status','export','discover','sources','player','where','where_all',
-    'sources_refresh','find','gems','family','info','next','prev','ui','close','ui_off'}) do
+    'sources_refresh','find','gems','family','info','next','prev','ui','close','ui_off','modmenu'}) do
     assert(commands['ale_'..name],'missing command ale_'..name)
 end
 local output={}

@@ -3,7 +3,7 @@ local R=require('ale_runtime')
 local UI=require('ale_ui')
 local T=require('ale_sources')
 local W=require('ale_where')
-local version='0.0.9'
+local version='0.1.0'
 local modmenuTrial=nil
 local interactive=nil
 local sourceData=nil; local sourceResults={}; local sourceLicence=nil
@@ -76,7 +76,7 @@ F4 / F5                  Previous / next gemstone (catalogue)
 Ctrl+F4                  Details for selected gemstone
 ale_ui                   Open keyboard overlay
 F1                       Open/close experimental mouse catalogue in workshop
-ale_modmenu              Optional ModMenu GUI trial (F11, separate install)
+ale_modmenu              Optional ModMenu settings (F11, separate install)
 ale_close                Remove overlay
 ale_ui_off               Remove and disable overlay
 F8                       Open or close overlay
@@ -146,15 +146,11 @@ commands.ale_modmenu=function(_,o)
     if modmenuTrial and modmenuTrial.active() then modmenuTrial.close(); return end
     local player=T.player()
     assert(type(player.licenseLevel)=='number','Load the workshop before testing ModMenu')
-    ensure()
     if interactive then interactive.close() end
     UI.close()
     modmenuTrial=require('ale_modmenu_trial')
-    local ok,err=modmenuTrial.open(data.minerals,mods,player.licenseLevel,function()
-        if not sourceData then sourceData=T.sources() end
-        return sourceData
-    end,function() return UI.visible() or (interactive and interactive.active()) end)
-    if not ok then emit('ModMenu trial unavailable: '..tostring(err)..'; F1/F8 still available.',o) end
+    local ok,err=modmenuTrial.open(function() return UI.visible() or (interactive and interactive.active()) end)
+    if not ok then emit('ModMenu settings unavailable: '..tostring(err)..'; F1/F8 still available.',o) end
 end
 for name,fn in pairs(commands) do
     RegisterConsoleCommandHandler(name,function(_,params,out) guard(function() fn(params or {},out) end,out); return true end)

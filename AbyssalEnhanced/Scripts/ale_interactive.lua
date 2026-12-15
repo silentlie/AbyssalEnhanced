@@ -6,6 +6,10 @@ local Model=require('ale_catalogue')
 local P=require('ale_presentation')
 local M={}
 local session=nil
+local remembered=nil
+local Shell=require('ale_shell')
+local Table=require('ale_table')
+local Config=require('ale_config')
 local function log(s) print('[AbyssalEnhanced] Interactive: '..tostring(s)..'\n') end
 local Widgets=require('ale_widgets')
 local Theme=require('ale_theme')
@@ -23,19 +27,7 @@ end
 local function redraw(s)
     s.pendingQuery=nil; s.queryTicks=0
     s.filtered=Model.filter(s.model)
-    s.list:ClearChildren(); s.rowControls={}
-    for _,r in ipairs(s.filtered) do
-        local row=r
-        local w,t=button(s,P.row(row),function()
-            s.model.selected=row.id; details(s)
-            for _,item in ipairs(s.rowControls) do
-                set(item.label,(item.id==row.id and '> ' or '')..item.caption)
-            end
-        end,s.rowControls)
-        local item=s.rowControls[#s.rowControls]; item.id=row.id; item.caption=P.row(row)
-        set(t,(row.id==s.model.selected and '> ' or '')..item.caption)
-        s.list:AddChild(w)
-    end
+    Table.render(s,s.filtered,s.model.selected,P.row,function(id) s.model.selected=id; details(s) end)
     for _,f in ipairs(s.filters) do
         if f.label then set(f.label,f.format(s.model[f.key])) end
     end
@@ -53,8 +45,9 @@ local function filter(s,key,values,format,x,y,r,b)
         w=create(s,'ComboBoxString')
         if not Widgets.comboStyle(w) then log('Dropdown styling unavailable: '..key) end
         for _,v in ipairs(values) do w:AddOption(format(v)) end
-        w:SetSelectedIndex(0)
-        assert(w:GetSelectedIndex()==0,'ComboBox selection unavailable')
+        local index=0; for i,v in ipairs(values) do if v==s.model[key] then index=i-1; break end end
+        w:SetSelectedIndex(index)
+        assert(w:GetSelectedIndex()==index,'ComboBox selection unavailable')
         place(s,w,x,y,r,b)
         f.combo=w
     end)
@@ -86,6 +79,7 @@ function M.active() return session~=nil end
 function M.close()
     local s=session; session=nil
     if not s then return true end
+    if s.ready then remembered=Config.get().rememberFilters and Model.snapshot(s.model) or nil end
     local errors={}
     local function attempt(fn) local ok,e=pcall(fn); if not ok then errors[#errors+1]=tostring(e) end end
     if s.timer then attempt(function() CancelDelayedAction(s.timer) end) end
@@ -100,8 +94,9 @@ end
 local function poll(s)
     if session~=s then return end
     if not C.valid(s.root) or not s.root:IsInViewport() then M.close(); return end
-    if Widgets.scan(s.controls) then return end
-    if Widgets.scan(s.rowControls) then return end
+    if Widgets.scan(s.controls,s.page) then return end
+    if s.page~='catalogue' then return end
+    if Widgets.scan(s.rowControls,s.page) then return end
     local changed=false
     for _,f in ipairs(s.filters) do
         if f.combo then
@@ -121,6 +116,9 @@ end
 function M.open(rows,mods,licence,getSources)
     if session then return true end
     local s={controls={},rowControls={},filters={},model=Model.new(rows,mods,licence,getSources)}
+    local prefs=Config.get()
+    s.model.available=prefs.defaultLicenceOnly
+    if prefs.rememberFilters then Model.restore(s.model,remembered) else remembered=nil end
     session=s
     local stage='preflight'
     local ok,err=pcall(function()
@@ -146,36 +144,64 @@ function M.open(rows,mods,licence,getSources)
         local bg=create(s,'Border')
         bg:SetBrushColor(Theme.panel)
         place(s,bg,0.06,0.06,0.94,0.94)
-        local heading=text(s,'ABYSSAL ENHANCED | Gemstone catalogue')
+        local heading=text(s,'ABYSSAL ENHANCED 0.1.0')
         heading:SetColorAndOpacity(Theme.slate(Theme.accent))
         place(s,heading,0.08,0.08,0.76,0.13)
         local close=button(s,'Close [F1/F8]',M.close); place(s,close,0.78,0.08,0.92,0.13)
-        s.input=create(s,'EditableTextBox'); s.input:SetText(FText(''))
+        Shell.build(s)
+        Shell.mount(s,'catalogue')
+        s.input=create(s,'EditableTextBox'); s.input:SetText(FText(s.model.query))
         s.input:SetHintText(FText('Search gemstone name'))
         -- Dark foreground on Unreal's existing light edit box; optional reflected style API.
         if not Widgets.inputStyle(s.input) then log('Search contrast styling unavailable') end
-        place(s,s.input,0.08,0.14,0.41,0.20)
+        place(s,s.input,0.08,0.20,0.41,0.25)
         local apply=button(s,'Search',function()
             local q=C.scalar(s.input:GetText()); assert(type(q)=='string','Text conversion failed')
             s.model.query=q; redraw(s)
-        end); place(s,apply,0.41,0.14,0.51,0.20)
-        filter(s,'family',s.model.families,function(v) return v=='' and 'Family: All' or v end,0.51,0.14,0.70,0.20)
-        filter(s,'rank',s.model.ranks,function(v) return v==0 and 'Rank: All' or ('Rank '..v) end,0.70,0.14,0.81,0.20)
+        end); place(s,apply,0.41,0.20,0.51,0.25)
+        filter(s,'family',s.model.families,function(v) return v=='' and 'Family: All' or v end,0.51,0.20,0.70,0.25)
+        filter(s,'rank',s.model.ranks,function(v) return v==0 and 'Rank: All' or ('Rank '..v) end,0.70,0.20,0.81,0.25)
         local avail; avail,s.availableLabel=button(s,'All gems',function()
             s.model.available=not s.model.available; redraw(s)
-        end); place(s,avail,0.81,0.14,0.92,0.20)
-        filter(s,'colour',s.model.colours,function(v) return v=='' and 'Colour: All' or v end,0.08,0.21,0.25,0.26)
-        filter(s,'sort',s.model.sorts,function(v) return 'Sort: '..v end,0.25,0.21,0.42,0.26)
-        local resetButton=button(s,'Reset',function() reset(s) end); place(s,resetButton,0.42,0.21,0.51,0.26)
-        place(s,text(s,'Display colours only; not commission classes'),0.53,0.21,0.92,0.26)
-        s.status=text(s,''); place(s,s.status,0.08,0.27,0.92,0.31)
-        s.list=create(s,'ScrollBox'); place(s,s.list,0.08,0.33,0.51,0.90)
-        local detailButton=button(s,'Details',function() details(s) end); place(s,detailButton,0.53,0.33,0.62,0.39)
-        local sourceButton=button(s,'My licence',function() sources(s,false) end); place(s,sourceButton,0.62,0.33,0.75,0.39)
-        local allButton=button(s,'All sources',function() sources(s,true) end); place(s,allButton,0.75,0.33,0.88,0.39)
-        s.swatch=create(s,'Border'); place(s,s.swatch,0.89,0.33,0.92,0.39)
-        local scroll=create(s,'ScrollBox'); place(s,scroll,0.53,0.40,0.92,0.90)
+        end); place(s,avail,0.81,0.20,0.92,0.25)
+        filter(s,'colour',s.model.colours,function(v) return v=='' and 'Colour: All' or v end,0.08,0.26,0.25,0.31)
+        filter(s,'sort',s.model.sorts,function(v) return 'Sort: '..v end,0.25,0.26,0.42,0.31)
+        local resetButton=button(s,'Reset',function() reset(s) end); place(s,resetButton,0.42,0.26,0.51,0.31)
+        place(s,text(s,'Display colours only; not commission classes'),0.53,0.26,0.92,0.31)
+        s.status=text(s,''); place(s,s.status,0.08,0.32,0.92,0.36)
+        s.list=create(s,'ScrollBox'); place(s,s.list,0.08,0.38,0.51,0.90)
+        local detailButton=button(s,'Details',function() details(s) end); place(s,detailButton,0.53,0.38,0.62,0.44)
+        local sourceButton=button(s,'My licence',function() sources(s,false) end); place(s,sourceButton,0.62,0.38,0.75,0.44)
+        local allButton=button(s,'All sources',function() sources(s,true) end); place(s,allButton,0.75,0.38,0.88,0.44)
+        s.swatch=create(s,'Border'); place(s,s.swatch,0.89,0.38,0.92,0.44)
+        local scroll=create(s,'ScrollBox'); place(s,scroll,0.53,0.45,0.92,0.90)
         s.detail=text(s,''); scroll:AddChild(s.detail)
+        Shell.mount(s,'settings')
+        local settingsTitle=text(s,'Preferences | Read-only gameplay')
+        place(s,settingsTitle,0.08,0.22,0.92,0.28)
+        local rememberLabel,licenceLabel,saveStatus
+        local function labels()
+            local c=Config.get()
+            set(rememberLabel,'Remember filters: '..(c.rememberFilters and 'On' or 'Off'))
+            set(licenceLabel,'Default licence filter: '..(c.defaultLicenceOnly and 'On' or 'Off'))
+        end
+        local remember; remember,rememberLabel=button(s,'Remember filters',function()
+            Config.set('rememberFilters',not Config.get().rememberFilters)
+            if not Config.get().rememberFilters then remembered=nil end
+            labels()
+        end); place(s,remember,0.08,0.30,0.43,0.36)
+        local licence; licence,licenceLabel=button(s,'Default licence filter',function()
+            Config.set('defaultLicenceOnly',not Config.get().defaultLicenceOnly); labels()
+        end); place(s,licence,0.08,0.37,0.43,0.43)
+        local save=button(s,'Save preferences',function()
+            local path,e=Config.save(); set(saveStatus,path and ('Saved: '..path) or ('Save failed: '..tostring(e)))
+        end); place(s,save,0.08,0.45,0.30,0.51)
+        saveStatus=text(s,'Preferences apply on next open. Save to keep across restarts.')
+        place(s,saveStatus,0.08,0.52,0.92,0.60)
+        place(s,text(s,'F1: application | F8: keyboard fallback\nOptional ModMenu settings: F10 ale_modmenu, then F11.\nAutomation disabled. No game saves are modified.'),0.08,0.63,0.92,0.88)
+        labels()
+        Shell.mount(s,nil)
+        Shell.show(s,'catalogue')
         stage='populate catalogue'
         redraw(s)
         stage='attach viewport'
@@ -195,7 +221,8 @@ function M.open(rows,mods,licence,getSources)
         assert(type(s.timer)=='number','Timer creation failed')
     end)
     if not ok then M.close(); return false,stage..': '..tostring(err) end
-    log('Catalogue opened successfully')
+    s.ready=true
+    log('Application opened successfully')
     return true
 end
 return M
