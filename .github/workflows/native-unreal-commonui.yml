@@ -104,7 +104,16 @@ jobs:
           New-Item -ItemType Directory -Force $cfg | Out-Null
           @'
           [SystemSettings]
-          r.ScreenPercentage=50
+          r.ScreenPercentage=100
+          r.FidelityFX.FSR3.Enabled=0
+          r.FidelityFX.FI.Enabled=0
+          r.FidelityFX.FSR2.Enabled=0
+          r.NGX.DLSS.Enable=0
+          r.Streamline.DLSSG.Enable=0
+          r.XeSS.Enabled=0
+          r.TemporalAA.Upsampling=0
+          r.AntiAliasingMethod=0
+          r.DynamicRes.OperationMode=0
           r.ShadowQuality=0
           r.Shadow.Virtual.Enable=0
           r.Nanite=0
@@ -115,10 +124,38 @@ jobs:
           r.BloomQuality=0
           r.PostProcessAAQuality=0
           r.VSync=0
-          r.OneFrameThreadLag=0
-          r.RDG.ParallelExecute=0
           t.MaxFPS=15
           '@ | Set-Content "$cfg\Engine.ini"
+          # Engine startup overrides are repeated at command line to prevent config priority issues.
+          $iniOverrides = 'r.FidelityFX.FSR3.Enabled=0,r.FidelityFX.FI.Enabled=0,r.FidelityFX.FSR2.Enabled=0,r.NGX.DLSS.Enable=0,r.Streamline.DLSSG.Enable=0,r.XeSS.Enabled=0,r.TemporalAA.Upsampling=0,r.ScreenPercentage=100,r.AntiAliasingMethod=0'
+          # Packaged project may use a saved settings object; start with clean, low graphics settings.
+          $settings = @'
+          [ScalabilityGroups]
+          sg.ResolutionQuality=100
+          sg.ViewDistanceQuality=0
+          sg.AntiAliasingQuality=0
+          sg.ShadowQuality=0
+          sg.GlobalIlluminationQuality=0
+          sg.ReflectionQuality=0
+          sg.PostProcessQuality=0
+          sg.TextureQuality=0
+          sg.EffectsQuality=0
+          sg.FoliageQuality=0
+          sg.ShadingQuality=0
+          [/Script/Engine.GameUserSettings]
+          bUseDynamicResolution=False
+          bUseVSync=False
+          ResolutionSizeX=640
+          ResolutionSizeY=360
+          LastUserConfirmedResolutionSizeX=640
+          LastUserConfirmedResolutionSizeY=360
+          FullscreenMode=2
+          LastConfirmedFullscreenMode=2
+          Version=5
+          '@
+          $settings | Set-Content "$cfg\GameUserSettings.ini"
+          Copy-Item "$cfg\Engine.ini" "$out\Engine.ini.txt"
+          Copy-Item "$cfg\GameUserSettings.ini" "$out\GameUserSettings.ini.txt"
           Add-Type -AssemblyName System.Drawing
           Add-Type @'
           using System;
@@ -129,13 +166,14 @@ jobs:
             [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
           }
           '@
-          $flags = @('-d3d11','-AllowSoftwareRendering','-WARP','-norhithread','-Windowed','-ForceRes','-ResX=640','-ResY=360','-unattended','-NoSplash','-NoSound','-log','-stdout','-FullStdOutLogOutput',('-abslog="'+ "$out\unreal.log" +'"'))
+          $flags = @('-d3d11','-AllowSoftwareRendering','-WARP','-Windowed','-ForceRes','-ResX=640','-ResY=360','-unattended','-NoSplash','-NoSound','-log','-stdout','-FullStdOutLogOutput',('-ini:Engine:[SystemSettings]:'+$iniOverrides),'-ExecCmds="r.FidelityFX.FSR3.Enabled 0,r.FidelityFX.FI.Enabled 0,r.NGX.DLSS.Enable 0,r.XeSS.Enabled 0,r.ScreenPercentage 100"',('-abslog="'+ "$out\unreal.log" +'"'))
+          $flags -join ' ' | Tee-Object "$out\launch.txt"
           $p = Start-Process $exe.FullName -ArgumentList $flags -WorkingDirectory $exe.DirectoryName -PassThru -RedirectStandardOutput "$out\stdout.txt" -RedirectStandardError "$out\stderr.txt"
           $start=Get-Date
           $metrics=@()
           try {
-            for ($i=0; $i -lt 18; $i++) {
-              Start-Sleep -Seconds 5
+            for ($i=0; $i -lt 30; $i++) {
+              Start-Sleep -Seconds 3
               $p.Refresh()
               if ($p.HasExited) { break }
               $h=$p.MainWindowHandle
@@ -180,6 +218,7 @@ jobs:
             $j++;Copy-Item $f.FullName "$out\$j-$($f.Name)" -ErrorAction SilentlyContinue
           }
           $logs=(Get-ChildItem $out -File | Where-Object {$_.Extension -in '.log','.xml' -or $_.Name -eq 'stdout.txt'} | ForEach-Object {Get-Content $_.FullName -Raw}) -join "\n"
+          $logs -split '\r?\n' | Where-Object { $_ -match 'Fatal error|Assertion failed|LogFSR|LogD3D11RHI|LogSlate|Engine is initialized|Error:' } | Select-Object -Last 65 | Tee-Object "$out\diagnostic-summary.txt" | Write-Host
           $adapter=$logs -match '(?im)(chosen|selected|creating|using|device|adapter).{0,150}Microsoft Basic Render Driver' -or $logs -match '(?is)<RHI\.AdapterName>\s*Microsoft Basic Render Driver\s*</RHI\.AdapterName>'
           $report=[ordered]@{project=$project;exited=$exited;exitCode=$exitCode;captures=$metrics.Count;candidateScreenshots=@($metrics|Where-Object candidate).Count;adapterEvidence=$adapter;manualVisualReviewRequired=$true;nativeModTested=$false}
           $report|ConvertTo-Json|Tee-Object "$out\result.json"
