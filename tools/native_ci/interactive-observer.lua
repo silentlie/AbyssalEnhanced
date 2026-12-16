@@ -6,5 +6,6 @@ function M.ciSnapshot()
     return {active=true,viewport=C.valid(s.root) and s.root:IsInViewport(),
         page=s.page or '',query=s.model.query or '',count=#(s.filtered or {}),
         selected=s.model.selected or '',pinned=s.compareId or '',
-        status=C.scalar(s.status:GetText()) or '',cursor=C.scalar(C.get(s.pc,'bShowMouseCursor'))}
+        status=C.scalar(s.status:GetText()) or '',available=s.model.available==true,
+        detail=type(s.detail)=='table' and (s.detail.ciText or ''):sub(1,300) or '',cursor=C.scalar(C.get(s.pc,'bShowMouseCursor'))}
 end
