@@ -80,7 +80,7 @@ jobs:
           "UE_EXE=$($exe.FullName)" | Add-Content $env:GITHUB_ENV
           "UE_ROOT=$root" | Add-Content $env:GITHUB_ENV
           Get-Item $exe.FullName | Select-Object FullName,Length | Format-List | Out-String | Write-Host
-      - name: Test D3D12 offscreen and D3D11 windowed
+      - name: Test reduced-quality D3D11 WARP rendering
         run: |
           $ErrorActionPreference = 'Stop'
           $out = Join-Path $env:RUNNER_TEMP 'warp-evidence'
@@ -115,20 +115,52 @@ jobs:
               return $ok
             } finally { $g.Dispose(); $bmp.Dispose() }
           }
+          # Apply startup configuration before the engine creates its rendering resources.
+          $iniDir = Join-Path $env:LOCALAPPDATA 'Benchmark\Saved\Config\Windows'
+          New-Item -ItemType Directory -Force $iniDir | Out-Null
+          @'
+          [SystemSettings]
+          r.ScreenPercentage=25
+          r.DynamicRes.OperationMode=0
+          r.ShadowQuality=0
+          r.Shadow.Virtual.Enable=0
+          r.Lumen.DiffuseIndirect.Allow=0
+          r.Lumen.Reflections.Allow=0
+          r.Nanite=0
+          r.AntiAliasingMethod=0
+          r.PostProcessAAQuality=0
+          r.MotionBlurQuality=0
+          r.BloomQuality=0
+          r.AmbientOcclusionLevels=0
+          r.VolumetricFog=0
+          r.SSR.Quality=0
+          r.SSGI.Quality=0
+          r.DepthOfFieldQuality=0
+          r.EyeAdaptationQuality=0
+          r.Fog=0
+          r.OneFrameThreadLag=0
+          r.RDG.ParallelExecute=0
+          r.RHIThread.Enable=0
+          r.VSync=0
+          t.MaxFPS=15
+          [ConsoleVariables]
+          r.RHICmdBypass=1
+          '@ | Set-Content "$iniDir\Engine.ini"
+          Copy-Item "$iniDir\Engine.ini" "$out\Engine.ini.txt"
           $attempts = @(
-            @{name='dx12-offscreen'; flags=@('-d3d12','-WARP','-AllowSoftwareRendering','-RenderOffscreen')},
-            @{name='dx11-windowed'; flags=@('-d3d11','-WARP','-AllowSoftwareRendering')}
+            @{name='dx11-low-serial'; flags=@('-d3d11','-WARP','-AllowSoftwareRendering','-norhithread','-onethread')},
+            @{name='dx11-low-no-renderthread'; flags=@('-d3d11','-WARP','-AllowSoftwareRendering','-norenderthread','-norhithread')}
           )
           $reports = @()
           foreach ($a in $attempts) {
             $dir = Join-Path $out $a.name
             New-Item -ItemType Directory -Force $dir | Out-Null
             $start = Get-Date
-            $flags = $a.flags + @('-unattended','-NoSplash','-NoSound','-Windowed','-ResX=640','-ResY=360','-ForceRes','-log','-stdout','-FullStdOutLogOutput',('-abslog="'+"$dir\unreal.log"+'"'))
+            $flags = $a.flags + @('-unattended','-NoSplash','-NoSound','-Windowed','-ResX=480','-ResY=270','-ForceRes','-log','-stdout','-FullStdOutLogOutput',('-abslog="'+"$dir\unreal.log"+'"'))
             "Executable: $($exe.FullName); Flags: $flags" | Tee-Object "$dir\launch.txt"
             $p = Start-Process -FilePath $exe.FullName -ArgumentList $flags -WorkingDirectory $exe.DirectoryName -PassThru -RedirectStandardOutput "$dir\stdout.txt" -RedirectStandardError "$dir\stderr.txt"
             $deadline = $start.AddSeconds(150)
-            $nextShot = $start.AddSeconds(10)
+            $nextShot = $start.AddSeconds(3)
             $tracked = @{}
             $timedOut = $false
             do {
@@ -149,7 +181,7 @@ jobs:
                     $null = Save-Window $gp "$dir\window-$($proc.ProcessId)-$stamp.png"
                   } catch { $_.Exception.Message | Add-Content "$dir\capture-errors.txt" }
                 }
-                $nextShot = (Get-Date).AddSeconds(25)
+                $nextShot = (Get-Date).AddSeconds(12)
               }
               if ($p.HasExited -and !$live.Count -and ((Get-Date)-$start).TotalSeconds -gt 8) { break }
               if ((Get-Date) -ge $deadline) {
@@ -181,16 +213,38 @@ jobs:
               if ($m.Success -and [double]::Parse($m.Groups[1].Value,[cultureinfo]::InvariantCulture) -gt 0) { $positive = $true }
             }
             $logs = (Get-ChildItem $dir -File | Where-Object {$_.Extension -eq '.log' -or $_.Name -eq 'stdout.txt'} | ForEach-Object { Get-Content $_.FullName -Raw }) -join "\n"
-            $adapter = $logs -match '(?im)(chosen|selected|creating|using|device|adapter).{0,150}(Microsoft Basic Render Driver|WARP)'
+            # Shipping builds often disable log output; read crash context too.
+            $crashText = (Get-ChildItem $dir -File -Filter '*CrashContext.runtime-xml' | ForEach-Object { Get-Content $_.FullName -Raw }) -join "\n"
+            $adapter = ($logs + "\n" + $crashText) -match '(?is)<RHI\.AdapterName>\s*Microsoft Basic Render Driver\s*</RHI\.AdapterName>' -or $logs -match '(?im)(chosen|selected|creating|using|device|adapter).{0,150}(Microsoft Basic Render Driver|WARP)'
             try {
               Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=$start;Level=2} -ErrorAction Stop | Select-Object -First 20 TimeCreated,ProviderName,Id,Message | Format-List | Out-String -Width 250 | Set-Content "$dir\application-errors.txt"
             } catch { $_.Exception.Message | Set-Content "$dir\application-errors.txt" }
-            $report = [ordered]@{mode=$a.name; timedOut=$timedOut; exitCode=if($p.HasExited){$p.ExitCode}else{$null}; processes=$tracked.Count; resultFiles=$resultFiles.Count; positiveFps=$positive; adapterEvidence=$adapter; screenshotFiles=@(Get-ChildItem $dir -Filter '*.png').Count; screenshotValidated=$false; nativeModTested=$false}
+            # Reject black/flat captures. Pixel diversity is necessary but not sufficient
+            # to distinguish engine content from a crash dialog; manual review remains required.
+            $imageMetrics = @()
+            foreach ($png in @(Get-ChildItem $dir -Filter '*.png')) {
+              $b = [Drawing.Bitmap]::new($png.FullName)
+              try {
+                $colors = [System.Collections.Generic.HashSet[int]]::new()
+                $nonBlack = 0; $n = 0
+                for ($y=0; $y -lt $b.Height; $y+=4) {
+                  for ($x=0; $x -lt $b.Width; $x+=4) {
+                    $c = $b.GetPixel($x,$y); $n++
+                    if (($c.R+$c.G+$c.B) -gt 24) { $nonBlack++ }
+                    $null = $colors.Add($c.ToArgb())
+                  }
+                }
+                $imageMetrics += [pscustomobject]@{file=$png.Name; width=$b.Width; height=$b.Height; colors=$colors.Count; nonBlackFraction=[math]::Round($nonBlack/[math]::Max(1,$n),4); candidate=($colors.Count -gt 64 -and $nonBlack -gt $n*0.05)}
+              } finally { $b.Dispose() }
+            }
+            $imageMetrics | ConvertTo-Json -AsArray | Set-Content "$dir\image-metrics.json"
+            $report = [ordered]@{mode=$a.name; timedOut=$timedOut; exitCode=if($p.HasExited){$p.ExitCode}else{$null}; processes=$tracked.Count; resultFiles=$resultFiles.Count; positiveFps=$positive; adapterEvidence=$adapter; screenshotFiles=@(Get-ChildItem $dir -Filter '*.png').Count; candidateScreenshots=@($imageMetrics | Where-Object candidate).Count; screenshotValidated=$false; nativeModTested=$false}
             $report | ConvertTo-Json | Tee-Object "$dir\result.json"
             $reports += [pscustomobject]$report
+            if ($positive -and $adapter -and $report.candidateScreenshots -gt 0) { break }
           }
           $reports | ConvertTo-Json | Tee-Object "$out\summary.json"
-          if (!($reports | Where-Object { $_.positiveFps -and $_.adapterEvidence })) { throw 'Native WARP benchmark rendering not yet proven; inspect per-mode evidence.' }
+          if (!($reports | Where-Object { $_.positiveFps -and $_.adapterEvidence -and $_.candidateScreenshots -gt 0 })) { throw 'Native WARP benchmark rendering not yet proven; inspect per-mode evidence.' }
       - name: Upload diagnostic evidence
         if: always()
         uses: actions/upload-artifact@v4
