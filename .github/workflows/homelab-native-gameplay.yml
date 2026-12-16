@@ -2,7 +2,7 @@ name: Homelab native gameplay integration
 on:
   push:
     branches: [experiment/homelab-runner-preflight]
-    paths: ['tools/native_ci/**', 'tools/native_ci_v3/**', '.github/workflows/homelab-native-gameplay.yml']
+    paths: ['tools/native_ci/**', 'tools/native_ci_v4/**', '.github/workflows/homelab-native-gameplay.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,12 +31,12 @@ jobs:
         run: |
           $tokens = $null
           $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'tools/native_ci_v3/run-native.ps1').Path,[ref]$tokens,[ref]$errors) | Out-Null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'tools/native_ci_v4/run-native.ps1').Path,[ref]$tokens,[ref]$errors) | Out-Null
           if ($errors.Count) { $errors | Out-String | Write-Host; throw 'PowerShell parser errors' }
       - name: Run real UE4SS gameplay and GUI acceptance
         shell: pwsh
         run: |
-          pwsh -NoProfile -STA -File tools/native_ci_v3/run-native.ps1
+          pwsh -NoProfile -STA -File tools/native_ci_v4/run-native.ps1
           exit $LASTEXITCODE
       - name: Upload only game client captures and test evidence
         if: always()
@@ -49,5 +49,6 @@ jobs:
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/stages.txt
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/state.json
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/table-layout.json
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/probe-*.json
           retention-days: 7
           if-no-files-found: warn
