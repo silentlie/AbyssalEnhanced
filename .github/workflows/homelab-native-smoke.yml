@@ -65,6 +65,24 @@ jobs:
 
           Add-Type -AssemblyName System.Windows.Forms
           Add-Type -AssemblyName System.Drawing
+          if (!('NativeSmokeWindowApi' -as [type])) {
+            Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class NativeSmokeWindowApi {
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+          }
+          '@
+          }
+          $shellWindows = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -match 'PowerShell' })
+          foreach ($window in $shellWindows) { [NativeSmokeWindowApi]::ShowWindow($window.MainWindowHandle, 6) | Out-Null }
+          [NativeSmokeWindowApi]::ShowWindow($process.MainWindowHandle, 9) | Out-Null
+          [NativeSmokeWindowApi]::SetForegroundWindow($process.MainWindowHandle) | Out-Null
+          Start-Sleep -Seconds 3
+          $gameFocused = [NativeSmokeWindowApi]::GetForegroundWindow() -eq $process.MainWindowHandle
+          Write-Host "Game foreground before screenshot: $gameFocused"
           $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           $screenshot = Join-Path $artifactDir 'native-launch.png'
           $bitmap = [System.Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
@@ -75,6 +93,7 @@ jobs:
           } finally {
             $graphics.Dispose()
             $bitmap.Dispose()
+            foreach ($window in $shellWindows) { [NativeSmokeWindowApi]::ShowWindow($window.MainWindowHandle, 9) | Out-Null }
           }
 
           $result = [ordered]@{
@@ -82,6 +101,7 @@ jobs:
             sessionId = $session
             processId = $process.Id
             mainWindowTitle = $process.MainWindowTitle
+            gameFocusedBeforeScreenshot = $gameFocused
             responding = $process.Responding
             warpModuleLoaded = $warpLoaded
             loadedGraphicsModules = @($modules | Where-Object { $_ -match 'warp|d3d11|d3d12|dxgi' })
