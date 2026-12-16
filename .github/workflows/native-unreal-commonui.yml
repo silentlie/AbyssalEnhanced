@@ -8,7 +8,7 @@ permissions: {}
 jobs:
   commonui:
     runs-on: windows-2022
-    timeout-minutes: 8
+    timeout-minutes: 12
     defaults:
       run:
         shell: pwsh
@@ -35,6 +35,161 @@ jobs:
           if (!$exe) { throw 'No packaged Unreal executable found' }
           "UE_EXE=$($exe.FullName)" | Add-Content $env:GITHUB_ENV
           "UE_ROOT=$root" | Add-Content $env:GITHUB_ENV
+      - name: Diagnose PE imports and install signed prerequisites
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'commonui-evidence'
+          $exe = Get-Item $env:UE_EXE
+          $root = $env:UE_ROOT
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dump = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -File -Filter dumpbin.exe | Where-Object FullName -match '\\Hostx64\\x64\\' | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$dump) { throw 'dumpbin not found' }
+          $dlls = @(Get-ChildItem $root -Recurse -File -Filter '*.dll')
+          $dlls | Select-Object FullName,Length | ConvertTo-Json -AsArray | Set-Content "$out\packaged-dlls.json"
+          function Get-Imports($label) {
+            $queue = [Collections.Generic.Queue[string]]::new()
+            $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            $missing = @()
+            $queue.Enqueue($exe.FullName)
+            while ($queue.Count -gt 0) {
+              $file = $queue.Dequeue()
+              if (!$seen.Add($file)) { continue }
+              $raw = & $dump.FullName /nologo /dependents $file 2>&1 | Out-String
+              "$file`n$raw" | Add-Content "$out\imports-$label.txt"
+              foreach ($m in [regex]::Matches($raw,'(?im)^\s*([a-z0-9_.+-]+\.dll)\s*
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'commonui-evidence'
+          $exe = Get-Item $env:UE_EXE
+          $root = $env:UE_ROOT
+          $project = $exe.Directory.Parent.Parent.Name
+          $cfg = Join-Path $env:LOCALAPPDATA "$project\Saved\Config\Windows"
+          New-Item -ItemType Directory -Force $cfg | Out-Null
+          @'
+          [SystemSettings]
+          r.ScreenPercentage=50
+          r.ShadowQuality=0
+          r.Shadow.Virtual.Enable=0
+          r.Nanite=0
+          r.Lumen.DiffuseIndirect.Allow=0
+          r.Lumen.Reflections.Allow=0
+          r.VolumetricFog=0
+          r.MotionBlurQuality=0
+          r.BloomQuality=0
+          r.PostProcessAAQuality=0
+          r.VSync=0
+          t.MaxFPS=15
+          '@ | Set-Content "$cfg\Engine.ini"
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Capture {
+            [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L,T,R,B; }
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out RECT r);
+            [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
+          }
+          '@
+          $flags = @('-d3d11','-AllowSoftwareRendering','-WARP','-Windowed','-ForceRes','-ResX=640','-ResY=360','-unattended','-NoSplash','-NoSound','-log','-stdout','-FullStdOutLogOutput',('-abslog="'+ "$out\unreal.log" +'"'))
+          $p = Start-Process $exe.FullName -ArgumentList $flags -WorkingDirectory $exe.DirectoryName -PassThru -RedirectStandardOutput "$out\stdout.txt" -RedirectStandardError "$out\stderr.txt"
+          $start=Get-Date
+          $metrics=@()
+          try {
+            for ($i=0; $i -lt 18; $i++) {
+              Start-Sleep -Seconds 5
+              $p.Refresh()
+              if ($p.HasExited) { break }
+              $h=$p.MainWindowHandle
+              if ($h -eq [IntPtr]::Zero) { continue }
+              $r=New-Object Capture+RECT
+              if (![Capture]::GetWindowRect($h,[ref]$r)) { continue }
+              $w=$r.R-$r.L; $height=$r.B-$r.T
+              if ($w -lt 100 -or $height -lt 100 -or $w -gt 4096 -or $height -gt 4096) { continue }
+              $b=[Drawing.Bitmap]::new($w,$height)
+              $g=[Drawing.Graphics]::FromImage($b)
+              try {
+                $dc=$g.GetHdc()
+                try { $ok=[Capture]::PrintWindow($h,$dc,2) } finally { $g.ReleaseHdc($dc) }
+                try { $g.CopyFromScreen($r.L,$r.T,0,0,$b.Size); $b.Save("$out\desktop-$i.png",[Drawing.Imaging.ImageFormat]::Png); $ok=$true } catch {}
+                if (!$ok) { continue }
+                $png="$out\window-$i.png"
+                $b.Save($png,[Drawing.Imaging.ImageFormat]::Png)
+                $colors=[System.Collections.Generic.HashSet[int]]::new()
+                $bright=0;$n=0
+                for ($y=0;$y -lt $height;$y+=4) {
+                  for ($x=0;$x -lt $w;$x+=4) {
+                    $c=$b.GetPixel($x,$y);$n++
+                    $null=$colors.Add($c.ToArgb())
+                    if ($c.R+$c.G+$c.B -gt 24) { $bright++ }
+                  }
+                }
+                $metrics += [pscustomobject]@{file="window-$i.png";width=$w;height=$height;colors=$colors.Count;nonBlackFraction=$bright/[math]::Max($n,1);candidate=($colors.Count -gt 64 -and $bright -gt $n*0.05)}
+              } finally { $g.Dispose();$b.Dispose() }
+            }
+          } finally {
+            $p.Refresh()
+            $exited=$p.HasExited
+            $exitCode=if($exited){$p.ExitCode}else{$null}
+            if (!$exited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+          }
+          $metrics | ConvertTo-Json -AsArray | Set-Content "$out\image-metrics.json"
+          $saved=Join-Path $env:LOCALAPPDATA "$project\Saved"
+          $paths=@($root)
+          if(Test-Path $saved){$paths+=$saved}
+          $j=0
+          foreach($f in @(Get-ChildItem $paths -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $start -and ($_.Extension -eq '.log' -or $_.Name -eq 'CrashContext.runtime-xml') -and $_.Length -lt 10MB })) {
+            $j++;Copy-Item $f.FullName "$out\$j-$($f.Name)" -ErrorAction SilentlyContinue
+          }
+          $logs=(Get-ChildItem $out -File | Where-Object {$_.Extension -in '.log','.xml' -or $_.Name -eq 'stdout.txt'} | ForEach-Object {Get-Content $_.FullName -Raw}) -join "\n"
+          $adapter=$logs -match '(?im)(chosen|selected|creating|using|device|adapter).{0,150}Microsoft Basic Render Driver' -or $logs -match '(?is)<RHI\.AdapterName>\s*Microsoft Basic Render Driver\s*</RHI\.AdapterName>'
+          $report=[ordered]@{project=$project;exited=$exited;exitCode=$exitCode;captures=$metrics.Count;candidateScreenshots=@($metrics|Where-Object candidate).Count;adapterEvidence=$adapter;manualVisualReviewRequired=$true;nativeModTested=$false}
+          $report|ConvertTo-Json|Tee-Object "$out\result.json"
+          if ($report.candidateScreenshots -lt 1) {throw 'No non-flat screenshot candidate'}
+          if (!$adapter) {throw 'Screenshot candidates present but WARP selection not proven'}
+      - name: Upload evidence for visual review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-commonui-evidence
+          path: ${{ runner.temp }}/commonui-evidence/
+          retention-days: 3
+)) {
+                $name = $m.Groups[1].Value
+                if ($name -match '^(api-ms-win-|ext-ms-win-)') { continue }
+                $app = Join-Path $exe.DirectoryName $name
+                $sys = Join-Path "$env:SystemRoot\System32" $name
+                if (Test-Path $app) { $queue.Enqueue($app); continue }
+                if (Test-Path $sys) { continue }
+                $elsewhere = @($dlls | Where-Object Name -eq $name | Select-Object -ExpandProperty FullName)
+                $missing += [pscustomobject]@{importer=$file;dll=$name;packagedElsewhere=$elsewhere}
+              }
+            }
+            $missing | ConvertTo-Json -AsArray | Set-Content "$out\missing-$label.json"
+            Write-Host "Potential unresolved imports ($label):"
+            $missing | Format-List | Out-String | Write-Host
+          }
+          Get-Imports 'before'
+          $installer = Join-Path $env:RUNNER_TEMP 'vc_redist.x64.exe'
+          & curl.exe --fail --location --connect-timeout 15 --max-time 60 --output $installer 'https://aka.ms/vc14/vc_redist.x64.exe'
+          if ($LASTEXITCODE -ne 0) { throw 'VC runtime download failed' }
+          function Install-Signed($file,$argsList,$label) {
+            $sig = Get-AuthenticodeSignature $file
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Microsoft Corporation|Epic Games') { throw "Untrusted prerequisite signer: $file" }
+            $p = Start-Process $file -ArgumentList $argsList -PassThru
+            if (!$p.WaitForExit(90000)) { Stop-Process -Id $p.Id -Force; throw "$label installer timeout" }
+            "$label exit=$($p.ExitCode)" | Tee-Object -Append "$out\installers.txt"
+            if ($p.ExitCode -notin 0,3010,1638,-2147023258) { Write-Warning "$label installer returned $($p.ExitCode)" }
+          }
+          Install-Signed $installer @('/install','/quiet','/norestart') 'Microsoft VC++ x64'
+          $prereq = Get-ChildItem $root -Recurse -File -Filter '*PrereqSetup*x64.exe' | Select-Object -First 1
+          if ($prereq) {
+            $sig = Get-AuthenticodeSignature $prereq.FullName
+            if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match 'Microsoft Corporation|Epic Games') {
+              Install-Signed $prereq.FullName @('/quiet','/norestart') 'Unreal prerequisites'
+            } else { 'Bundled prerequisites not trusted; not executed' | Add-Content "$out\installers.txt" }
+          } else { 'No bundled UE prerequisite installer' | Add-Content "$out\installers.txt" }
+          Get-Imports 'after'
       - name: Run native menu and capture window evidence
         run: |
           $ErrorActionPreference = 'Stop'
