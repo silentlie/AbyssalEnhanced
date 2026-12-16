@@ -1,0 +1,116 @@
+name: Native Unreal WARP feasibility
+on:
+  push:
+    branches: [experiment/native-unreal-warp]
+    paths: [.github/workflows/native-unreal-warp.yml]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  warp:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Probe Microsoft WARP via native Direct3D 12
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'warp-evidence'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          @'
+          #include <windows.h>
+          #include <dxgi1_4.h>
+          #include <d3d12.h>
+          #include <wrl/client.h>
+          #include <cstdio>
+          using Microsoft::WRL::ComPtr;
+          int main() {
+            ComPtr<IDXGIFactory4> factory;
+            HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
+            if (FAILED(hr)) { printf("Factory failed: %08lx\n", hr); return 1; }
+            ComPtr<IDXGIAdapter1> adapter;
+            hr = factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter));
+            if (FAILED(hr)) { printf("WARP adapter failed: %08lx\n", hr); return 2; }
+            DXGI_ADAPTER_DESC1 desc{};
+            if (FAILED(adapter->GetDesc1(&desc))) return 3;
+            wprintf(L"Adapter: %ls; flags: %u\n", desc.Description, desc.Flags);
+            if (!(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) return 4;
+            ComPtr<ID3D12Device> device;
+            hr = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device));
+            if (FAILED(hr)) { wprintf(L"D3D12 device failed: %08lx\n", hr); return 5; }
+            D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_12_1, D3D_FEATURE_LEVEL_12_0, D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+            D3D12_FEATURE_DATA_FEATURE_LEVELS features{4, levels, D3D_FEATURE_LEVEL_11_0};
+            hr = device->CheckFeatureSupport(D3D12_FEATURE_FEATURE_LEVELS, &features, sizeof(features));
+            if (SUCCEEDED(hr)) wprintf(L"Maximum feature level: 0x%x\n", features.MaxSupportedFeatureLevel);
+            D3D12_COMMAND_QUEUE_DESC queueDesc{};
+            ComPtr<ID3D12CommandQueue> queue;
+            hr = device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&queue));
+            if (FAILED(hr)) return 6;
+            wprintf(L"WARP_D3D12_PASS\n");
+            return 0;
+          }
+          '@ | Set-Content "$out\probe.cpp" -Encoding ascii
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio C++ compiler not found' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          Push-Location $out
+          try {
+            & cmd.exe /d /c ('call "' + $vcvars + '" && cl /nologo /EHsc probe.cpp /link dxgi.lib d3d12.lib') 2>&1 | Tee-Object "$out\build.txt"
+            if ($LASTEXITCODE -ne 0) { throw 'Probe compilation failed' }
+            & .\probe.exe 2>&1 | Tee-Object "$out\warp.txt"
+            if ($LASTEXITCODE -ne 0) { throw 'WARP device probe failed' }
+          } finally { Pop-Location }
+      - name: Run real packaged Unreal Engine 5.4 benchmark
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'warp-evidence'
+          $root = Join-Path $env:RUNNER_TEMP 'ue-benchmark'
+          $zip = Join-Path $env:RUNNER_TEMP 'ue-benchmark.zip'
+          # Author-published test application, not Abyssal Lapidary.
+          # No checkout, repository token permissions or secrets in this job.
+          $url = 'https://musicgen.net/start/UE5Benchmark-Windows.zip'
+          & curl.exe --fail --location --retry 1 --connect-timeout 15 --max-time 240 --max-filesize 2147483648 --output $zip $url
+          if ($LASTEXITCODE -ne 0) { throw 'Benchmark download failed' }
+          Get-FileHash $zip -Algorithm SHA256 | Format-List | Out-String | Set-Content "$out\download-sha256.txt"
+          Expand-Archive -LiteralPath $zip -DestinationPath $root
+          $exe = Get-ChildItem $root -Recurse -File -Filter '*.exe' |
+            Where-Object { $_.Name -match 'Benchmark' -and $_.Name -notmatch 'Crash|Prereq' } |
+            Sort-Object @{Expression={if ($_.Name -match 'Win64-(Shipping|Development)') {0} else {1}}},FullName |
+            Select-Object -First 1
+          if (!$exe) { throw 'Benchmark executable not found' }
+          $flags = @('-dx12','-WARP','-AllowSoftwareRendering','-RenderOffscreen','-unattended','-NoSplash','-NoSound','-Windowed','-ResX=640','-ResY=360','-log','-stdout','-FullStdOutLogOutput', ('-abslog="' + "$out\unreal.log" + '"'))
+          "Executable: $($exe.Name); Flags: $flags" | Set-Content "$out\launch.txt"
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList $flags -WorkingDirectory $exe.DirectoryName -PassThru -RedirectStandardOutput "$out\stdout.txt" -RedirectStandardError "$out\stderr.txt"
+          $timedOut = !$p.WaitForExit(210000)
+          if ($timedOut) {
+            & taskkill.exe /PID $p.Id /T /F 2>&1 | Out-File "$out\termination.txt"
+          }
+          $p.Refresh()
+          $result = Get-ChildItem $root -Recurse -File -Filter 'BenchmarkResults.txt' | Select-Object -First 1
+          if ($result) { Copy-Item $result.FullName "$out\BenchmarkResults.txt" }
+          $saved = Join-Path $env:LOCALAPPDATA 'Benchmark\Saved\Logs'
+          if (Test-Path $saved) { Copy-Item "$saved\*.log" $out -ErrorAction SilentlyContinue }
+          $logs = (Get-ChildItem $out -File | Where-Object {$_.Extension -eq '.log' -or $_.Name -eq 'stdout.txt'} | ForEach-Object { Get-Content $_.FullName -Raw }) -join "\n"
+          $adapterEvidence = $logs -match '(?im)(chosen|selected|creating|using|device|adapter).{0,150}(Microsoft Basic Render Driver|WARP)'
+          $positiveResult = $false
+          if ($result) {
+            $raw = Get-Content $result.FullName -Raw
+            $m = [regex]::Match($raw,'(?im)(?:average\s+fps|avg\s+fps|fps)[^0-9\r\n]{0,40}([0-9]+(?:\.[0-9]+)?)')
+            if ($m.Success) { $positiveResult = [double]::Parse($m.Groups[1].Value,[cultureinfo]::InvariantCulture) -gt 0 }
+            Get-Content $result.FullName | Write-Host
+          }
+          $report = [ordered]@{ engine='5.4 (upstream benchmark)'; requestedBackend='D3D12 WARP'; timedOut=$timedOut; exitCode=if($p.HasExited){$p.ExitCode}else{$null}; resultFound=[bool]$result; positiveFps=$positiveResult; adapterEvidence=$adapterEvidence; nativeModTested=$false; screenshotValidated=$false }
+          $report | ConvertTo-Json | Tee-Object "$out\result.json"
+          if ($timedOut -or !$p.HasExited -or $p.ExitCode -ne 0 -or !$positiveResult -or !$adapterEvidence) { throw 'Native engine WARP rendering not proven; inspect evidence.' }
+      - name: Upload diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-unreal-warp-evidence
+          path: |
+            ${{ runner.temp }}/warp-evidence/*.txt
+            ${{ runner.temp }}/warp-evidence/*.log
+            ${{ runner.temp }}/warp-evidence/*.json
+          retention-days: 3
