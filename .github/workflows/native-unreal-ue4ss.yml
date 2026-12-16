@@ -147,6 +147,15 @@ jobs:
           $scripts = Join-Path $mod 'Scripts'
           New-Item -ItemType Directory -Force $scripts | Out-Null
           Copy-Item "$env:RUNNER_TEMP\ale-modules\*.lua" $scripts
+          # Adapt only the staged copy: UE 5.3 rejects abstract UserWidget.
+          $interactive = Join-Path $scripts 'ale_interactive.lua'
+          $original = Get-Content $interactive -Raw
+          $needle = "s.root=s.lib:Create(s.pc,find('UserWidget'),s.pc)"
+          if (!$original.Contains($needle)) { throw 'Expected production root constructor not found' }
+          $adapted = $original.Replace($needle,"s.root=s.lib:Create(s.pc,assert(_G.ALE_CI_ROOT_CLASS,'CI concrete root unavailable'),s.pc)")
+          $adapted | Set-Content $interactive -Encoding utf8
+          [ordered]@{originalSha256=(Get-FileHash "$env:RUNNER_TEMP\ale-modules\ale_interactive.lua").Hash;adaptedSha256=(Get-FileHash $interactive).Hash;change='root class only; CI fixture copy'} | ConvertTo-Json | Set-Content "$out\ci-adapter.json"
+
           # Never execute the real game's main.lua or game-specific discovery.
           Get-ChildItem $mods -Directory | ForEach-Object {
             $flag = Join-Path $_.FullName 'enabled.txt'
@@ -186,24 +195,34 @@ jobs:
                   end
                   if phase == 0 then
                       local lib = StaticFindObject('/Script/UMG.Default__WidgetBlueprintLibrary')
-                      local user = StaticFindObject('/Script/UMG.UserWidget')
+                      local user = StaticFindObject('/Script/CommonUI.CommonUserWidget')
                       local treeClass = StaticFindObject('/Script/UMG.WidgetTree')
                       local canvasClass = StaticFindObject('/Script/UMG.CanvasPanel')
                       local textClass = StaticFindObject('/Script/UMG.TextBlock')
                       assert(valid(lib) and valid(user) and valid(treeClass) and valid(canvasClass) and valid(textClass), 'UMG reflection unavailable')
                       note('REFLECTION_OK', pc:GetFullName())
+                      note('ROOT_CLASS',user:GetFullName())
                       smoke = lib:Create(pc,user,pc)
-                      assert(valid(smoke),'UserWidget create failed')
+                      assert(valid(smoke),'Concrete CommonUserWidget create failed')
+                      _G.ALE_CI_ROOT_CLASS = user
+                      note('ROOT_CREATED',smoke:GetFullName())
                       local tree = StaticConstructObject(treeClass,smoke)
                       assert(valid(tree),'WidgetTree create failed')
                       smoke.WidgetTree = tree
+                      note('SMOKE_TREE_ASSIGNED')
                       local canvas = StaticConstructObject(canvasClass,tree)
+                      assert(valid(canvas),'Canvas construct failed')
                       tree.RootWidget = canvas
+                      note('SMOKE_CANVAS_ASSIGNED')
                       local label = StaticConstructObject(textClass,tree)
+                      assert(valid(label),'TextBlock construct failed')
                       label:SetText(FText('ALE NATIVE UMG SMOKE TEST'))
+                      pcall(function() local f=label.Font; f.Size=32; label:SetFont(f) end)
+                      note('SMOKE_TEXT_SET')
                       local slot = canvas:AddChildToCanvas(label)
                       slot:SetAnchors({Minimum={X=0.1,Y=0.1},Maximum={X=0.9,Y=0.2}})
                       slot:SetOffsets({Left=0,Top=0,Right=0,Bottom=0})
+                      note('SMOKE_SLOT_SET')
                       smoke:AddToViewport(1000)
                       assert(smoke:IsInViewport(),'Smoke widget not in viewport')
                       note('SMOKE_VIEWPORT_OK')
@@ -302,10 +321,10 @@ jobs:
           [/Script/Engine.GameUserSettings]
           bUseDynamicResolution=False
           bUseVSync=False
-          ResolutionSizeX=1280
-          ResolutionSizeY=720
-          LastUserConfirmedResolutionSizeX=1280
-          LastUserConfirmedResolutionSizeY=720
+          ResolutionSizeX=960
+          ResolutionSizeY=540
+          LastUserConfirmedResolutionSizeX=960
+          LastUserConfirmedResolutionSizeY=540
           FullscreenMode=2
           LastConfirmedFullscreenMode=2
           Version=5
@@ -323,16 +342,19 @@ jobs:
             [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
           }
           '@
-          $flags = @('-d3d11','-AllowSoftwareRendering','-WARP','-Windowed','-ForceRes','-ResX=1280','-ResY=720','-unattended','-NoSplash','-NoSound','-log','-stdout','-FullStdOutLogOutput',('-ini:Engine:[SystemSettings]:'+$iniOverrides),'-ExecCmds="r.FidelityFX.FSR3.Enabled 0,r.FidelityFX.FI.Enabled 0,r.NGX.DLSS.Enable 0,r.XeSS.Enabled 0,r.ScreenPercentage 100"',('-abslog="'+ "$out\unreal.log" +'"'))
+          $flags = @('-d3d11','-AllowSoftwareRendering','-WARP','-Windowed','-ForceRes','-ResX=960','-ResY=540','-unattended','-NoSplash','-NoSound','-log','-stdout','-FullStdOutLogOutput',('-ini:Engine:[SystemSettings]:'+$iniOverrides),'-ExecCmds="r.FidelityFX.FSR3.Enabled 0,r.FidelityFX.FI.Enabled 0,r.NGX.DLSS.Enable 0,r.XeSS.Enabled 0,r.ScreenPercentage 100"',('-abslog="'+ "$out\unreal.log" +'"'))
           $flags -join ' ' | Tee-Object "$out\launch.txt"
           $p = Start-Process $exe.FullName -ArgumentList $flags -WorkingDirectory $exe.DirectoryName -PassThru -RedirectStandardOutput "$out\stdout.txt" -RedirectStandardError "$out\stderr.txt"
           $start=Get-Date
           $metrics=@()
           try {
-            for ($i=0; $i -lt 45; $i++) {
+            for ($i=0; $i -lt 35; $i++) {
               Start-Sleep -Seconds 3
               $p.Refresh()
               if ($p.HasExited) { break }
+              $before = if (Test-Path "$out\native-stages.txt") {Get-Content "$out\native-stages.txt" -Raw}else{''}
+              if ($before -match 'ALE_NATIVE_CI FAIL') { Write-Host $before; break }
+              if ($before -match 'PRODUCTION_STABLE' -and @($metrics | Where-Object {$_.stage -eq 'production' -and $_.candidate}).Count -ge 3) { break }
               $h=$p.MainWindowHandle
               if ($h -eq [IntPtr]::Zero) { continue }
               $r=New-Object Capture+RECT
@@ -383,7 +405,7 @@ jobs:
           $stages=if(Test-Path "$out\native-stages.txt"){Get-Content "$out\native-stages.txt" -Raw}else{''}
           Write-Host $stages
           $productionCandidates=@($metrics|Where-Object {$_.candidate -and $_.stage -eq 'production'}).Count
-          $report=[ordered]@{luaStarted=($stages -match 'LUA_STARTED');reflectionOk=($stages -match 'REFLECTION_OK');smokeViewport=($stages -match 'SMOKE_VIEWPORT_OK');productionViewport=($stages -match 'PRODUCTION_VIEWPORT_OK');productionStable=($stages -match 'PRODUCTION_STABLE');productionCandidates=$productionCandidates;project=$project;exited=$exited;exitCode=$exitCode;captures=$metrics.Count;candidateScreenshots=@($metrics|Where-Object candidate).Count;adapterEvidence=$adapter;manualVisualReviewRequired=$true;nativeModTested=$false}
+          $report=[ordered]@{luaStarted=($stages -match 'LUA_STARTED');reflectionOk=($stages -match 'REFLECTION_OK');smokeViewport=($stages -match 'SMOKE_VIEWPORT_OK');productionViewport=($stages -match 'PRODUCTION_VIEWPORT_OK');productionStable=($stages -match 'PRODUCTION_STABLE');productionCandidates=$productionCandidates;project=$project;exited=$exited;exitCode=$exitCode;captures=$metrics.Count;candidateScreenshots=@($metrics|Where-Object candidate).Count;adapterEvidence=$adapter;manualVisualReviewRequired=$true;nativeModTested=$false;ciRootClassAdapted=$true}
           $report|ConvertTo-Json|Tee-Object "$out\result.json"
           if ($report.candidateScreenshots -lt 1) {throw 'No non-flat screenshot candidate'}
           if (!$adapter) {throw 'Screenshot candidates present but WARP selection not proven'}
