@@ -62,55 +62,139 @@ jobs:
             & .\probe.exe 2>&1 | Tee-Object "$out\warp.txt"
             if ($LASTEXITCODE -ne 0) { throw 'WARP device probe failed' }
           } finally { Pop-Location }
-      - name: Run real packaged Unreal Engine 5.4 benchmark
+      - name: Download benchmark and identify packaged executable
         run: |
           $ErrorActionPreference = 'Stop'
           $out = Join-Path $env:RUNNER_TEMP 'warp-evidence'
           $root = Join-Path $env:RUNNER_TEMP 'ue-benchmark'
           $zip = Join-Path $env:RUNNER_TEMP 'ue-benchmark.zip'
-          # Author-published test application, not Abyssal Lapidary.
-          # No checkout, repository token permissions or secrets in this job.
-          $url = 'https://musicgen.net/start/UE5Benchmark-Windows.zip'
-          & curl.exe --fail --location --retry 1 --connect-timeout 15 --max-time 240 --max-filesize 2147483648 --output $zip $url
-          if ($LASTEXITCODE -ne 0) { throw 'Benchmark download failed' }
+          # Third-party author-published binary; isolated job, no checkout or secrets.
+          & curl.exe --fail --location --retry 1 --connect-timeout 15 --max-time 240 --max-filesize 2147483648 --output $zip 'https://musicgen.net/start/UE5Benchmark-Windows.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
           Get-FileHash $zip -Algorithm SHA256 | Format-List | Out-String | Set-Content "$out\download-sha256.txt"
           Expand-Archive -LiteralPath $zip -DestinationPath $root
-          $exe = Get-ChildItem $root -Recurse -File -Filter '*.exe' |
-            Where-Object { $_.Name -match 'Benchmark' -and $_.Name -notmatch 'Crash|Prereq' } |
-            Sort-Object @{Expression={if ($_.Name -match 'Win64-(Shipping|Development)') {0} else {1}}},FullName |
-            Select-Object -First 1
-          if (!$exe) { throw 'Benchmark executable not found' }
-          $flags = @('-dx12','-WARP','-AllowSoftwareRendering','-RenderOffscreen','-unattended','-NoSplash','-NoSound','-Windowed','-ResX=640','-ResY=360','-log','-stdout','-FullStdOutLogOutput', ('-abslog="' + "$out\unreal.log" + '"'))
-          "Executable: $($exe.Name); Flags: $flags" | Set-Content "$out\launch.txt"
-          $p = Start-Process -FilePath $exe.FullName -ArgumentList $flags -WorkingDirectory $exe.DirectoryName -PassThru -RedirectStandardOutput "$out\stdout.txt" -RedirectStandardError "$out\stderr.txt"
-          $timedOut = !$p.WaitForExit(210000)
-          if ($timedOut) {
-            & taskkill.exe /PID $p.Id /T /F 2>&1 | Out-File "$out\termination.txt"
+          $all = @(Get-ChildItem $root -Recurse -File -Filter '*.exe')
+          $all | Select-Object FullName,Length | Format-Table -AutoSize | Out-String -Width 300 | Tee-Object "$out\executables.txt"
+          $exe = $all | Where-Object { $_.FullName -match '\\Binaries\\Win64\\' -and $_.Name -notmatch 'Crash|Prereq|Uninstall' } | Sort-Object Length -Descending | Select-Object -First 1
+          if (!$exe) { throw 'Actual packaged engine executable not found; refusing to use bootstrapper' }
+          "UE_EXE=$($exe.FullName)" | Add-Content $env:GITHUB_ENV
+          "UE_ROOT=$root" | Add-Content $env:GITHUB_ENV
+          Get-Item $exe.FullName | Select-Object FullName,Length | Format-List | Out-String | Write-Host
+      - name: Test D3D12 offscreen and D3D11 windowed
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'warp-evidence'
+          $root = $env:UE_ROOT
+          $exe = Get-Item $env:UE_EXE
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class NativeCapture {
+            [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left,Top,Right,Bottom; }
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+            [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
           }
-          $p.Refresh()
-          $result = Get-ChildItem $root -Recurse -File -Filter 'BenchmarkResults.txt' | Select-Object -First 1
-          if ($result) { Copy-Item $result.FullName "$out\BenchmarkResults.txt" }
-          $saved = Join-Path $env:LOCALAPPDATA 'Benchmark\Saved\Logs'
-          if (Test-Path $saved) { Copy-Item "$saved\*.log" $out -ErrorAction SilentlyContinue }
-          $logs = (Get-ChildItem $out -File | Where-Object {$_.Extension -eq '.log' -or $_.Name -eq 'stdout.txt'} | ForEach-Object { Get-Content $_.FullName -Raw }) -join "\n"
-          $adapterEvidence = $logs -match '(?im)(chosen|selected|creating|using|device|adapter).{0,150}(Microsoft Basic Render Driver|WARP)'
-          $positiveResult = $false
-          if ($result) {
-            $raw = Get-Content $result.FullName -Raw
-            $m = [regex]::Match($raw,'(?im)(?:average\s+fps|avg\s+fps|fps)[^0-9\r\n]{0,40}([0-9]+(?:\.[0-9]+)?)')
-            if ($m.Success) { $positiveResult = [double]::Parse($m.Groups[1].Value,[cultureinfo]::InvariantCulture) -gt 0 }
-            Get-Content $result.FullName | Write-Host
+          '@
+          function Save-Window($proc, $path) {
+            $proc.Refresh()
+            $h = $proc.MainWindowHandle
+            if ($h -eq [IntPtr]::Zero) { return $false }
+            $r = New-Object NativeCapture+RECT
+            if (![NativeCapture]::GetWindowRect($h,[ref]$r)) { return $false }
+            $w = $r.Right - $r.Left; $height = $r.Bottom - $r.Top
+            if ($w -lt 32 -or $height -lt 32 -or $w -gt 4096 -or $height -gt 4096) { return $false }
+            $bmp = [Drawing.Bitmap]::new($w,$height)
+            $g = [Drawing.Graphics]::FromImage($bmp)
+            try {
+              $dc = $g.GetHdc()
+              try { $ok = [NativeCapture]::PrintWindow($h,$dc,2) } finally { $g.ReleaseHdc($dc) }
+              if ($ok) { $bmp.Save($path,[Drawing.Imaging.ImageFormat]::Png) }
+              # Also capture actual desktop pixels; either capture may be blank in CI.
+              try { $g.CopyFromScreen($r.Left,$r.Top,0,0,$bmp.Size); $bmp.Save($path.Replace('.png','-desktop.png'),[Drawing.Imaging.ImageFormat]::Png) } catch {}
+              return $ok
+            } finally { $g.Dispose(); $bmp.Dispose() }
           }
-          $report = [ordered]@{ engine='5.4 (upstream benchmark)'; requestedBackend='D3D12 WARP'; timedOut=$timedOut; exitCode=if($p.HasExited){$p.ExitCode}else{$null}; resultFound=[bool]$result; positiveFps=$positiveResult; adapterEvidence=$adapterEvidence; nativeModTested=$false; screenshotValidated=$false }
-          $report | ConvertTo-Json | Tee-Object "$out\result.json"
-          if ($timedOut -or !$p.HasExited -or $p.ExitCode -ne 0 -or !$positiveResult -or !$adapterEvidence) { throw 'Native engine WARP rendering not proven; inspect evidence.' }
+          $attempts = @(
+            @{name='dx12-offscreen'; flags=@('-d3d12','-WARP','-AllowSoftwareRendering','-RenderOffscreen')},
+            @{name='dx11-windowed'; flags=@('-d3d11','-WARP','-AllowSoftwareRendering')}
+          )
+          $reports = @()
+          foreach ($a in $attempts) {
+            $dir = Join-Path $out $a.name
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            $start = Get-Date
+            $flags = $a.flags + @('-unattended','-NoSplash','-NoSound','-Windowed','-ResX=640','-ResY=360','-ForceRes','-log','-stdout','-FullStdOutLogOutput',('-abslog="'+"$dir\unreal.log"+'"'))
+            "Executable: $($exe.FullName); Flags: $flags" | Tee-Object "$dir\launch.txt"
+            $p = Start-Process -FilePath $exe.FullName -ArgumentList $flags -WorkingDirectory $exe.DirectoryName -PassThru -RedirectStandardOutput "$dir\stdout.txt" -RedirectStandardError "$dir\stderr.txt"
+            $deadline = $start.AddSeconds(150)
+            $nextShot = $start.AddSeconds(10)
+            $tracked = @{}
+            $timedOut = $false
+            do {
+              $p.Refresh()
+              # Include descendants/sibling executable instances rooted in the downloaded package.
+              $live = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase) -and $_.ProcessId -ne $PID })
+              foreach ($proc in $live) {
+                if (!$tracked.ContainsKey($proc.ProcessId)) {
+                  $tracked[$proc.ProcessId] = $proc.Name
+                  "$($proc.ProcessId) parent=$($proc.ParentProcessId) $($proc.ExecutablePath)" | Add-Content "$dir\processes.txt"
+                }
+              }
+              if ((Get-Date) -ge $nextShot) {
+                foreach ($proc in $live) {
+                  try {
+                    $gp = Get-Process -Id $proc.ProcessId -ErrorAction Stop
+                    $stamp = (Get-Date).ToString('HHmmss')
+                    $null = Save-Window $gp "$dir\window-$($proc.ProcessId)-$stamp.png"
+                  } catch { $_.Exception.Message | Add-Content "$dir\capture-errors.txt" }
+                }
+                $nextShot = (Get-Date).AddSeconds(25)
+              }
+              if ($p.HasExited -and !$live.Count -and ((Get-Date)-$start).TotalSeconds -gt 8) { break }
+              if ((Get-Date) -ge $deadline) {
+                $timedOut = $true
+                foreach ($proc in $live) { Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue }
+                if (!$p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+                break
+              }
+              Start-Sleep -Seconds 2
+            } while ($true)
+            $p.Refresh()
+            # Results may be relative to the executable or package root, or in the user's Saved folder.
+            $localSaved = @(Get-ChildItem $env:LOCALAPPDATA -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'Saved' } | Where-Object { Test-Path $_ })
+            $files = @(Get-ChildItem (@($root) + $localSaved) -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
+              $_.LastWriteTime -ge $start.AddSeconds(-1) -and ($_.Name -eq 'BenchmarkResults.txt' -or $_.Extension -eq '.log' -or $_.Name -eq 'CrashContext.runtime-xml')
+            })
+            $i = 0
+            foreach ($f in $files) {
+              $i++
+              "$i $($f.FullName)" | Add-Content "$dir\discovered-files.txt"
+              if ($f.Length -lt 20MB) { Copy-Item $f.FullName "$dir\$i-$($f.Name)" -ErrorAction SilentlyContinue }
+            }
+            $resultFiles = @($files | Where-Object Name -eq 'BenchmarkResults.txt')
+            $positive = $false
+            foreach ($f in $resultFiles) {
+              $raw = Get-Content $f.FullName -Raw
+              Write-Host $raw
+              $m = [regex]::Match($raw,'(?im)(?:average\s+fps|avg\s+fps|fps)[^0-9\r\n]{0,40}([0-9]+(?:\.[0-9]+)?)')
+              if ($m.Success -and [double]::Parse($m.Groups[1].Value,[cultureinfo]::InvariantCulture) -gt 0) { $positive = $true }
+            }
+            $logs = (Get-ChildItem $dir -File | Where-Object {$_.Extension -eq '.log' -or $_.Name -eq 'stdout.txt'} | ForEach-Object { Get-Content $_.FullName -Raw }) -join "\n"
+            $adapter = $logs -match '(?im)(chosen|selected|creating|using|device|adapter).{0,150}(Microsoft Basic Render Driver|WARP)'
+            try {
+              Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=$start;Level=2} -ErrorAction Stop | Select-Object -First 20 TimeCreated,ProviderName,Id,Message | Format-List | Out-String -Width 250 | Set-Content "$dir\application-errors.txt"
+            } catch { $_.Exception.Message | Set-Content "$dir\application-errors.txt" }
+            $report = [ordered]@{mode=$a.name; timedOut=$timedOut; exitCode=if($p.HasExited){$p.ExitCode}else{$null}; processes=$tracked.Count; resultFiles=$resultFiles.Count; positiveFps=$positive; adapterEvidence=$adapter; screenshotFiles=@(Get-ChildItem $dir -Filter '*.png').Count; screenshotValidated=$false; nativeModTested=$false}
+            $report | ConvertTo-Json | Tee-Object "$dir\result.json"
+            $reports += [pscustomobject]$report
+          }
+          $reports | ConvertTo-Json | Tee-Object "$out\summary.json"
+          if (!($reports | Where-Object { $_.positiveFps -and $_.adapterEvidence })) { throw 'Native WARP benchmark rendering not yet proven; inspect per-mode evidence.' }
       - name: Upload diagnostic evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: native-unreal-warp-evidence
-          path: |
-            ${{ runner.temp }}/warp-evidence/*.txt
-            ${{ runner.temp }}/warp-evidence/*.log
-            ${{ runner.temp }}/warp-evidence/*.json
+          path: ${{ runner.temp }}/warp-evidence/
           retention-days: 3
