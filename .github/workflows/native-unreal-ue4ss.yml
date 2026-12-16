@@ -1,0 +1,397 @@
+name: Native Unreal UE4SS and ALE smoke
+on:
+  push:
+    branches: [experiment/native-unreal-warp]
+    paths: [.github/workflows/native-unreal-ue4ss.yml]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  stage-scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: AbyssalEnhanced/Scripts
+          sparse-checkout-cone-mode: true
+      - name: Stage production Lua modules only
+        run: |
+          mkdir -p "$RUNNER_TEMP/ale-modules"
+          cp AbyssalEnhanced/Scripts/*.lua "$RUNNER_TEMP/ale-modules/"
+          rm "$RUNNER_TEMP/ale-modules/main.lua"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ale-native-modules
+          path: ${{ runner.temp }}/ale-modules/
+          retention-days: 1
+  commonui:
+    needs: stage-scripts
+    runs-on: windows-2022
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Locate author-published packaged menu demo
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'commonui-evidence'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $release = Invoke-RestMethod 'https://api.github.com/repos/Adriwin06/Ultimate-CommonUI-Menu-System/releases/tags/preview-3'
+          $release.assets | Select-Object name,size,browser_download_url,digest | ConvertTo-Json -AsArray | Tee-Object "$out\assets.json"
+          $asset = $release.assets | Where-Object { $_.name -match '\.(zip|7z|rar)$' -and $_.name -notmatch 'source|linux|mac|city' -and $_.size -lt 1GB } | Sort-Object @{Expression={if($_.name -match 'win|packaged|demo|ucms'){0}else{1}}},size | Select-Object -First 1
+          if (!$asset) { throw 'No suitable packaged demo under 1 GiB in the pinned release' }
+          $archive = Join-Path $env:RUNNER_TEMP $asset.name
+          & curl.exe --fail --location --connect-timeout 15 --max-time 180 --max-filesize 1073741824 --output $archive $asset.browser_download_url
+          if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
+          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash
+          $hash | Set-Content "$out\sha256.txt"
+          if ($asset.digest -and $asset.digest -ne ('sha256:'+$hash.ToLowerInvariant())) { throw 'Release checksum mismatch' }
+          $root = Join-Path $env:RUNNER_TEMP 'commonui-demo'
+          & 7z x $archive "-o$root" -y | Out-File "$out\extract.txt"
+          if ($LASTEXITCODE -ne 0) { throw 'Extraction failed' }
+          $exe = Get-ChildItem $root -Recurse -File -Filter '*.exe' | Where-Object { $_.FullName -match '\\Binaries\\Win64\\' -and $_.Name -notmatch 'Crash|Prereq|Uninstall' } | Sort-Object Length -Descending | Select-Object -First 1
+          if (!$exe) { throw 'No packaged Unreal executable found' }
+          "UE_EXE=$($exe.FullName)" | Add-Content $env:GITHUB_ENV
+          "UE_ROOT=$root" | Add-Content $env:GITHUB_ENV
+      - name: Diagnose PE imports and install signed prerequisites
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'commonui-evidence'
+          $exe = Get-Item $env:UE_EXE
+          $root = $env:UE_ROOT
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dump = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -File -Filter dumpbin.exe | Where-Object FullName -match '\\Hostx64\\x64\\' | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$dump) { throw 'dumpbin not found' }
+          $dlls = @(Get-ChildItem $root -Recurse -File -Filter '*.dll')
+          $dlls | Select-Object FullName,Length | ConvertTo-Json -AsArray | Set-Content "$out\packaged-dlls.json"
+          function Get-Imports($label) {
+            $queue = [Collections.Generic.Queue[string]]::new()
+            $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            $missing = @()
+            $queue.Enqueue($exe.FullName)
+            while ($queue.Count -gt 0) {
+              $file = $queue.Dequeue()
+              if (!$seen.Add($file)) { continue }
+              $raw = & $dump.FullName /nologo /dependents $file 2>&1 | Out-String
+              "$file`n$raw" | Add-Content "$out\imports-$label.txt"
+              foreach ($m in [regex]::Matches($raw,'(?im)^\s*([a-z0-9_.+-]+\.dll)\s*$')) {
+                $name = $m.Groups[1].Value
+                if ($name -match '^(api-ms-win-|ext-ms-win-)') { continue }
+                $app = Join-Path $exe.DirectoryName $name
+                $sys = Join-Path "$env:SystemRoot\System32" $name
+                if (Test-Path $app) { $queue.Enqueue($app); continue }
+                if (Test-Path $sys) { continue }
+                $elsewhere = @($dlls | Where-Object Name -eq $name | Select-Object -ExpandProperty FullName)
+                $missing += [pscustomobject]@{importer=$file;dll=$name;packagedElsewhere=$elsewhere}
+              }
+            }
+            $missing | ConvertTo-Json -AsArray | Set-Content "$out\missing-$label.json"
+            Write-Host "Potential unresolved imports ($label):"
+            $missing | Format-List | Out-String | Write-Host
+          }
+          Get-Imports 'before'
+          $installer = Join-Path $env:RUNNER_TEMP 'vc_redist.x64.exe'
+          & curl.exe --fail --location --connect-timeout 15 --max-time 60 --output $installer 'https://aka.ms/vc14/vc_redist.x64.exe'
+          if ($LASTEXITCODE -ne 0) { throw 'VC runtime download failed' }
+          function Install-Signed($file,$argsList,$label) {
+            $sig = Get-AuthenticodeSignature $file
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Microsoft Corporation|Epic Games') { throw "Untrusted prerequisite signer: $file" }
+            $p = Start-Process $file -ArgumentList $argsList -PassThru
+            if (!$p.WaitForExit(90000)) { Stop-Process -Id $p.Id -Force; throw "$label installer timeout" }
+            "$label exit=$($p.ExitCode)" | Tee-Object -Append "$out\installers.txt"
+            if ($p.ExitCode -notin 0,3010,1638,-2147023258) { Write-Warning "$label installer returned $($p.ExitCode)" }
+          }
+          Install-Signed $installer @('/install','/quiet','/norestart') 'Microsoft VC++ x64'
+          $prereq = Get-ChildItem $root -Recurse -File -Filter '*PrereqSetup*x64.exe' | Select-Object -First 1
+          if ($prereq) {
+            $sig = Get-AuthenticodeSignature $prereq.FullName
+            if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match 'Microsoft Corporation|Epic Games') {
+              Install-Signed $prereq.FullName @('/quiet','/norestart') 'Unreal prerequisites'
+            } else { 'Bundled prerequisites not trusted; not executed' | Add-Content "$out\installers.txt" }
+          } else { 'No bundled UE prerequisite installer' | Add-Content "$out\installers.txt" }
+          Get-Imports 'after'
+      - name: Download production modules from isolated staging job
+        uses: actions/download-artifact@v4
+        with:
+          name: ale-native-modules
+          path: ${{ runner.temp }}/ale-modules
+      - name: Install pinned UE4SS and native fixture harness
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'commonui-evidence'
+          $exe = Get-Item $env:UE_EXE
+          $release = Invoke-RestMethod 'https://api.github.com/repos/UE4SS-RE/RE-UE4SS/releases/tags/v4.0.0'
+          $release.assets | Select-Object name,size,digest,browser_download_url | ConvertTo-Json -AsArray | Set-Content "$out\ue4ss-assets.json"
+          $asset = $release.assets | Where-Object { $_.name -match '^UE4SS.*\.zip$' -and $_.name -notmatch 'dev|debug|symbols|source|linux' } | Sort-Object size | Select-Object -First 1
+          if (!$asset) { throw 'UE4SS 4.0.0 normal release archive not found' }
+          $archive = Join-Path $env:RUNNER_TEMP 'ue4ss.zip'
+          & curl.exe --fail --location --connect-timeout 15 --max-time 100 --max-filesize 268435456 --output $archive $asset.browser_download_url
+          if ($LASTEXITCODE -ne 0) { throw 'UE4SS download failed' }
+          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash
+          $hash | Set-Content "$out\ue4ss-sha256.txt"
+          if ($asset.digest -and $asset.digest -ne ('sha256:'+$hash.ToLowerInvariant())) { throw 'UE4SS asset checksum mismatch' }
+          $unpack = Join-Path $env:RUNNER_TEMP 'ue4ss-unpack'
+          Expand-Archive $archive $unpack
+          $proxy = Get-ChildItem $unpack -Recurse -File -Filter 'dwmapi.dll' | Select-Object -First 1
+          if (!$proxy) { throw 'UE4SS proxy missing' }
+          if (!(Test-Path (Join-Path $proxy.DirectoryName 'ue4ss\UE4SS.dll'))) { throw 'Unexpected UE4SS archive layout' }
+          Copy-Item "$($proxy.DirectoryName)\*" $exe.DirectoryName -Recurse -Force
+          $ue = Join-Path $exe.DirectoryName 'ue4ss'
+          $mods = Join-Path $ue 'Mods'
+          $mod = Join-Path $mods 'ALENativeCI'
+          $scripts = Join-Path $mod 'Scripts'
+          New-Item -ItemType Directory -Force $scripts | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\ale-modules\*.lua" $scripts
+          # Never execute the real game's main.lua or game-specific discovery.
+          Get-ChildItem $mods -Directory | ForEach-Object {
+            $flag = Join-Path $_.FullName 'enabled.txt'
+            if (Test-Path $flag) { Remove-Item $flag -Force }
+          }
+          # Preserve shared helper files; enable only this test mod.
+          'ALENativeCI : 1' | Set-Content "$mods\mods.txt" -Encoding ascii
+          New-Item -ItemType File -Force "$mod\enabled.txt" | Out-Null
+          $env:ALE_CI_OUT = $out
+          "ALE_CI_OUT=$out" | Add-Content $env:GITHUB_ENV
+          "UE4SS_ROOT=$ue" | Add-Content $env:GITHUB_ENV
+          @'
+          -- Native CI only. No mock UMG, no production main.lua, no game assets.
+          local out = assert(os.getenv('ALE_CI_OUT'))
+          local function note(stage, detail)
+              local message = 'ALE_NATIVE_CI ' .. stage .. ' ' .. tostring(detail or '')
+              print(message .. '\n')
+              local f = assert(io.open(out .. '/native-stages.txt', 'a'))
+              f:write(message, '\n'); f:close()
+          end
+          note('LUA_STARTED', _VERSION)
+          local function valid(x)
+              return x ~= nil and x:IsValid()
+          end
+          local ok, err = pcall(function()
+              assert(type(LoopInGameThreadWithDelay)=='function', 'Missing native timer')
+              local helpers = require('UEHelpers')
+              local phase, attempts = 0, 0
+              local smoke, ui
+              local function tick()
+                  if phase == 99 then return end
+                  attempts = attempts + 1
+                  local pc = helpers.GetPlayerController()
+                  if not valid(pc) then
+                      if attempts >= 80 then error('No local player controller') end
+                      return
+                  end
+                  if phase == 0 then
+                      local lib = StaticFindObject('/Script/UMG.Default__WidgetBlueprintLibrary')
+                      local user = StaticFindObject('/Script/UMG.UserWidget')
+                      local treeClass = StaticFindObject('/Script/UMG.WidgetTree')
+                      local canvasClass = StaticFindObject('/Script/UMG.CanvasPanel')
+                      local textClass = StaticFindObject('/Script/UMG.TextBlock')
+                      assert(valid(lib) and valid(user) and valid(treeClass) and valid(canvasClass) and valid(textClass), 'UMG reflection unavailable')
+                      note('REFLECTION_OK', pc:GetFullName())
+                      smoke = lib:Create(pc,user,pc)
+                      assert(valid(smoke),'UserWidget create failed')
+                      local tree = StaticConstructObject(treeClass,smoke)
+                      assert(valid(tree),'WidgetTree create failed')
+                      smoke.WidgetTree = tree
+                      local canvas = StaticConstructObject(canvasClass,tree)
+                      tree.RootWidget = canvas
+                      local label = StaticConstructObject(textClass,tree)
+                      label:SetText(FText('ALE NATIVE UMG SMOKE TEST'))
+                      local slot = canvas:AddChildToCanvas(label)
+                      slot:SetAnchors({Minimum={X=0.1,Y=0.1},Maximum={X=0.9,Y=0.2}})
+                      slot:SetOffsets({Left=0,Top=0,Right=0,Bottom=0})
+                      smoke:AddToViewport(1000)
+                      assert(smoke:IsInViewport(),'Smoke widget not in viewport')
+                      note('SMOKE_VIEWPORT_OK')
+                      phase = 1
+                      attempts = 0
+                  elseif phase == 1 and attempts >= 16 then
+                      smoke:RemoveFromParent()
+                      smoke = nil
+                      note('SMOKE_REMOVED')
+                      local live = require('ale_live')
+                      live.requests=function() return {kind='Synthetic requests',rows={},errors={}} end
+                      live.inventory=function() return {kind='Synthetic inventory',rows={},errors={}} end
+                      live.tools=function() return {kind='Synthetic tools',rows={},errors={}} end
+                      live.facets=function() return {kind='Synthetic facets',rows={},errors={},scores={}} end
+                      local rows = {}
+                      local names={'Amethyst','Aquamarine','Citrine','Garnet','Jade','Moonstone','Opal','Quartz','Ruby','Sapphire','Topaz','Tourmaline'}
+                      for i,name in ipairs(names) do
+                          rows[i]={id=name,MineralName=name,GemRank=(i-1)%3+1,bHideInCodex=false,OreAsMaterial='Material_Crystal',Color={R=(i%3)/2,G=(i%5)/4,B=(i%7)/6,A=1}}
+                      end
+                      ui = require('ale_interactive')
+                      note('PRODUCTION_MODULE_LOADED')
+                      local opened, why = ui.open(rows,{},3,function() return {ores={},lines={},errors={}} end)
+                      assert(opened,why)
+                      assert(ui.active(),'Production UI not active')
+                      note('PRODUCTION_VIEWPORT_OK',#rows)
+                      phase=2
+                      attempts=0
+                  elseif phase==2 and attempts>=24 then
+                      assert(ui.active(),'Production UI closed during polling')
+                      note('PRODUCTION_STABLE')
+                      phase=99
+                  end
+              end
+              LoopInGameThreadWithDelay(500,function()
+                  local good, why = pcall(tick)
+                  if not good then
+                      note('FAIL',why)
+                      if smoke then pcall(function() smoke:RemoveFromParent() end) end
+                      if ui then pcall(ui.close) end
+                      phase=99
+                  end
+              end)
+          end)
+          if not ok then note('FAIL',err) end
+          '@ | Set-Content "$scripts\main.lua" -Encoding utf8
+          Get-ChildItem $scripts -File | Select-Object Name,Length | ConvertTo-Json -AsArray | Set-Content "$out\staged-modules.json"
+      - name: Run native menu and capture window evidence
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'commonui-evidence'
+          $exe = Get-Item $env:UE_EXE
+          $root = $env:UE_ROOT
+          $project = $exe.Directory.Parent.Parent.Name
+          $cfg = Join-Path $env:LOCALAPPDATA "$project\Saved\Config\Windows"
+          New-Item -ItemType Directory -Force $cfg | Out-Null
+          @'
+          [SystemSettings]
+          r.ScreenPercentage=100
+          r.FidelityFX.FSR3.Enabled=0
+          r.FidelityFX.FI.Enabled=0
+          r.FidelityFX.FSR2.Enabled=0
+          r.NGX.DLSS.Enable=0
+          r.Streamline.DLSSG.Enable=0
+          r.XeSS.Enabled=0
+          r.TemporalAA.Upsampling=0
+          r.AntiAliasingMethod=0
+          r.DynamicRes.OperationMode=0
+          r.ShadowQuality=0
+          r.Shadow.Virtual.Enable=0
+          r.Nanite=0
+          r.Lumen.DiffuseIndirect.Allow=0
+          r.Lumen.Reflections.Allow=0
+          r.VolumetricFog=0
+          r.MotionBlurQuality=0
+          r.BloomQuality=0
+          r.PostProcessAAQuality=0
+          r.VSync=0
+          t.MaxFPS=15
+          '@ | Set-Content "$cfg\Engine.ini"
+          # Engine startup overrides are repeated at command line to prevent config priority issues.
+          $iniOverrides = 'r.FidelityFX.FSR3.Enabled=0,r.FidelityFX.FI.Enabled=0,r.FidelityFX.FSR2.Enabled=0,r.NGX.DLSS.Enable=0,r.Streamline.DLSSG.Enable=0,r.XeSS.Enabled=0,r.TemporalAA.Upsampling=0,r.ScreenPercentage=100,r.AntiAliasingMethod=0'
+          # Packaged project may use a saved settings object; start with clean, low graphics settings.
+          $settings = @'
+          [ScalabilityGroups]
+          sg.ResolutionQuality=100
+          sg.ViewDistanceQuality=0
+          sg.AntiAliasingQuality=0
+          sg.ShadowQuality=0
+          sg.GlobalIlluminationQuality=0
+          sg.ReflectionQuality=0
+          sg.PostProcessQuality=0
+          sg.TextureQuality=0
+          sg.EffectsQuality=0
+          sg.FoliageQuality=0
+          sg.ShadingQuality=0
+          [/Script/Engine.GameUserSettings]
+          bUseDynamicResolution=False
+          bUseVSync=False
+          ResolutionSizeX=1280
+          ResolutionSizeY=720
+          LastUserConfirmedResolutionSizeX=1280
+          LastUserConfirmedResolutionSizeY=720
+          FullscreenMode=2
+          LastConfirmedFullscreenMode=2
+          Version=5
+          '@
+          $settings | Set-Content "$cfg\GameUserSettings.ini"
+          Copy-Item "$cfg\Engine.ini" "$out\Engine.ini.txt"
+          Copy-Item "$cfg\GameUserSettings.ini" "$out\GameUserSettings.ini.txt"
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Capture {
+            [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L,T,R,B; }
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out RECT r);
+            [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
+          }
+          '@
+          $flags = @('-d3d11','-AllowSoftwareRendering','-WARP','-Windowed','-ForceRes','-ResX=1280','-ResY=720','-unattended','-NoSplash','-NoSound','-log','-stdout','-FullStdOutLogOutput',('-ini:Engine:[SystemSettings]:'+$iniOverrides),'-ExecCmds="r.FidelityFX.FSR3.Enabled 0,r.FidelityFX.FI.Enabled 0,r.NGX.DLSS.Enable 0,r.XeSS.Enabled 0,r.ScreenPercentage 100"',('-abslog="'+ "$out\unreal.log" +'"'))
+          $flags -join ' ' | Tee-Object "$out\launch.txt"
+          $p = Start-Process $exe.FullName -ArgumentList $flags -WorkingDirectory $exe.DirectoryName -PassThru -RedirectStandardOutput "$out\stdout.txt" -RedirectStandardError "$out\stderr.txt"
+          $start=Get-Date
+          $metrics=@()
+          try {
+            for ($i=0; $i -lt 45; $i++) {
+              Start-Sleep -Seconds 3
+              $p.Refresh()
+              if ($p.HasExited) { break }
+              $h=$p.MainWindowHandle
+              if ($h -eq [IntPtr]::Zero) { continue }
+              $r=New-Object Capture+RECT
+              if (![Capture]::GetWindowRect($h,[ref]$r)) { continue }
+              $w=$r.R-$r.L; $height=$r.B-$r.T
+              if ($w -lt 100 -or $height -lt 100 -or $w -gt 4096 -or $height -gt 4096) { continue }
+              $b=[Drawing.Bitmap]::new($w,$height)
+              $g=[Drawing.Graphics]::FromImage($b)
+              try {
+                $dc=$g.GetHdc()
+                try { $ok=[Capture]::PrintWindow($h,$dc,2) } finally { $g.ReleaseHdc($dc) }
+                if (!$ok) { try { $g.CopyFromScreen($r.L,$r.T,0,0,$b.Size); $ok=$true } catch {} }
+                if (!$ok) { continue }
+                $png="$out\window-$i.png"
+                $b.Save($png,[Drawing.Imaging.ImageFormat]::Png)
+                $colors=[System.Collections.Generic.HashSet[int]]::new()
+                $bright=0;$n=0
+                for ($y=0;$y -lt $height;$y+=4) {
+                  for ($x=0;$x -lt $w;$x+=4) {
+                    $c=$b.GetPixel($x,$y);$n++
+                    $null=$colors.Add($c.ToArgb())
+                    if ($c.R+$c.G+$c.B -gt 24) { $bright++ }
+                  }
+                }
+                $stageText = if (Test-Path "$out\native-stages.txt") { Get-Content "$out\native-stages.txt" -Raw } else { '' }
+                $stage = if ($stageText -match 'PRODUCTION_VIEWPORT_OK') {'production'} elseif ($stageText -match 'SMOKE_VIEWPORT_OK' -and $stageText -notmatch 'SMOKE_REMOVED') {'smoke'} else {'host'}
+                $metrics += [pscustomobject]@{stage=$stage;file="window-$i.png";width=$w;height=$height;colors=$colors.Count;nonBlackFraction=$bright/[math]::Max($n,1);candidate=($colors.Count -gt 64 -and $bright -gt $n*0.05)}
+              } finally { $g.Dispose();$b.Dispose() }
+            }
+          } finally {
+            $p.Refresh()
+            $exited=$p.HasExited
+            $exitCode=if($exited){$p.ExitCode}else{$null}
+            if (!$exited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+          }
+          $metrics | ConvertTo-Json -AsArray | Set-Content "$out\image-metrics.json"
+          $saved=Join-Path $env:LOCALAPPDATA "$project\Saved"
+          $paths=@($root)
+          if(Test-Path $saved){$paths+=$saved}
+          $j=0
+          foreach($f in @(Get-ChildItem $paths -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $start -and ($_.Extension -eq '.log' -or $_.Name -eq 'CrashContext.runtime-xml') -and $_.Length -lt 10MB })) {
+            $j++;Copy-Item $f.FullName "$out\$j-$($f.Name)" -ErrorAction SilentlyContinue
+          }
+          $logs=(Get-ChildItem $out -File | Where-Object {$_.Extension -in '.log','.xml' -or $_.Name -eq 'stdout.txt'} | ForEach-Object {Get-Content $_.FullName -Raw}) -join "\n"
+          $logs -split '\r?\n' | Where-Object { $_ -match 'Fatal error|Assertion failed|LogFSR|LogD3D11RHI|LogSlate|Engine is initialized|Error:' } | Select-Object -Last 65 | Tee-Object "$out\diagnostic-summary.txt" | Write-Host
+          $adapter=$logs -match '(?im)(chosen|selected|creating|using|device|adapter).{0,150}Microsoft Basic Render Driver' -or $logs -match '(?is)<RHI\.AdapterName>\s*Microsoft Basic Render Driver\s*</RHI\.AdapterName>'
+          if (Test-Path "$env:UE4SS_ROOT\UE4SS.log") { Copy-Item "$env:UE4SS_ROOT\UE4SS.log" "$out\UE4SS.log" }
+          $stages=if(Test-Path "$out\native-stages.txt"){Get-Content "$out\native-stages.txt" -Raw}else{''}
+          Write-Host $stages
+          $productionCandidates=@($metrics|Where-Object {$_.candidate -and $_.stage -eq 'production'}).Count
+          $report=[ordered]@{luaStarted=($stages -match 'LUA_STARTED');reflectionOk=($stages -match 'REFLECTION_OK');smokeViewport=($stages -match 'SMOKE_VIEWPORT_OK');productionViewport=($stages -match 'PRODUCTION_VIEWPORT_OK');productionStable=($stages -match 'PRODUCTION_STABLE');productionCandidates=$productionCandidates;project=$project;exited=$exited;exitCode=$exitCode;captures=$metrics.Count;candidateScreenshots=@($metrics|Where-Object candidate).Count;adapterEvidence=$adapter;manualVisualReviewRequired=$true;nativeModTested=$false}
+          $report|ConvertTo-Json|Tee-Object "$out\result.json"
+          if ($report.candidateScreenshots -lt 1) {throw 'No non-flat screenshot candidate'}
+          if (!$adapter) {throw 'Screenshot candidates present but WARP selection not proven'}
+          if (!$report.luaStarted -or !$report.reflectionOk -or !$report.smokeViewport -or !$report.productionViewport -or !$report.productionStable -or $productionCandidates -lt 1 -or $stages -match 'ALE_NATIVE_CI FAIL') { throw 'Native ALE smoke acceptance not met' }
+      - name: Upload evidence for visual review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-ue4ss-ale-evidence
+          path: ${{ runner.temp }}/commonui-evidence/
+          retention-days: 3
