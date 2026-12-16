@@ -1,0 +1,50 @@
+name: Homelab runner preflight
+on:
+  push:
+    branches: [experiment/homelab-runner-preflight]
+    paths: ['.github/workflows/homelab-runner-preflight.yml']
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: homelab-native-preflight
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: [self-hosted, Windows, X64, homelab, ue574, warp]
+    timeout-minutes: 5
+    steps:
+      - name: Verify isolated interactive runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+          if ($env:USERNAME -ne 'ci-runner') { throw 'Unexpected runner user' }
+          if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Runner must not run elevated' }
+          $session = (Get-Process -Id $PID).SessionId
+          if ($session -eq 0) { throw 'Runner is in non-interactive session zero' }
+          Write-Host "Runner user: $env:USERNAME; session: $session"
+          query session
+          git --version
+          if ($LASTEXITCODE -ne 0) { throw 'Git check failed' }
+          Write-Host "PowerShell: $($PSVersionTable.PSVersion)"
+          $game = 'C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64'
+          $required = @(
+            "$game\GCMC-Win64-Shipping.exe"
+            "$game\ue4ss\UE4SS.dll"
+            "$game\ue4ss\Mods\AbyssalEnhanced\Scripts\main.lua"
+            "$game\ue4ss\Mods\ALEWorldRenderTest\Scripts\main.lua"
+            "$env:SystemRoot\System32\d3d10warp.dll"
+          )
+          foreach ($path in $required) {
+            if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing required file: $path" }
+          }
+          $probe = Join-Path 'C:\UnrealCI\Artifacts' ("preflight-" + [guid]::NewGuid() + '.tmp')
+          try {
+            Set-Content -LiteralPath $probe -Value 'preflight'
+            if ((Get-Content -LiteralPath $probe) -ne 'preflight') { throw 'Write probe failed' }
+          } finally {
+            if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe -Force }
+          }
+          Write-Host 'PASS: identity, interactive session ID, tools, expected files, artifact directory write access.'
+          Write-Host 'No game execution or desktop capture was performed.'
