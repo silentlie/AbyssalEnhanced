@@ -19,7 +19,9 @@ if ciOut and ciOut~='' then
     local function pollCI()
         tick=tick+1
         local pc=helper.GetPlayerController()
-        if not C.valid(pc) or not C.valid(statics) then return end
+        if not C.valid(pc) then return end
+        if not C.valid(statics) then statics=StaticFindObject('/Script/Engine.Default__GameplayStatics') end
+        if not C.valid(statics) then return end
         local current=C.scalar(statics:GetCurrentLevelName(pc,true))
         if current~=level then
             level=current; licence=nil; lastPC=nil
@@ -31,7 +33,7 @@ if ciOut and ciOut~='' then
             lastPC=true
             note('WORLD_RENDER_DISABLED')
         end
-        if not licence and tick%4==0 then
+        if not licence and type(level)=='string' and level:find('Map_Game',1,true) and tick%4==0 then
             local p=T.player()
             licence=p.licenseLevel
             if type(licence)=='number' then note('WORKSHOP_READY '..licence) end
