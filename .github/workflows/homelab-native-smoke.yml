@@ -1,0 +1,100 @@
+name: Homelab native game smoke test
+on:
+  push:
+    branches: [experiment/homelab-runner-preflight]
+    paths: ['.github/workflows/homelab-native-smoke.yml']
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: homelab-native-game-smoke
+  cancel-in-progress: false
+jobs:
+  native-smoke:
+    runs-on: [self-hosted, Windows, X64, homelab, ue574, warp]
+    timeout-minutes: 8
+    steps:
+      - name: Launch Unreal game in interactive WARP desktop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+          if ($env:USERNAME -ne 'ci-runner') { throw 'Unexpected runner user' }
+          if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Runner must not run elevated' }
+          $session = (Get-Process -Id $PID).SessionId
+          $sessions = (query session 2>&1 | Out-String)
+          if (!($sessions -split "\r?\n" | Where-Object { $_ -match "^\s*>?console\s+ci-runner\s+$session\s+Active\b" })) {
+            throw "Runner is not executing in ci-runner's active console session (process session $session)."
+          }
+          if ($sessions -match "^\s*>?rdp-tcp#\d+\s+ci-runner\s+\d+\s+Active\b") { throw 'An active RDP session remains.' }
+
+          $game = 'C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64'
+          $exe = Join-Path $game 'GCMC-Win64-Shipping.exe'
+          if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Game executable missing: $exe" }
+          $existing = Get-Process -Name 'GCMC-Win64-Shipping' -ErrorAction SilentlyContinue
+          if ($existing) { throw "Game is already running (PID $($existing.Id)); close it before this smoke test." }
+
+          $artifactDir = 'C:\UnrealCI\Artifacts\native-launch'
+          New-Item -ItemType Directory -Path $artifactDir -Force | Out-Null
+          Get-ChildItem -LiteralPath $artifactDir -Force -ErrorAction SilentlyContinue | Remove-Item -Force -Recurse
+          $process = Start-Process -FilePath $exe -WorkingDirectory $game -PassThru -ArgumentList @(
+            '-d3d11'
+            '-AllowSoftwareRendering'
+            '-windowed'
+            '-ResX=960'
+            '-ResY=540'
+            '-ForceRes'
+            '-nosound'
+            '-ExecCmds="t.MaxFPS 15"'
+          )
+          Write-Host "Started game PID $($process.Id) in console session $session."
+          $deadline = (Get-Date).AddMinutes(3)
+          do {
+            Start-Sleep -Seconds 3
+            $process = Get-Process -Id $process.Id -ErrorAction Stop
+            if ($process.MainWindowHandle -ne 0) { break }
+            if ((Get-Date) -ge $deadline) { throw 'Game did not create a main window within 3 minutes.' }
+          } while ($true)
+
+          Start-Sleep -Seconds 20
+          $process = Get-Process -Id $process.Id -ErrorAction Stop
+          if (!$process.Responding) { throw 'Game main window is not responding.' }
+          $modules = @($process.Modules | ForEach-Object { $_.ModuleName })
+          $warpLoaded = $modules -contains 'd3d10warp.dll'
+          if (!$warpLoaded) { Write-Warning 'd3d10warp.dll was not observed in the game process module list.' }
+
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $screenshot = Join-Path $artifactDir 'native-launch.png'
+          $bitmap = [System.Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
+          $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+          try {
+            $graphics.CopyFromScreen($bounds.Left, $bounds.Top, 0, 0, $bitmap.Size)
+            $bitmap.Save($screenshot, [System.Drawing.Imaging.ImageFormat]::Png)
+          } finally {
+            $graphics.Dispose()
+            $bitmap.Dispose()
+          }
+
+          $result = [ordered]@{
+            runnerUser = $env:USERNAME
+            sessionId = $session
+            processId = $process.Id
+            mainWindowTitle = $process.MainWindowTitle
+            responding = $process.Responding
+            warpModuleLoaded = $warpLoaded
+            loadedGraphicsModules = @($modules | Where-Object { $_ -match 'warp|d3d11|d3d12|dxgi' })
+            screenshot = $screenshot
+            gameLeftRunningForManualReview = $true
+          }
+          $result | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $artifactDir 'result.json')
+          Write-Host ($result | ConvertTo-Json -Depth 4)
+          Write-Host 'Native game launch smoke test completed. Game is intentionally left running for manual review.'
+      - name: Upload native launch screenshot and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unreal-warp-native-smoke-\${{ github.run_id }}
+          path: C:\UnrealCI\Artifacts\native-launch\
+          if-no-files-found: warn
