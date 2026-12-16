@@ -2,7 +2,7 @@ name: Homelab native gameplay integration
 on:
   push:
     branches: [experiment/homelab-runner-preflight]
-    paths: ['tools/native_ci/**', '.github/workflows/homelab-native-gameplay.yml']
+    paths: ['tools/native_ci/**', 'tools/native_ci_v3/**', '.github/workflows/homelab-native-gameplay.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,17 +18,25 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Checkout pinned beta.4 production candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 3898e1fca5da63ed48bfeeed5861fcc700f88869
+          path: candidate
+          persist-credentials: false
+          sparse-checkout: |
+            AbyssalEnhanced/Scripts
       - name: Parse PowerShell harness
         shell: pwsh
         run: |
           $tokens = $null
           $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'tools/native_ci/run-native.ps1').Path,[ref]$tokens,[ref]$errors) | Out-Null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'tools/native_ci_v3/run-native.ps1').Path,[ref]$tokens,[ref]$errors) | Out-Null
           if ($errors.Count) { $errors | Out-String | Write-Host; throw 'PowerShell parser errors' }
       - name: Run real UE4SS gameplay and GUI acceptance
         shell: pwsh
         run: |
-          pwsh -NoProfile -STA -File tools/native_ci/run-native.ps1
+          pwsh -NoProfile -STA -File tools/native_ci_v3/run-native.ps1
           exit $LASTEXITCODE
       - name: Upload only game client captures and test evidence
         if: always()
@@ -40,5 +48,6 @@ jobs:
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/result.json
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/stages.txt
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/state.json
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/table-layout.json
           retention-days: 7
           if-no-files-found: warn
