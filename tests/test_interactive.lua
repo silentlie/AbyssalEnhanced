@@ -3,11 +3,21 @@ local pc={bShowMouseCursor=false,IsValid=function() return true end}
 local live,mode,timer,buttons,fields,view=false,'game',nil,{},{},nil
 local failMode=false
 local combos={}; local failCombo=false
+local function slot()
+    local s={}
+    function s:SetHorizontalAlignment(v) self.horizontalAlignment=v end
+    function s:SetVerticalAlignment(v) self.verticalAlignment=v end
+    function s:SetSize(v) self.size=v end
+    function s:SetPadding(v) self.padding=v end
+    function s:SetAnchors(v) self.anchors=v end
+    function s:SetOffsets(v) self.offsets=v end
+    return s
+end
 local function obj(name)
     local w={name=name,children={},Font={Size=24},WidgetStyle={},ItemStyle={},IsValid=function() return true end}
     function w:SetText(v) self.value=v end
     function w:GetText() return self.value end
-    function w:SetContent(c) self.content=c end
+    function w:SetContent(c) self.content=c; c.Slot=slot() end
     function w:GetContent() return self.content end
     function w:SetHintText(v) self.hint=v end
     function w:SetForegroundColor() self.foregroundApplied=true end
@@ -20,12 +30,26 @@ local function obj(name)
     function w:SetColorAndOpacity() end
     function w:SetFont() end
     function w:SetAutoWrapText() end
+    function w:SetTextOverflowPolicy() end
+    function w:SetClipping() end
+    function w:SetJustification() end
+    function w:SetWidthOverride() end
+    function w:SetHeightOverride() end
+    function w:SetRenderTransformAngle() end
     function w:SetBrushColor() end
     function w:SetBackgroundColor() end
     function w:SetVisibility(v) self.visibility=v end
     function w:AddChildToCanvas(c)
         self.children[#self.children+1]=c
-        return {IsValid=function() return true end,SetAnchors=function() end,SetOffsets=function() end}
+        local s=slot(); c.Slot=s
+        function s:IsValid() return true end
+        return s
+    end
+    function w:AddChildToHorizontalBox(c)
+        self.children[#self.children+1]=c
+        local s=slot(); c.Slot=s
+        function s:IsValid() return true end
+        return s
     end
     function w:AddChild(c) self.children[#self.children+1]=c end
     function w:ClearChildren() self.children={} end
@@ -77,6 +101,16 @@ local function click(label)
     error('Missing button '..label)
 end
 assert(UI.open(rows,{},3,report)); assert(UI.active() and live and timer and pc.bShowMouseCursor and mode=='ui')
+-- Native catalogue rows must stretch their HorizontalBox across the parent Button.
+local columnRows=0
+for _,b in ipairs(buttons) do
+    if b.content and b.content.name=='HorizontalBox' then
+        columnRows=columnRows+1
+        assert(b.content.Slot and b.content.Slot.horizontalAlignment==0,
+            'Catalogue row HorizontalBox must use HAlign_Fill')
+    end
+end
+assert(columnRows>0,'Expected at least one structured catalogue row')
 fields[1].value='no match'; for i=1,10 do timer() end
 click('Reset'); assert(fields[1].value=='')
 assert(#combos==6); assert(combos[1].ItemStyle.TextColor.SpecifiedColor.R==require('ale_theme').menuText.R)
