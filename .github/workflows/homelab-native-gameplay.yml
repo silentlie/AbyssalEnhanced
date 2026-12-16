@@ -1,0 +1,44 @@
+name: Homelab native gameplay integration
+on:
+  push:
+    branches: [experiment/homelab-runner-preflight]
+    paths: ['tools/native_ci/**', '.github/workflows/homelab-native-gameplay.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: homelab-native-game-smoke
+  cancel-in-progress: false
+jobs:
+  native-gameplay:
+    if: github.ref == 'refs/heads/experiment/homelab-runner-preflight'
+    runs-on: [self-hosted, Windows, X64, homelab, ue574, warp]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Parse PowerShell harness
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'tools/native_ci/run-native.ps1').Path,[ref]$tokens,[ref]$errors) | Out-Null
+          if ($errors.Count) { $errors | Out-String | Write-Host; throw 'PowerShell parser errors' }
+      - name: Run real UE4SS gameplay and GUI acceptance
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -STA -File tools/native_ci/run-native.ps1
+          exit $LASTEXITCODE
+      - name: Upload only game client captures and test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ale-native-gameplay-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/*.png
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/result.json
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/stages.txt
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/state.json
+          retention-days: 7
+          if-no-files-found: warn
