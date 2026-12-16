@@ -13,7 +13,7 @@ jobs:
     runs-on: [self-hosted, Windows, X64, homelab, ue574, warp]
     timeout-minutes: 5
     steps:
-      - name: Verify isolated interactive runner
+      - name: Verify console runner and isolated environment
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -23,8 +23,16 @@ jobs:
           if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Runner must not run elevated' }
           $session = (Get-Process -Id $PID).SessionId
           if ($session -eq 0) { throw 'Runner is in non-interactive session zero' }
-          Write-Host "Runner user: $env:USERNAME; session: $session"
-          query session
+          $sessions = (query session 2>&1 | Out-String)
+          Write-Host "Runner user: $env:USERNAME; process session: $session"
+          Write-Host $sessions
+          $consoleLine = $sessions -split "\r?\n" |
+            Where-Object { $_ -match "^\s*>?console\s+ci-runner\s+$session\s+Active\b" } |
+            Select-Object -First 1
+          if (!$consoleLine) { throw "Expected ci-runner to own the active console session matching process session $session." }
+          if ($sessions -match "^\s*>?rdp-tcp#\d+\s+ci-runner\s+\d+\s+Active\b") {
+            throw 'ci-runner still has an active RDP session; use the Proxmox console.'
+          }
           git --version
           if ($LASTEXITCODE -ne 0) { throw 'Git check failed' }
           Write-Host "PowerShell: $($PSVersionTable.PSVersion)"
@@ -46,5 +54,5 @@ jobs:
           } finally {
             if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe -Force }
           }
-          Write-Host 'PASS: identity, interactive session ID, tools, expected files, artifact directory write access.'
+          Write-Host 'PASS: non-admin identity, active console session, no active RDP session, tools, game files, WARP runtime, artifact write access.'
           Write-Host 'No game execution or desktop capture was performed.'
