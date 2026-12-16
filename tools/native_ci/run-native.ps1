@@ -49,8 +49,12 @@ function Bounds {
     $point = New-Object ALEWin+POINT
     if (![ALEWin]::GetClientRect($h,[ref]$rect) -or ![ALEWin]::ClientToScreen($h,[ref]$point)) { throw 'Cannot obtain game client geometry' }
     $r = [Drawing.Rectangle]::new($point.X,$point.Y,$rect.Right-$rect.Left,$rect.Bottom-$rect.Top)
-    if ($r.Width -lt 640 -or $r.Height -lt 480 -or ![Windows.Forms.SystemInformation]::VirtualScreen.Contains($r)) { throw "Invalid game bounds $r" }
-    return $r
+    $screen = [Windows.Forms.SystemInformation]::VirtualScreen
+    if ($r.Width -lt 640 -or $r.Height -lt 480) { throw "Invalid game bounds $r" }
+    $visible = [Drawing.Rectangle]::Intersect($r,$screen)
+    if ($visible.Width -lt ($r.Width-32) -or $visible.Height -lt ($r.Height-32)) { throw "Game client substantially outside desktop: client=$r screen=$screen" }
+    if ($visible -ne $r) { Write-Host "Client $r extends slightly beyond desktop $screen; capture visible client $visible" }
+    return $visible
 }
 function Shot($name) {
     $r = Bounds
@@ -155,7 +159,7 @@ public static class ALEWin {
 }
 '@
     [ALEWin]::SetProcessDPIAware() | Out-Null
-    $script:gameProcess = Start-Process -FilePath $exe -WorkingDirectory $game -PassThru -ArgumentList @('-d3d11','-AllowSoftwareRendering','-fullscreen','-ResX=1280','-ResY=800','-ForceRes','-nosound','-ExecCmds="t.MaxFPS 15"')
+    $script:gameProcess = Start-Process -FilePath $exe -WorkingDirectory $game -PassThru -ArgumentList @('-d3d11','-AllowSoftwareRendering','-windowed','-ResX=1152','-ResY=720','-WinX=32','-WinY=32','-ForceRes','-nosound','-ExecCmds="t.MaxFPS 15"')
     $until = (Get-Date).AddMinutes(3)
     do {
         Start-Sleep -Seconds 2
