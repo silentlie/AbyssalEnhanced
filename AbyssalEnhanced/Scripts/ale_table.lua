@@ -30,9 +30,21 @@ function M.render(s,rows,selected,format,onSelect)
                 local c=r.Color
                 if not c or type(c.R)~='number' or type(c.G)~='number' or type(c.B)~='number' then c=Theme.muted end
                 local b,labels=W.columns(s,{C.name(r),C.family(r),P.number(r.GemRank),P.number(r.Hardness),P.number(r.Toughness)},Theme.ink,{R=c.R,G=c.G,B=c.B,A=1})
-                w:SetContent(b); return b,labels
+                w:SetContent(b)
+                -- A Button's content slot defaults to non-filling alignment.
+                -- Without Fill, the weighted columns compress to their desired size
+                -- and collide instead of sharing the full row width.
+                local aligned=pcall(function()
+                    b.Slot:SetHorizontalAlignment(0) -- HAlign_Fill
+                end)
+                if aligned then
+                    pcall(function() b.Slot:SetVerticalAlignment(2) end) -- VAlign_Center
+                    return b,labels
+                end
+                w:SetContent(t)
+                return nil,nil
             end)
-            if ok then item.cells=cells; item.name=C.name(r)
+            if ok and box then item.cells=cells; item.name=C.name(r)
             else pcall(function() w:SetContent(t) end) end
         end
         style(item,id==selected)
