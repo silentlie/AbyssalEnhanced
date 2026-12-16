@@ -61,7 +61,7 @@ jobs:
           if (!$process.Responding) { throw 'Game main window is not responding.' }
           $modules = @($process.Modules | ForEach-Object { $_.ModuleName })
           $warpLoaded = $modules -contains 'd3d10warp.dll'
-          if (!$warpLoaded) { Write-Warning 'd3d10warp.dll was not observed in the game process module list.' }
+          if (!$warpLoaded) { throw 'd3d10warp.dll was not observed in the game process module list.' }
 
           Add-Type -AssemblyName System.Windows.Forms
           Add-Type -AssemblyName System.Drawing
@@ -90,11 +90,12 @@ jobs:
           }
           $result | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $artifactDir 'result.json')
           Write-Host ($result | ConvertTo-Json -Depth 4)
-          Write-Host 'Native game launch smoke test completed. Game is intentionally left running for manual review.'
+          Write-Host 'Native game launch and WARP verification completed. Screenshot and diagnostics are ready for artifact upload.'
+          exit 0
       - name: Upload native launch screenshot and diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: unreal-warp-native-smoke-\${{ github.run_id }}
+          name: unreal-warp-native-smoke-${{ github.run_id }}
           path: C:\UnrealCI\Artifacts\native-launch\
           if-no-files-found: warn
