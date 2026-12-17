@@ -3,7 +3,7 @@ param([ValidateSet(1,2,3)][int]$Licence=1)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $candidate = Join-Path $root 'candidate'
-$expectedCandidate = '422aa8bd2c969553bfa1ac1cbeea081896e6998d'
+$expectedCandidate = '55608ce4ddd86a46aa1c69e838c50c33735981fb'
 $out = Join-Path $env:RUNNER_TEMP "ale-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $env:ALE_NATIVE_CI_OUT = $out
@@ -19,6 +19,7 @@ $script:visualResults=[System.Collections.Generic.List[object]]::new()
 . (Join-Path $PSScriptRoot 'visual.ps1')
 $recovery = 'C:\UnrealCI\Recovery\active-native-run'
 $script:gameProcess = $null
+$script:gameWindowHandle = [IntPtr]::Zero
 $saveMoved = $false
 $scriptsMoved = $false
 $recoveryCreated = $false
@@ -43,8 +44,9 @@ function Wait-State($description,[scriptblock]$predicate,[int]$seconds=60,[objec
 }
 function Focus-Game {
     $script:gameProcess.Refresh()
-    $h = $script:gameProcess.MainWindowHandle
-    if ($h -eq [IntPtr]::Zero) { throw 'Game has no window' }
+    if ($script:gameProcess.HasExited) { throw 'Game process has exited' }
+    $h = $script:gameWindowHandle
+    if ($h -eq [IntPtr]::Zero) { throw 'Game window handle was not cached at launch' }
     if ([ALEWin]::GetForegroundWindow() -ne $h) {
         [ALEWin]::ShowWindow($h,9) | Out-Null
         [ALEWin]::SetForegroundWindow($h) | Out-Null
@@ -84,7 +86,7 @@ function Shot($name,[switch]$Probe) {
         $g=[Drawing.Graphics]::FromImage($b)
         try {
             $g.CopyFromScreen($r.Left,$r.Top,0,0,$b.Size)
-            if ([ALEWin]::GetForegroundWindow() -ne $script:gameProcess.MainWindowHandle) { throw 'Game lost focus during capture' }
+            if ([ALEWin]::GetForegroundWindow() -ne $script:gameWindowHandle) { throw 'Game lost focus during capture' }
             $colours=[Collections.Generic.HashSet[int]]::new()
             for($x=0;$x -lt $b.Width;$x+=17){for($y=0;$y -lt $b.Height;$y+=17){[void]$colours.Add($b.GetPixel($x,$y).ToArgb())}}
             $lastCount=$colours.Count
@@ -133,6 +135,10 @@ function Render-State([int]$seq,[bool]$enabled) {
     Wait-State "World $verb" {param($state,$expectedCommand,$expectedValue) $state.command -eq $expectedCommand -and $state.worldRendering -eq $expectedValue} 30 @($cmd,$enabled) | Out-Null
 }
 function Probe-Viewport($name) {
+    # Keep capture bound to the original game HWND and move away from controls
+    # before the delayed render probe, so hover popups cannot become the target.
+    $area=Bounds
+    [ALEWin]::SetCursorPos(($area.Left+[int]($area.Width*0.98)),($area.Top+[int]($area.Height*0.98))) | Out-Null
     Start-Sleep -Seconds 5
     $s=Read-State
     $s | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $out "probe-$name.json")
@@ -349,9 +355,19 @@ public static class ALEWin {
         Start-Sleep -Seconds 2
         $script:gameProcess.Refresh()
         if ($script:gameProcess.HasExited) { throw 'Game exited during launch' }
-        if ($script:gameProcess.MainWindowHandle -ne 0) { break }
+        $candidateHandle=$script:gameProcess.MainWindowHandle
+        if ($candidateHandle -ne [IntPtr]::Zero) {
+            $candidateRect=New-Object ALEWin+RECT
+            if ([ALEWin]::GetClientRect($candidateHandle,[ref]$candidateRect) -and
+                ($candidateRect.Right-$candidateRect.Left) -ge 640 -and
+                ($candidateRect.Bottom-$candidateRect.Top) -ge 480) {
+                $script:gameWindowHandle=$candidateHandle
+                break
+            }
+        }
     } while ((Get-Date) -lt $until)
-    if ($script:gameProcess.MainWindowHandle -eq 0) { throw 'No game window' }
+    if ($script:gameWindowHandle -eq [IntPtr]::Zero) { throw 'No usable game window at launch' }
+    Write-Host "Cached game window handle $($script:gameWindowHandle) at $($candidateRect.Right-$candidateRect.Left)x$($candidateRect.Bottom-$candidateRect.Top)"
     Wait-State 'UE4SS observer and world suppression' {param($s) $s.tick -gt 0 -and $s.worldRendering -eq $false} 120 | Out-Null
     if (@($script:gameProcess.Modules | ForEach-Object ModuleName) -notcontains 'd3d10warp.dll') { throw 'WARP module not loaded' }
     Pass 'WARP runtime loaded'
