@@ -19,7 +19,7 @@ jobs:
   native-gameplay:
     if: github.ref == 'refs/heads/experiment/homelab-runner-preflight'
     runs-on: [self-hosted, Windows, X64, homelab, ue574, warp]
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -27,7 +27,7 @@ jobs:
       - name: Checkout pinned Codex sidebar candidate
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: d89a7d74bebe690ea3480cc666e51f275d9c9dbd
+          ref: dd0bc1b463552a47dd6d8b93531d851447b5e403
           path: candidate
           persist-credentials: false
           sparse-checkout: |
@@ -67,6 +67,7 @@ jobs:
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/runtime-summary.json
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/resource-report.json
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/design-resources.json
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/ui-*.json
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/acceptance-evidence.json
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/visual-report.json
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/stages.txt

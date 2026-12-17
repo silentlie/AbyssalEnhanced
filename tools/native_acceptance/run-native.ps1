@@ -3,7 +3,7 @@ param([ValidateSet(1,2,3)][int]$Licence=1)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $candidate = Join-Path $root 'candidate'
-$expectedCandidate = 'd89a7d74bebe690ea3480cc666e51f275d9c9dbd'
+$expectedCandidate = 'dd0bc1b463552a47dd6d8b93531d851447b5e403'
 $out = Join-Path $env:RUNNER_TEMP "ale-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $env:ALE_NATIVE_CI_OUT = $out
@@ -273,6 +273,7 @@ try {
     Write-Host "Production candidate: $actualCandidate"
     Copy-Item -LiteralPath (Join-Path $candidate 'AbyssalEnhanced\Scripts') -Destination $scripts -Recurse
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'resource-probe.lua') -Destination (Join-Path $scripts 'ale_ci_resource_probe.lua')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'resource-survey.lua') -Destination (Join-Path $scripts 'ale_ci_resource_survey.lua')
     $main = Join-Path $scripts 'main.lua'
     $interactive = Join-Path $scripts 'ale_interactive.lua'
     $widgets = Join-Path $scripts 'ale_widgets.lua'
@@ -389,6 +390,38 @@ public static class ALEWin {
     $cmd='303 resourceclose'
     Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
     Wait-State 'Remove isolated resource preview' {param($s,$expected) $s.command -eq $expected} 30 @($cmd) | Out-Null
+    $cmd='400 survey'
+    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Wait-State 'Full loaded UI texture and font survey' {param($s,$expected) $s.command -eq $expected} 150 @($cmd) | Out-Null
+    $survey=Get-Content -LiteralPath (Join-Path $out 'ui-resource-survey.json') -Raw | ConvertFrom-Json
+    if($survey.error){throw "Resource survey failed: $($survey.error)"}
+    if($survey.textureCount -le 0 -or $survey.fontCount -le 0){throw 'Empty resource survey'}
+    Write-Host "Survey textures=$($survey.textureCount) fonts=$($survey.fontCount) pages=$($survey.pages) gem candidates=$($survey.gemCandidateCount)"
+    Write-Host ('Loaded native fonts: '+($survey.fonts|ConvertTo-Json -Depth 5 -Compress))
+    Write-Host ('Existing text widget font usage: '+($survey.fontUse|ConvertTo-Json -Depth 5 -Compress))
+    $cmd='401 fontpage'
+    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Wait-State 'Font specimen gallery' {param($s,$expected) $s.command -eq $expected} 40 @($cmd) | Out-Null
+    $fontReport=Get-Content -LiteralPath (Join-Path $out 'ui-font-specimens.json') -Raw|ConvertFrom-Json
+    if($fontReport.error){throw "Font specimen failed: $($fontReport.error)"}
+    Shot 'survey-fonts'
+    $tileCount=0;$okCount=0
+    for($page=1;$page -le $survey.pages;$page++){
+        $cmd="$($page+500) assetpage"
+        Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+        Wait-State "Texture gallery page $page" {param($s,$expected) $s.command -eq $expected} 60 @($cmd) | Out-Null
+        $pageReport=Get-Content -LiteralPath (Join-Path $out ("ui-gallery-{0:D2}.json" -f $page)) -Raw|ConvertFrom-Json
+        if($pageReport.error){throw "Gallery page $page failed: $($pageReport.error)"}
+        $tileCount+=@($pageReport.entries).Count
+        $okCount+=@($pageReport.entries|Where-Object ok).Count
+        Shot ("survey-textures-{0:D2}" -f $page)
+    }
+    if($tileCount -ne $survey.textureCount){throw 'Texture gallery count mismatch'}
+    Write-Host "Gallery evidence: $okCount/$tileCount texture bindings; $($survey.pages) screenshots"
+    Pass 'Complete paginated UI resource gallery'
+    $cmd='402 surveyclose'
+    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Wait-State 'Close resource survey' {param($s,$expected) $s.command -eq $expected} 30 @($cmd) | Out-Null
     Start-Sleep -Seconds 8
     Shot '01-workshop'
     Key 112

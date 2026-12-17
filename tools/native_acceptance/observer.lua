@@ -108,6 +108,24 @@ if ciOut and ciOut~='' then
                     local module=package.loaded['ale_ci_resource_probe']
                     if module then module.close() end
                     lastCommand=line;note('COMMAND_OK '..line)
+                elseif sequence and (verb=='survey' or verb=='fontpage' or verb=='assetpage') then
+                    assert(type(licence)=='number','Survey requires workshop')
+                    local name=verb=='survey' and 'ui-resource-survey.json' or
+                        (verb=='fontpage' and 'ui-font-specimens.json' or string.format('ui-gallery-%02d.json',tonumber(sequence)-500))
+                    local ok,result=pcall(function()
+                        local survey=require('ale_ci_resource_survey')
+                        if verb=='survey' then return survey.scan() end
+                        if verb=='fontpage' then return survey.fonts(pc) end
+                        return survey.page(pc,tonumber(sequence)-500)
+                    end)
+                    if not ok then result={error=tostring(result)} end
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(result));file:close()
+                    lastCommand=line;note('COMMAND_OK '..line)
+                elseif sequence and verb=='surveyclose' then
+                    local module=package.loaded['ale_ci_resource_survey']
+                    if module then module.close() end
+                    lastCommand=line;note('COMMAND_OK '..line)
                 elseif sequence and (verb=='renderon' or verb=='renderoff') then
                     assert(type(licence)=='number','Render control requires workshop')
                     local enabled=verb=='renderon'
