@@ -23,11 +23,18 @@ jobs:
         run: |
           pwsh -NoProfile -File tools/native_research/inspect.ps1
           exit $LASTEXITCODE
+      - name: Inspect save-management and widget API declarations
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools/native_research/api-discovery.ps1
+          exit $LASTEXITCODE
       - name: Upload bounded research summaries
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ale-native-research
-          path: ${{ runner.temp }}/ale-research-${{ github.run_id }}/*.json
+          path: |
+            ${{ runner.temp }}/ale-research-${{ github.run_id }}/*.json
+            ${{ runner.temp }}/ale-api-${{ github.run_id }}/*.json
           retention-days: 7
           if-no-files-found: error
