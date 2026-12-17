@@ -38,7 +38,6 @@ function M.show(s,id)
         local caption=(key==id and '> ' or '')..s.navNames[key]
         W.set(label,caption)
         W.selected(s.navButtons[key],label,key==id,false)
-        W.tooltip(s.navButtons[key],caption)
     end
     if chosen.note then W.set(s.placeholder,chosen.label..'\n\nNot available yet.\n'..chosen.note); s.placeholder:SetVisibility(0)
     else s.placeholder:SetVisibility(2) end
@@ -61,9 +60,12 @@ function M.build(s)
         -- Frame is added above the button, with hit testing disabled.
         -- Keep the full-width button as the hit target, but render the label above
         -- the native side-tab frame so its contrast is not reduced by the texture.
-        local btn=W.button(s,'',function() M.show(s,id) end)
+        local btn,hitLabel=W.button(s,page.label,function() M.show(s,id) end)
         W.place(s,btn,0.019,y,0.151,y+0.072)
-        W.tooltip(btn,page.label)
+        -- Keep the real button label as its accessible name, but let the
+        -- higher-contrast overlay below provide the visible text.
+        pcall(function() hitLabel:SetColorAndOpacity(Theme.slate({R=0,G=0,B=0,A=0})) end)
+        W.tooltip(btn,'')
         W.art(s,'tabFrame',0.019,y,0.151,y+0.072,0.78,{margin={Left=0.09,Right=0.09,Top=0.25,Bottom=0.25},tint=Theme.iconGold})
         if page.icon then
             local padded=pcall(function()
