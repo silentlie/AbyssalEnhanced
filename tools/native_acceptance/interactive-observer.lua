@@ -43,7 +43,8 @@ function M.ciSnapshot()
         detail=type(s.detail)=='table' and (s.detail.ciText or ''):sub(1,1200) or '',
         cursor=C.scalar(C.get(s.pc,'bShowMouseCursor')),targets={},
         first=s.filtered[1] and s.filtered[1].id or '',descending=s.model.descending,
-        filters={},pageReports=C.array(),pageRowCount=#((s.pageRows or {})[s.page] or {})}
+        filters={},pageReports=C.array(),pageRowCount=#((s.pageRows or {})[s.page] or {}),
+        preferences={rememberFilters=Config.get().rememberFilters,defaultLicenceOnly=Config.get().defaultLicenceOnly}}
     local slate=StaticFindObject('/Script/UMG.Default__SlateBlueprintLibrary')
     report.root=geometry(s.root,slate)
     report.canvas=geometry(s.canvas,slate)
@@ -75,6 +76,8 @@ function M.ciSnapshot()
         end
     end
     for name,w in pairs((s.ciPageTargets or {})[s.page] or {}) do add('view_'..name,w) end
+    local status=(s.ciLedgerStatus or {})[s.page]
+    if status then report.ledgerStatus=C.scalar(status:GetText()) or '' end
     for _,r in ipairs((s.ciPageReports or {})[s.page] or {}) do report.pageReports[#report.pageReports+1]=(r.ciText or ''):sub(1,1200) end
     for name,w in pairs(s.navButtons or {}) do add('nav_'..name,w) end
     if s.page=='catalogue' and s.rowControls[1] then
