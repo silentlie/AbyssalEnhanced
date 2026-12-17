@@ -27,7 +27,7 @@ local function resolve(entry)
 end
 function M.scan()
     close()
-    local result={scope='loaded game package objects; metadata only',textures=C.array(),fonts=C.array(),gemCandidates=C.array(),counts={},fontUse=C.array(),pageSize=PAGE_SIZE}
+    local result={scope='loaded game package objects; metadata only',textures=C.array(),fonts=C.array(),gemCandidates=C.array(),gemMeshCandidates=C.array(),gemMaterials=C.array(),renderTargets=C.array(),previewWidgets=C.array(),counts={},fontUse=C.array(),pageSize=PAGE_SIZE}
     local used={}
     ForEachUObject(function(o)
         local name=full(o)
@@ -42,6 +42,17 @@ function M.scan()
         result.counts[kind]=(result.counts[kind] or 0)+1
         local item={kind=kind,path=path,name=leaf(path)}
         local lower=path:lower()
+        if kind=='TextureRenderTarget2D' then
+            local w=C.try(function() return o:Blueprint_GetSizeX() end);local h=C.try(function() return o:Blueprint_GetSizeY() end)
+            if type(w)=='number' and type(h)=='number' then item.width=w;item.height=h end
+            result.renderTargets[#result.renderTargets+1]=item
+        elseif kind=='StaticMesh' and (lower:find('cut',1,true) or lower:find('gem',1,true) or lower:find('crystal',1,true)) then
+            result.gemMeshCandidates[#result.gemMeshCandidates+1]=item
+        elseif (kind=='Material' or kind=='MaterialInstanceConstant') and (lower:find('gem',1,true) or lower:find('crystal',1,true) or lower:find('facet',1,true)) then
+            result.gemMaterials[#result.gemMaterials+1]=item
+        elseif kind=='WidgetBlueprintGeneratedClass' and (lower:find('compmaterial',1,true) or lower:find('jewelrydesign',1,true)) then
+            result.previewWidgets[#result.previewWidgets+1]=item
+        end
         if kind=='Texture2D' and score(path)>=4 then
             item.score=score(path)
             local w=C.try(function() return o:Blueprint_GetSizeX() end);local h=C.try(function() return o:Blueprint_GetSizeY() end)
@@ -57,6 +68,14 @@ function M.scan()
     table.sort(result.textures,function(a,b) if a.score~=b.score then return a.score>b.score end; return a.path<b.path end)
     table.sort(result.fonts,function(a,b)return a.path<b.path end)
     table.sort(result.gemCandidates,function(a,b) if a.kind~=b.kind then return a.kind<b.kind end;return a.path<b.path end)
+    table.sort(result.gemMeshCandidates,function(a,b)return a.path<b.path end)
+    table.sort(result.gemMaterials,function(a,b)return a.path<b.path end)
+    table.sort(result.renderTargets,function(a,b)return a.path<b.path end)
+    table.sort(result.previewWidgets,function(a,b)return a.path<b.path end)
+    result.gemMeshCandidateCount=#result.gemMeshCandidates
+    result.gemMaterialCount=#result.gemMaterials
+    result.renderTargetCount=#result.renderTargets
+    result.previewWidgetCount=#result.previewWidgets
     for name,count in pairs(used) do result.fontUse[#result.fontUse+1]={font=name,count=count} end
     table.sort(result.fontUse,function(a,b)return a.count>b.count end)
     result.gemCandidateCount=#result.gemCandidates

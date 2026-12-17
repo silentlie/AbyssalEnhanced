@@ -43,7 +43,14 @@ function M.ciSnapshot()
         detail=type(s.detail)=='table' and (s.detail.ciText or ''):sub(1,1200) or '',
         cursor=C.scalar(C.get(s.pc,'bShowMouseCursor')),targets={},
         first=s.filtered[1] and s.filtered[1].id or '',descending=s.model.descending,
-        resourceBindings=s.resourceBindings or {},filters={},pageReports=C.array(),pageRowCount=#((s.pageRows or {})[s.page] or {}),
+        resourceBindings=s.resourceBindings or {},fontBindings=s.fontBindings or {},
+        gemPreview=probe(function()
+            local function brushPath(w)
+                assert(C.valid(w),'Gem preview widget unavailable')
+                return C.scalar(C.get(C.get(w,'Brush'),'ResourceObject')) or ''
+            end
+            return {base=brushPath(s.gemBase),symbol=brushPath(s.gemSymbol)}
+        end),filters={},pageReports=C.array(),pageRowCount=#((s.pageRows or {})[s.page] or {}),
         preferences={rememberFilters=Config.get().rememberFilters,defaultLicenceOnly=Config.get().defaultLicenceOnly}}
     local slate=StaticFindObject('/Script/UMG.Default__SlateBlueprintLibrary')
     report.root=geometry(s.root,slate)

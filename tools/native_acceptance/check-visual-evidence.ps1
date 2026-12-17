@@ -4,10 +4,10 @@ Add-Type -AssemblyName System.Drawing
 $out=Join-Path $env:RUNNER_TEMP "ale-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
 $result=Get-Content -LiteralPath (Join-Path $out 'result.json') -Raw | ConvertFrom-Json
 if($result.recoveryPending){throw 'Original game recovery pending'}
-if($result.candidate -ne 'c0b986c6fc296ad57f06fa5caccd2b2dd4dfe9be'){throw 'Wrong production candidate'}
+if($result.candidate -ne '2b6843e128c7cc511193274367878a9d47e90285'){throw 'Wrong production candidate'}
 if($result.passed -notcontains 'Compact interactive acceptance'){throw 'Compact interaction checks incomplete'}
-$base=@('02-catalogue','03-search','04-comparison','filter-licence','search-empty','read-commissions','read-inventory','read-extraction','read-faceting','read-automation','tab-settings','06-fallback')
-$compact=@('compact-catalogue','compact-commissions','compact-inventory','compact-extraction','compact-faceting','compact-automation','compact-settings','compact-licence-filter','compact-search','compact-comparison','read-compact-commissions','read-compact-inventory','read-compact-extraction','read-compact-faceting','read-compact-automation')
+$base=@('02-catalogue','gem-hero','03-search','04-comparison','filter-licence','search-empty','read-commissions','read-inventory','read-extraction','read-faceting','read-automation','tab-settings','06-fallback')
+$compact=@('compact-catalogue','compact-gem-hero','compact-commissions','compact-inventory','compact-extraction','compact-faceting','compact-automation','compact-settings','compact-licence-filter','compact-search','compact-comparison','read-compact-commissions','read-compact-inventory','read-compact-extraction','read-compact-faceting','read-compact-automation')
 foreach($key in @('family','rank','colour','sort')){$base+=@("combo-$key-open","filter-$key");$compact+=@("combo-compact-$key-open","filter-compact-$key")}
 $items=[System.Collections.Generic.List[object]]::new()
 foreach($group in @(@{names=$base;width=1280;height=800},@{names=$compact;width=960;height=540})){

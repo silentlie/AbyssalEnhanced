@@ -3,7 +3,7 @@ param([ValidateSet(1,2,3)][int]$Licence=1)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $candidate = Join-Path $root 'candidate'
-$expectedCandidate = 'c0b986c6fc296ad57f06fa5caccd2b2dd4dfe9be'
+$expectedCandidate = '2b6843e128c7cc511193274367878a9d47e90285'
 $out = Join-Path $env:RUNNER_TEMP "ale-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $env:ALE_NATIVE_CI_OUT = $out
@@ -397,6 +397,10 @@ public static class ALEWin {
     if($survey.error){throw "Resource survey failed: $($survey.error)"}
     if($survey.textureCount -le 0 -or $survey.fontCount -le 0){throw 'Empty resource survey'}
     Write-Host "Survey textures=$($survey.textureCount) fonts=$($survey.fontCount) pages=$($survey.pages) gem candidates=$($survey.gemCandidateCount)"
+    Write-Host "3D preview inventory: gem meshes=$($survey.gemMeshCandidateCount) materials=$($survey.gemMaterialCount) render targets=$($survey.renderTargetCount) candidate widgets=$($survey.previewWidgetCount)"
+    Write-Host ('Gem mesh candidates: '+($survey.gemMeshCandidates|ConvertTo-Json -Depth 5 -Compress))
+    Write-Host ('Render target candidates: '+($survey.renderTargets|ConvertTo-Json -Depth 5 -Compress))
+    Write-Host ('Potential preview widgets: '+($survey.previewWidgets|ConvertTo-Json -Depth 5 -Compress))
     Write-Host ('Loaded native fonts: '+($survey.fonts|ConvertTo-Json -Depth 5 -Compress))
     Write-Host ('Existing text widget font usage: '+($survey.fontUse|ConvertTo-Json -Depth 5 -Compress))
     $cmd='401 fontpage'
@@ -434,8 +438,21 @@ public static class ALEWin {
     if(!$design.ui.tableLayout.structured){throw 'New catalogue structured row unavailable'}
     if(@($design.ui.tableLayout.cells).Count -ne 6){throw 'New catalogue requires six data columns plus pin and swatch'}
     Pass 'Sidebar and expanded structured table geometry'
-    $design.ui.resourceBindings | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out 'design-resources.json')
-    Write-Host ('Native redesign resource bindings: '+($design.ui.resourceBindings | ConvertTo-Json -Depth 6 -Compress))
+    $requiredTextures=@('paper','ribbon','tabFrame','selected','nobleGem','crystal','journal','whetstone','facet','ornament','ornamentB','ornamentC','ornamentE')
+    foreach($key in $requiredTextures){
+        $entry=$design.ui.resourceBindings.PSObject.Properties[$key].Value
+        if($null -eq $entry -or !$entry.ok){throw "Native Codex texture did not bind: $key"}
+    }
+    foreach($key in @('body','heading')){
+        $entry=$design.ui.fontBindings.PSObject.Properties[$key].Value
+        if($null -eq $entry -or !$entry.ok){throw "Native game font did not bind: $key"}
+    }
+    if($design.ui.gemPreview.symbol -notmatch 'T_Icon_NobleCrystal' -or $design.ui.gemPreview.base -notmatch 'T_JustSphere'){throw 'Native faceted gem portrait did not bind both original textures'}
+    [ordered]@{textures=$design.ui.resourceBindings;fonts=$design.ui.fontBindings;gemPreview=$design.ui.gemPreview} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $out 'design-resources.json')
+    Write-Host ('Native redesign texture bindings: '+($design.ui.resourceBindings | ConvertTo-Json -Depth 6 -Compress))
+    Write-Host ('Native redesign font bindings: '+($design.ui.fontBindings | ConvertTo-Json -Depth 6 -Compress))
+    Write-Host ('Native gem portrait: '+($design.ui.gemPreview | ConvertTo-Json -Depth 4 -Compress))
+    Pass 'Original Codex textures, faceted gem icon and native serif fonts bound'
     Shot '02-catalogue'
     $layout=(Read-State).ui.tableLayout
     if ($layout) {
@@ -468,6 +485,7 @@ public static class ALEWin {
     Click-Target 'reset'
     Wait-State 'Reset non-empty search' {param($state,$total) $state.ui.query -eq '' -and $state.ui.count -eq $total} 30 @($allCount) | Out-Null
     Search-Gem 'Amethyst'
+    Shot 'gem-hero'
     Shot '03-search'
     Click-Target 'pin'
     Wait-State 'Pin selected gem' {param($s) $s.ui.pinned -ne '' -and $s.ui.pinned -eq $s.ui.selected} | Out-Null
@@ -516,6 +534,7 @@ public static class ALEWin {
     Wait-State 'Compact all gems restored' {param($s,$total) !$s.ui.available -and $s.ui.count -eq $total} 30 @($allCount) | Out-Null
     foreach($key in @('family','rank','colour','sort')){Choose-Filter $key 'compact-'}
     Search-Gem 'Citrine'
+    Shot 'compact-gem-hero'
     Shot 'compact-search'
     Click-Target 'compare'
     Wait-State 'Compact comparison report' {param($s) $s.ui.detail -match 'Amethyst' -and $s.ui.detail -match 'Citrine'} | Out-Null
