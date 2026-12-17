@@ -1,31 +1,41 @@
-# Homelab native acceptance (experimental)
+# Homelab native acceptance
 
-## Contract
+## Execution contract
 
-This complements, never replaces, hosted Lua and Chromium checks. It tests a locally installed authorised copy of the game on the isolated Windows Server console runner (UE 5.7.4 / UE4SS 4.0.0 / DX11 WARP). No game binaries, original saves or private header dumps are uploaded. Native runs use the exact checked-out repository revision; the installed Scripts directory is restored afterwards. CI-only Lua observers are appended to staged copies, not shipped production modules. The workflow is restricted to the experimental branch and has no pull-request trigger.
+Hosted Lua and Chromium checks remain independent gates. The native workflow runs a locally installed authorised game copy (UE 5.7.4, UE4SS 4.0.0, DX11 WARP) on the isolated standard-user Windows console. The active harness is tools/native_acceptance; earlier numbered directories are historical experiments, not active entry points.
 
-## Preconditions
+The workflow checks out a pinned production candidate (currently PR 11 commit 3898e1f) and checks its SHA before staging. CI observers modify only staged copies. No game binaries or save files are uploaded. Run trusted experimental-branch code only; no pull-request trigger. Updating candidate SHA requires changing both the checkout ref and the expected SHA in the harness. Do not expose the persistent runner to untrusted PRs.
 
-- Runner labels: self-hosted, Windows, X64, homelab, ue574, warp.
-- Active unlocked console session owned by non-admin ci-runner. No RDP during a test; leave the console runner online.
-- Close any manually started game. Do not interact with the console during a job.
-- Existing dedicated test-account save at %LOCALAPPDATA%\GCMC\Saved\SaveGames. A local immutable-by-convention baseline is bootstrapped on the first run at C:\UnrealCI\Fixtures\Workshop\SaveGames. Only do this on the CI profile, never a personal account. Refresh the fixture deliberately when the workshop baseline changes.
-- The game and UE4SS must already be installed at C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64.
-- Title Continue coordinates are calibrated to the previous 1280x800 console capture. Different aspect ratios, changed game menus, save incompatibility and modal dialogs must be treated as failures, not ignored.
+## Local fixtures
 
-## Acceptance
+Close manually launched games, keep ci-runner's console unlocked, and leave the runner online. Do not interact with the console during tests.
 
-1. Startup heartbeat from the actual UE4SS Lua mod; verify WARP runtime and native world rendering disabled.
-2. Continue to workshop; require live numeric licence from the production player reader.
-3. F1 opens real native viewport with positive catalogue count. Reset and filter; type Amethyst, pin the selection, type Citrine and compare. Require comparison report evidence.
-4. Visit all seven native tabs and capture each. Pause and resume explicitly; confirm actual game state. F1 closes and F8 independently opens/closes.
-5. Record staged assertions and screenshot candidates. Reject blank captures; capture only the foreground game client, not the surrounding desktop. Review visible layout separately; pixel diversity alone is not a geometry check.
-6. Terminate only the test-launched process and restore original Scripts and SaveGames in finally. A successful run must not leave a recovery directory.
+Game root: C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64.
+
+Fixture directories (each contains a complete legitimate SaveGames directory):
+
+| Licence | Local fixture |
+| --- | --- |
+| 1 | C:\UnrealCI\Fixtures\Workshop\SaveGames |
+| 2 | C:\UnrealCI\Fixtures\Workshop-L2\SaveGames |
+| 3 | C:\UnrealCI\Fixtures\Workshop-L3\SaveGames |
+
+Licence 1 is the existing baseline; only this fixture can be bootstrapped from the dedicated CI profile. Prepare 2 and 3 by playing or copying appropriate authorised test saves to these folders with the game closed. No invented or silently edited licence values. The observer must confirm the actual in-game licence matches the requested fixture before testing. The push trigger selects licence 1. The workflow dispatch input can select another licence once its fixture exists and the workflow is available for dispatch on the default branch. Missing fixtures fail before touching the original saves.
+
+## Coverage
+
+- Verify standard-user console, WARP runtime, live UE4SS heartbeat, workshop save and world suppression.
+- Catalogue: F1 open, Reset, licence-only and all-gems toggle, family/rank/colour/sort selection, sort direction, empty search, valid searches, pin/compare. Actual button hover and press are required; combo boxes are operated with real input and verified by model state.
+- All seven tabs; read-only commission, inventory and faceting snapshots; extraction comparison and batch plan using the catalogue selection. No gameplay purchases, exports or save mutations as test actions.
+- Request compact 960x540 game client through a bounded console command and verify measured dimensions; check compact navigation and return to 1280x800. The existing title-screen Continue coordinate is calibrated at the original desktop size; alternate title layouts are not supported yet.
+- Pause/resume, F1 close, F8 fallback. Reject low-diversity or out-of-bounds captures and record diagnostic screenshots.
+- Visual sentinel: 48 tile means of sampled RGB brightness; baseline derived from native run 49943571696, licence 1, 1280x800, for initial catalogue, comparison and settings screenshots. Report mean absolute difference and count of tiles differing by 35 or more. Mean >12 or >6 large tiles flags review, not automatic failure. This is a coarse change detector, not pixel-perfect comparison, clipping proof or accessibility validation. Baseline not automatically updated.
+- PowerShell predicate and visual comparison regressions run before the game. Native acceptance requires successful assertions and cleanup. Inspect result.json, visual-report.json, state.json, stages.txt and game-client PNGs. Capture dimensions are evidence, not inferred from launch flags.
 
 ## Recovery
 
-A cancelled run, VM crash or failed restoration can leave C:\UnrealCI\Recovery\active-native-run containing the original Scripts and/or SaveGames directories. The next run refuses to start when that marker exists. Stop the runner and game before inspecting. Restore those original directories to their former paths after moving the staged directories out of the way. Never delete the recovery directory until original files are verified. Use Proxmox snapshots as an independent recovery layer.
+The runner temporarily stages a fixture and candidate Scripts, and backs up the dedicated profile's game Config for resolution testing. Finally stops the test process and restores these originals. A cancelled run or VM failure can leave C:\UnrealCI\Recovery\active-native-run. Subsequent runs refuse to start until recovery is handled. Stop game and runner, inspect that directory, move staged files out of the way, restore original Scripts, SaveGames and Config if present; verify before removing recovery marker. Maintain independent Proxmox snapshots.
 
 ## Review loop
 
-Check the latest Lua and browser gates, then the native job logs, result.json, stages.txt and PNGs. Inspect screenshots for column alignment, clipping, text contrast, navigation, focus and control size. Separate UI regressions from observer, fixture or WARP failures. Record confirmed defects with a screenshot and exact commit, add a focused regression test, implement the smallest correction, repeat. No automatic code changes or merges based solely on pixel heuristics. Additional resolutions and native geometry assertions are follow-up work after this first baseline passes.
+Review each gate against the exact candidate and fixture, inspect screenshots and diagnostic summaries, distinguish test harness issues from actual regressions, add a focused test and implement the smallest correction. Do not automatically approve or merge code based solely on pixel heuristics. Additional controls, fixture coverage, DPI/resolution configurations, and default-branch integration require verification before promotion.
