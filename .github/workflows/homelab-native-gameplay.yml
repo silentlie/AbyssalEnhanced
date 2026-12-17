@@ -2,7 +2,7 @@ name: Homelab native gameplay integration
 on:
   push:
     branches: [experiment/homelab-runner-preflight]
-    paths: ['tools/native_ci/**', 'tools/native_ci_v4/**', '.github/workflows/homelab-native-gameplay.yml']
+    paths: ['tools/native_ci/**', 'tools/native_ci_v4/**', 'tools/native_ci_v5/**', '.github/workflows/homelab-native-gameplay.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,12 +31,17 @@ jobs:
         run: |
           $tokens = $null
           $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'tools/native_ci_v4/run-native.ps1').Path,[ref]$tokens,[ref]$errors) | Out-Null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'tools/native_ci_v5/run-native.ps1').Path,[ref]$tokens,[ref]$errors) | Out-Null
           if ($errors.Count) { $errors | Out-String | Write-Host; throw 'PowerShell parser errors' }
+      - name: Regression test native predicate argument binding
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools/native_ci_v5/test-predicates.ps1
+          exit $LASTEXITCODE
       - name: Run real UE4SS gameplay and GUI acceptance
         shell: pwsh
         run: |
-          pwsh -NoProfile -STA -File tools/native_ci_v4/run-native.ps1
+          pwsh -NoProfile -STA -File tools/native_ci_v5/run-native.ps1
           exit $LASTEXITCODE
       - name: Upload only game client captures and test evidence
         if: always()
