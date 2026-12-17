@@ -1,0 +1,83 @@
+name: Homelab native file inventory
+on:
+  push:
+    branches: [experiment/homelab-runner-preflight]
+    paths: ['.github/workflows/homelab-native-inventory.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: homelab-native-game-smoke
+  cancel-in-progress: false
+jobs:
+  inventory:
+    if: github.ref == 'refs/heads/experiment/homelab-runner-preflight'
+    runs-on: [self-hosted, Windows, X64, homelab, ue574, warp]
+    timeout-minutes: 5
+    steps:
+      - name: Read only scoped game and test fixture metadata
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $id=[Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal=[Security.Principal.WindowsPrincipal]::new($id)
+          if ($env:USERNAME -ne 'ci-runner' -or $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Expected dedicated non-admin CI account' }
+          if (Test-Path -LiteralPath 'C:\UnrealCI\Recovery\active-native-run') { throw 'Recovery pending; do not inventory transient test files' }
+          $base='C:\UnrealCI\Games\AbyssalLapidary'
+          $bin=Join-Path $base 'GCMC\Binaries\Win64'
+          $ue=Join-Path $bin 'ue4ss'
+          $exe=Join-Path $bin 'GCMC-Win64-Shipping.exe'
+          if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Expected local game executable not found' }
+          function Describe-Saves([string]$label,[string]$path) {
+            $present=Test-Path -LiteralPath $path -PathType Container
+            $files=@()
+            if ($present) {
+              $files=@(Get-ChildItem -LiteralPath $path -File -Recurse -Filter '*.sav' | Where-Object { !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | ForEach-Object {
+                $file=$_
+                $kind='unknown'
+                $stream=$null
+                try {
+                  $stream=[IO.File]::Open($file.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+                  $magic=[byte[]]::new(4)
+                  if ($stream.Read($magic,0,4) -eq 4 -and [Text.Encoding]::ASCII.GetString($magic) -eq 'GVAS') { $kind='GVAS' }
+                } finally { if($stream){$stream.Dispose()} }
+                [ordered]@{relativePath=[IO.Path]::GetRelativePath($path,$file.FullName);bytes=$file.Length;formatHint=$kind}
+              })
+            }
+            [ordered]@{fixture=$label;present=$present;saveCount=$files.Count;files=$files}
+          }
+          $paks=Join-Path $base 'GCMC\Content\Paks'
+          $containers=@()
+          if(Test-Path -LiteralPath $paks -PathType Container) {
+            $containers=@(Get-ChildItem -LiteralPath $paks -File | Where-Object {$_.Extension -in '.pak','.utoc','.ucas','.sig'} | ForEach-Object { [ordered]@{name=$_.Name;bytes=$_.Length;extension=$_.Extension} })
+          }
+          $headers=@(foreach($dir in @('UHTHeaderDump','CXXHeaderDump','HeaderDump')){
+            $path=Join-Path $ue $dir
+            $present=Test-Path -LiteralPath $path -PathType Container
+            $count=if($present){@(Get-ChildItem -LiteralPath $path -File -Recurse -Filter '*.h').Count}else{0}
+            [ordered]@{directory=$dir;present=$present;headers=$count}
+          })
+          $saves=@(
+            Describe-Saves 'CI profile' (Join-Path $env:LOCALAPPDATA 'GCMC\Saved\SaveGames')
+            Describe-Saves 'Licence 1 fixture' 'C:\UnrealCI\Fixtures\Workshop\SaveGames'
+            Describe-Saves 'Licence 2 fixture' 'C:\UnrealCI\Fixtures\Workshop-L2\SaveGames'
+            Describe-Saves 'Licence 3 fixture' 'C:\UnrealCI\Fixtures\Workshop-L3\SaveGames'
+          )
+          $report=[ordered]@{
+            executable=[ordered]@{name=(Get-Item -LiteralPath $exe).Name;bytes=(Get-Item -LiteralPath $exe).Length;fileVersion=(Get-Item -LiteralPath $exe).VersionInfo.FileVersion}
+            ue4ssPresent=(Test-Path -LiteralPath (Join-Path $ue 'UE4SS.dll'))
+            containers=$containers
+            headerDumps=$headers
+            saves=$saves
+            configPresent=(Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'GCMC\Saved\Config'))
+          }
+          $out=Join-Path $env:RUNNER_TEMP "ale-file-inventory-$env:GITHUB_RUN_ID.json"
+          $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $out -Encoding utf8
+          Get-Content -LiteralPath $out
+      - name: Upload metadata only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ale-file-inventory
+          path: ${{ runner.temp }}/ale-file-inventory-${{ github.run_id }}.json
+          retention-days: 7
+          if-no-files-found: error
