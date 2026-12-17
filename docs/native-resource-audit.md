@@ -1,7 +1,7 @@
 # Native resource and widget audit
 
 **Status:** Phase 1 investigation  
-**Survey baseline:** 17 December 2026  
+**Survey baseline:** December 2026 (latest available local survey)  
 **Target:** Abyssal Lapidary, UE 5.7.4 / UE4SS  
 **Repository baseline:** `feat/native-visual-refinement`  
 **Scope:** inspect game-owned resources and widget candidates without redistributing or modifying them.
@@ -21,7 +21,7 @@ The current UI also uses several resources outside their intended semantic role:
 
 ## Survey inventory
 
-The 17 December survey reported these loaded game-package object counts:
+The latest available survey reported these loaded game-package object counts:
 
 | Object type | Count |
 |---|---:|
