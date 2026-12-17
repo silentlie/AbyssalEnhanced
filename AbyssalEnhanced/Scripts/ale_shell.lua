@@ -5,11 +5,11 @@ local M={}
 M.pages={
     {id='catalogue',label='Catalogue',title='Gemstone Catalogue',icon='ornament'},
     {id='commissions',label='Commissions',title='Commission journal',icon='journal'},
-    {id='inventory',label='Inventory',title='Inventory & merchant ledger'},
-    {id='extraction',label='Extraction',title='Extraction workshop',icon='tool'},
-    {id='faceting',label='Faceting',title='Faceting & jewellery'},
-    {id='automation',label='Batch plans',title='Acquisition plans'},
-    {id='settings',label='Settings',title='Preferences'}
+    {id='inventory',label='Inventory',title='Inventory & merchant ledger',icon='ornamentB'},
+    {id='extraction',label='Extraction',title='Extraction workshop',icon='whetstone'},
+    {id='faceting',label='Faceting',title='Faceting & jewellery',icon='facet'},
+    {id='automation',label='Batch plans',title='Acquisition plans',icon='ornamentC'},
+    {id='settings',label='Settings',title='Preferences',icon='ornamentE'}
 }
 function M.mount(s,page)
     s.mount=page
@@ -57,8 +57,17 @@ function M.build(s)
         W.place(s,btn,0.019,y,0.151,y+0.072)
         -- Keep the full button hit target; actual asset icons are hit-test invisible.
         W.art(s,'tabFrame',0.019,y,0.151,y+0.072,0.70,{margin={Left=0.09,Right=0.09,Top=0.25,Bottom=0.25}})
-        -- Generic ornament icon for every page, not misleading tool/item artwork.
-        -- Keep all label space free, especially at 960x540.
+        -- Reserve the icon gutter within the existing full-width hit target.
+        -- Use only already-discovered original assets; no artwork is required to click.
+        if page.icon then
+            local padded=pcall(function()
+                local style=btn.WidgetStyle
+                style.NormalPadding={Left=24,Top=2,Right=4,Bottom=2}
+                style.PressedPadding={Left=24,Top=2,Right=4,Bottom=2}
+                btn:SetStyle(style)
+            end)
+            if padded then W.art(s,page.icon,0.020,y+0.014,0.044,y+0.058,0.90) end
+        end
         s.navLabels[id]=label; s.navNames[id]=page.label; s.navButtons[id]=btn
     end
     W.place(s,W.text(s,'F1 / F8',Theme.accent,16),0.034,0.925,0.139,0.96)

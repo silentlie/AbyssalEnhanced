@@ -184,7 +184,7 @@ local function report(s,scroll,light)
         local gap=0
         local technical=false
         local function reportText(value,colour,size)
-            local w=text(s,value,colour,light and math.min(size or 18,19) or size)
+            local w=text(s,value,colour,light and (size>=20 and 19 or 17) or size)
             pcall(function() w:SetLineHeightPercentage(light and 1.03 or 1.10) end)
             return w
         end
