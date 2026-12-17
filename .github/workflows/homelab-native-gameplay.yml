@@ -24,10 +24,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Checkout pinned Codex sidebar candidate
+      - name: Checkout exact merged main candidate
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 2b6843e128c7cc511193274367878a9d47e90285
+          ref: a2c924584b147a621a7b7197cd053bae35720b67
           path: candidate
           persist-credentials: false
           sparse-checkout: |
