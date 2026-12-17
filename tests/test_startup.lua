@@ -101,7 +101,7 @@ dofile('AbyssalEnhanced/Scripts/main.lua')
 assert(reads==0,'game accessed during startup')
 assert(preMap,'missing map cleanup hook')
 for _,name in ipairs({'help','status','export','discover','sources','player','where','where_all',
-    'sources_refresh','find','gems','family','info','next','prev','ui','close','ui_off','modmenu'}) do
+    'sources_refresh','find','gems','family','info','next','prev','ui','ui_audit','close','ui_off','modmenu'}) do
     assert(commands['ale_'..name],'missing command ale_'..name)
 end
 local output={}
@@ -124,6 +124,9 @@ assert(exports['runtime-minerals'].diagnostics.visible==2)
 assert(#exports['runtime-minerals'].diagnostics.missingRequiredFields==0)
 cmd('sources')
 assert(#exports['runtime-sources'].lines==2)
+cmd('ui_audit')
+assert(exports['runtime-ui-audit'].metadataOnly and exports['runtime-ui-audit'].mutations==0)
+assert(exports['runtime-ui-audit'].summary.widgetBlueprints==0)
 cmd('player')
 assert(exports['runtime-player'].licenseLevel==3)
 cmd('find','Amethyst'); contains(output[#output],'Amethyst')
