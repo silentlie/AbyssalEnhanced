@@ -14,7 +14,7 @@ end
 local function widget(kind)
     nextId=nextId+1
     local w={id=nextId,kind=kind,children={},options=C.array(),visibility=0,Font={Size=24},Brush={},
-        WidgetStyle={Normal={},Hovered={},Pressed={},Disabled={},Font={Size=24},ComboButtonStyle={ButtonStyle={Normal={},Hovered={},Pressed={}}}},Background={},ItemStyle={},index=0,value='',IsValid=function() return true end}
+        WidgetStyle={Normal={},Hovered={},Pressed={},Disabled={},Font={Size=24},SetFont=function(self,v) self.Font=v end,ComboButtonStyle={ButtonStyle={Normal={},Hovered={},Pressed={}}}},Background={},ItemStyle={},index=0,value='',IsValid=function() return true end}
     function w:SetText(v) self.value=v end
     function w:GetText() return self.value end
     function w:SetHintText(v) self.hint=v end

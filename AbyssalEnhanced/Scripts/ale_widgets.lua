@@ -368,7 +368,8 @@ local function inputStyle(w,s)
             local font=Resources.resolveFont(s,'body')
             fontInfo.Size=16
             if font then fontInfo.FontObject=font end
-            style.Font=fontInfo
+            -- Use the reflected style mutator instead of assigning a nested struct field.
+            style:SetFont(fontInfo)
         end)
         pcall(function()
             if style.HintColor~=nil then style.HintColor=Theme.slate(Theme.paperMuted) end

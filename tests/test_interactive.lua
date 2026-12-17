@@ -15,7 +15,7 @@ local function slot()
     return s
 end
 local function obj(name)
-    local w={name=name,children={},Font={Size=24},WidgetStyle={Normal={},Hovered={},Pressed={},Font={Size=24},ComboButtonStyle={ButtonStyle={Normal={},Hovered={},Pressed={}}}},ItemStyle={},Brush={},IsValid=function() return true end}
+    local w={name=name,children={},Font={Size=24},WidgetStyle={Normal={},Hovered={},Pressed={},Font={Size=24},SetFont=function(self,v) self.Font=v end,ComboButtonStyle={ButtonStyle={Normal={},Hovered={},Pressed={}}}},ItemStyle={},Brush={},IsValid=function() return true end}
     function w:SetText(v) self.value=v end
     function w:GetText() return self.value end
     function w:SetContent(c) self.content=c; c.Slot=slot() end
