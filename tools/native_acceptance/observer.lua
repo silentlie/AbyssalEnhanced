@@ -43,7 +43,35 @@ if ciOut and ciOut~='' then
             local line=cmd:read('*l'); cmd:close()
             if line and line~=lastCommand then
                 local sequence,verb=line:match('^(%d+) (%a+)$')
-                if sequence and (verb=='renderon' or verb=='renderoff') then
+                if sequence and verb=='snapshot' then
+                    assert(type(licence)=='number','Snapshot requires workshop')
+                    local live=require('ale_live')
+                    local datasets={catalogue=R.catalogue,sources=T.sources,player=T.player,
+                        inventory=live.inventory,requests=live.requests,facets=live.facets,tools=live.tools}
+                    local report={schema=1,licence=licence,level=level,sets={}}
+                    for _,name in ipairs({'catalogue','sources','player','inventory','requests','facets','tools'}) do
+                        local ok,value=pcall(datasets[name])
+                        if ok and type(value)=='table' then
+                            local entry={ok=true}
+                            for _,key in ipairs({'minerals','modifiers','rows','merchants','lines','ores','offers','scores','errors'}) do
+                                if type(value[key])=='table' then entry[key]=#value[key] end
+                            end
+                            if name=='catalogue' then
+                                local d=value.diagnostics
+                                entry.gems=d.gems;entry.visible=d.visible
+                                entry.rowErrors=#d.rowErrors;entry.modifierErrors=#d.modifierErrors
+                                entry.missingRequiredFields=#d.missingRequiredFields
+                            elseif name=='player' then entry.licence=value.licenseLevel;entry.questRecords=value.questRecords end
+                            report.sets[name]=entry
+                            -- Full structured snapshots remain in the run-local directory, never artifacted.
+                            local file=assert(io.open(ciOut..'/local-'..name..'.json','wb'))
+                            file:write(C.json(value));file:close()
+                        else report.sets[name]={ok=false,error=tostring(value)} end
+                    end
+                    local file=assert(io.open(ciOut..'/runtime-summary.json','wb'))
+                    file:write(C.json(report));file:close()
+                    lastCommand=line;note('COMMAND_OK '..line)
+                elseif sequence and (verb=='renderon' or verb=='renderoff') then
                     assert(type(licence)=='number','Render control requires workshop')
                     local enabled=verb=='renderon'
                     statics:SetEnableWorldRendering(pc,enabled)
