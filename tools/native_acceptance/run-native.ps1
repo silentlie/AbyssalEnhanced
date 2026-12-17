@@ -185,27 +185,26 @@ function Choose-Filter([string]$filterName) {
         Wait-State "Open dropdown $filterName" {param($state,$key) $state.ui.filters.PSObject.Properties[$key].Value.open -eq $true} 10 @($filterName) | Out-Null
         Save-ComboState $filterName 'open'
         Shot "combo-$filterName-open"
-        # Slate popup may have keyboard focus, not the ComboBox itself. Do not refocus
-        # the main window between input events. Try keyboard and collect evidence before calibrating popup row clicks.
-        [ALEWin]::keybd_event(40,0,0,[UIntPtr]::Zero)
-        Start-Sleep -Milliseconds 250
-        [ALEWin]::keybd_event(40,0,2,[UIntPtr]::Zero)
-        Start-Sleep -Milliseconds 750
-        Save-ComboState $filterName 'down'
-        [ALEWin]::keybd_event(13,0,0,[UIntPtr]::Zero)
-        Start-Sleep -Milliseconds 250
-        [ALEWin]::keybd_event(13,0,2,[UIntPtr]::Zero)
+        # Calibrated from actual 1280x800 family popup in run 49983915153:
+        # widget bottom anchor y=244; popup begins y=241; second row centre y=270.
+        # Other ComboBoxString controls share the native item style; validate by index/value.
+        $r=Bounds
+        if($r.Width -ne 1280 -or $r.Height -ne 800){throw 'Popup calibration requires 1280x800 client'}
+        $t=Target ('filter_'+$filterName)
+        $x=$r.Left+[int]($r.Width*($t.x+$t.w/2))
+        $y=$r.Top+[int]($r.Height*($t.y+$t.h))+26
+        if($y -ge $r.Bottom -or $x -ge $r.Right){throw 'Popup target outside game client'}
+        Write-Host "Combo $filterName calibrated second option screen=($x,$y)"
+        if(![ALEWin]::SetCursorPos($x,$y)){throw 'Cannot position popup cursor'}
+        Start-Sleep -Milliseconds 350
+        [ALEWin]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+        try{Start-Sleep -Milliseconds 450}finally{[ALEWin]::mouse_event(4,0,0,0,[UIntPtr]::Zero)}
         Start-Sleep -Milliseconds 1000
-        Save-ComboState $filterName 'enter'
-        $current=(Read-State).ui.filters.PSObject.Properties[$filterName].Value
-        if($current.value -ne $expected){
-            if(!$current.open){Click-Target ('filter_'+$filterName) -Combo;Wait-State "Reopen dropdown $filterName" {param($state,$key) $state.ui.filters.PSObject.Properties[$key].Value.open -eq $true} 10 @($filterName) | Out-Null}
-            # Diagnostic only: retain the real popup screenshot, do not guess row geometry
-            # or mutate selection programmatically to make an input test pass.
-            Shot "combo-$filterName-selection-failure"
-            Save-ComboState $filterName 'selection-failure'
-            throw "Combo $filterName opened but keyboard did not select expected option; inspect popup capture"
-        }
+        Save-ComboState $filterName 'mouse'
+        Wait-State "Native combo index $filterName" {param($state,$key,$want)
+            $f=$state.ui.filters.PSObject.Properties[$key].Value
+            $f.index -eq 1 -and $f.open -eq $false -and $f.value -eq $want
+        } 15 @($filterName,$expected) | Out-Null
     }
     Wait-State "Change dropdown $filterName" {param($state,$key,$want) $state.ui.filters.PSObject.Properties[$key].Value.value -eq $want} 30 @($filterName,$expected) | Out-Null
     Shot "filter-$filterName"
