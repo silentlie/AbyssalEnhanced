@@ -79,11 +79,14 @@ def main():
                 button("Details").click(); see("PROPERTIES")
                 header = page.locator("#canvas > [data-kind=HorizontalBox]")
                 expect(header).to_contain_text("Mineral")
+                expect(header).to_contain_text("Colour")
+                nb = button("> Catalogue").bounding_box()
+                assert nb and nb['x'] + nb['width'] < header.bounding_box()['x'], 'Sidebar overlaps workspace'
                 listing = page.locator(".scroll").first
                 hb, lb = header.bounding_box(), listing.bounding_box()
                 assert hb and lb and hb["x"] >= lb["x"]-2 and hb["x"]+hb["width"] <= lb["x"]+lb["width"]+2, (hb, lb)
                 cells = header.locator(":scope > .widget")
-                assert cells.count() == 6
+                assert cells.count() == 8
                 for cell in cells.all():
                     cb = cell.bounding_box()
                     assert cb and cb["x"] >= hb["x"]-2 and cb["x"]+cb["width"] <= hb["x"]+hb["width"]+2, (cb, hb)

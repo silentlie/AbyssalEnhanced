@@ -1,6 +1,7 @@
 local UI=require('ale_interactive')
 local pc={bShowMouseCursor=false,IsValid=function() return true end}
 local live,mode,timer,buttons,fields,view=false,'game',nil,{},{},nil
+local images,texts={},{}
 local failMode=false
 local combos={}; local failCombo=false
 local function slot()
@@ -14,7 +15,7 @@ local function slot()
     return s
 end
 local function obj(name)
-    local w={name=name,children={},Font={Size=24},WidgetStyle={ComboButtonStyle={ButtonStyle={Normal={},Hovered={},Pressed={}}}},ItemStyle={},IsValid=function() return true end}
+    local w={name=name,children={},Font={Size=24},WidgetStyle={Normal={},Hovered={},Pressed={},ComboButtonStyle={ButtonStyle={Normal={},Hovered={},Pressed={}}}},ItemStyle={},Brush={},IsValid=function() return true end}
     function w:SetText(v) self.value=v end
     function w:GetText() return self.value end
     function w:SetContent(c) self.content=c; c.Slot=slot() end
@@ -27,7 +28,10 @@ local function obj(name)
     function w:SetSelectedIndex(i) self.index=i end
     function w:GetSelectedIndex() return self.index end
     function w:ScrollToStart() end
-    function w:SetColorAndOpacity(v) self.colour=v.SpecifiedColor end
+    function w:SetColorAndOpacity(v) self.colour=v.SpecifiedColor or v end
+    function w:SetBrushFromTexture(o) self.Brush={ResourceObject=o,DrawAs=0} end
+    function w:SetBrush(v) self.Brush=v end
+    function w:SetRenderOpacity(v) self.opacity=v end
     function w:SetFont(v) self.Font=v end
     function w:SetAutoWrapText() end
     function w:SetTextOverflowPolicy() end
@@ -66,11 +70,19 @@ function lib:SetInputMode_UIOnlyEx() mode='ui'; if failMode then error('mock inp
 function lib:SetInputMode_GameOnly() mode='game' end
 function StaticFindObject(path)
     if path:find('Default__WidgetBlueprintLibrary',1,true) then return lib end
-    return obj(path:match('%.(.+)$'))
+    if path:sub(1,6)=='/Game/' then
+        local kind=(path:find('AveriaSerif',1,true) or path:find('SourceHanSerif',1,true)) and 'Font' or 'Texture2D'
+        return {ObjectPath=kind..' '..path,IsValid=function() return true end}
+    end
+    local name=path
+    for part in path:gmatch('[^.]+') do name=part end
+    return obj(name)
 end
 function StaticConstructObject(class)
     local w=obj(class.name)
     if class.name=='Button' then buttons[#buttons+1]=w end
+    if class.name=='Image' then images[#images+1]=w end
+    if class.name=='TextBlock' then texts[#texts+1]=w end
     if class.name=='ComboBoxString' then combos[#combos+1]=w end
     if class.name=='EditableTextBox' then fields[#fields+1]=w end
     return w
@@ -112,6 +124,26 @@ local function click(label)
     error('Missing button '..label)
 end
 assert(UI.open(rows,{},3,report)); assert(UI.active() and live and timer and pc.bShowMouseCursor and mode=='ui')
+local hasGemIcon,hasPaper=false,false
+for _,img in ipairs(images) do
+    local path=img.Brush and img.Brush.ResourceObject and img.Brush.ResourceObject.ObjectPath or ''
+    if path:find('T_Icon_NobleCrystal',1,true) then hasGemIcon=true end
+    if path:find('T_Codex_Background_Colorize20_2',1,true) then hasPaper=true end
+end
+assert(hasGemIcon and hasPaper,'Original Codex paper and faceted gemstone textures must bind')
+local bodyFont,headingFont=false,false
+for _,label in ipairs(texts) do
+    local path=label.Font and label.Font.FontObject and label.Font.FontObject.ObjectPath or ''
+    if path:find('AveriaSerif',1,true) then bodyFont=true end
+    if path:find('SourceHanSerifSC-SemiBold_Font',1,true) then headingFont=true end
+end
+assert(bodyFont and headingFont,'Both native serif font families must bind')
+local selectedFrame=false
+for _,b in ipairs(buttons) do
+    local path=b.WidgetStyle and b.WidgetStyle.Normal and b.WidgetStyle.Normal.ResourceObject and b.WidgetStyle.Normal.ResourceObject.ObjectPath or ''
+    if path:find('T_Codex_ItemSelected_Background',1,true) then selectedFrame=true end
+end
+assert(selectedFrame,'Native Codex selected-row frame must bind')
 -- Native catalogue rows must stretch their HorizontalBox across the parent Button.
 local columnRows=0
 for _,b in ipairs(buttons) do
@@ -122,6 +154,11 @@ for _,b in ipairs(buttons) do
     end
 end
 assert(columnRows>0,'Expected at least one structured catalogue row')
+-- Missing native assets must not prevent construction. Sidebar stays left of workspace.
+local nav,search
+for _,b in ipairs(buttons) do if b.content and b.content.value=='> Catalogue' then nav=b end end
+assert(nav and nav.Slot.anchors.Maximum.X<0.17)
+assert(fields[1].Slot.anchors.Minimum.X>0.17)
 fields[1].value='no match'; for i=1,10 do timer() end
 click('Reset'); assert(fields[1].value=='')
 assert(#combos==6); assert(combos[1].ItemStyle.TextColor.SpecifiedColor.R==require('ale_theme').menuText.R)

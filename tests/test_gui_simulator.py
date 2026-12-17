@@ -38,15 +38,20 @@ def main():
         text(sim, "12 results")
         assert sim.state["active"] and sim.state["timerActive"]
         assert any(n.get("anchors") for n in nodes(sim))
-        assert any(n["kind"] == "HorizontalBox" and len(n["children"]) == 6 and n.get("anchors") for n in nodes(sim))
+        assert any(n["kind"] == "HorizontalBox" and len(n["children"]) == 8 and n.get("anchors") for n in nodes(sim))
         text(sim, "Hardness:")
         assert any(n.get("brush",{}).get("DrawAs")==4 for n in nodes(sim) if isinstance(n.get("brush"),dict))
-        assert any(n["kind"]=="SizeBox" and n.get("widthOverride")==14 for n in nodes(sim))
+        assert any(n["kind"]=="SizeBox" and n.get("widthOverride")==19 for n in nodes(sim))
+        assert any(n["kind"]=="Image" and "T_Icon_NobleCrystal" in n.get("texturePath","") for n in nodes(sim)), "Native faceted gem icon missing"
+        assert any("AveriaSerif" in n.get("fontPath","") for n in nodes(sim)), "Native body font missing"
+        assert any("SourceHanSerifSC-SemiBold_Font" in n.get("fontPath","") for n in nodes(sim)), "Native heading font missing"
+        assert any(n["kind"]=="Button" and "T_Codex_ItemSelected_Background" in n.get("brush",{}).get("ResourcePath","") for n in nodes(sim)), "Codex selected-row frame missing"
         fill(sim, "Search gemstone name", "amethyst")
         text(sim, "1 results")
         before = [n["id"] for n in nodes(sim) if n["kind"]=="Button" and "Amethyst |" in label(n)]
         click(sim, "Pin compare")
         text(sim, "Pinned: Amethyst")
+        assert any(n["kind"]=="Button" and label(n).startswith("* |") and "Amethyst" in label(n) for n in nodes(sim)), "Pinned row indicator missing"
         assert before == [n["id"] for n in nodes(sim) if n["kind"]=="Button" and "Amethyst |" in label(n)]
         click(sim, "Reset")
         ruby = next(n for n in nodes(sim) if n["kind"] == "Button" and label(n).startswith("Ruby |"))

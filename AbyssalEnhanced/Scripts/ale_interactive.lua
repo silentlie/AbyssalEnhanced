@@ -22,13 +22,22 @@ end
 local function detailMode(s,mode)
     for key,pair in pairs(s.detailButtons or {}) do Widgets.selected(pair[1],pair[2],key==mode,false) end
 end
+local function gemPreviewColour(s,colour)
+    local base={R=math.max(0,colour.R*0.48),G=math.max(0,colour.G*0.48),B=math.max(0,colour.B*0.48),A=1}
+    pcall(function() s.swatch:SetBrushColor(base) end)
+    if s.gemBase then pcall(function() s.gemBase:SetColorAndOpacity(base) end) end
+    if s.gemSymbol then pcall(function() s.gemSymbol:SetColorAndOpacity(colour) end) end
+end
 local function details(s)
     detailMode(s,'details')
     local r=chosen(s)
     set(s.detail,Model.detail(s.model,r))
+    set(s.heroName,r and C.name(r) or 'No mineral selected')
+    set(s.heroMeta,r and (C.family(r)..' | Rank '..P.number(r.GemRank)) or 'Choose a gemstone from the catalogue')
     if r and r.Color and type(r.Color.R)=='number' and type(r.Color.G)=='number' and type(r.Color.B)=='number' then
-        s.swatch:SetBrushColor({R=r.Color.R,G=r.Color.G,B=r.Color.B,A=1})
-    else s.swatch:SetBrushColor({R=0.2,G=0.2,B=0.2,A=1}) end
+        local colour={R=r.Color.R,G=r.Color.G,B=r.Color.B,A=1}
+        gemPreviewColour(s,colour)
+    else gemPreviewColour(s,{R=0.2,G=0.2,B=0.2,A=1}) end
 end
 local function updateStatus(s)
     local pinned=s.compareId and Plan.find(s.model.rows,s.compareId)
@@ -82,6 +91,7 @@ end
 local function sources(s,all)
     local r=chosen(s); if not r then return end
     detailMode(s,all and 'all' or 'licence')
+    set(s.heroName,C.name(r)); set(s.heroMeta,all and 'All source pools' or 'Current licence pools')
     local found=Model.sources(s.model,r,all)
     local lines={C.name(r)..' | '..#found..' candidates','Pool evidence only; stock/reputation unknown.',''}
     for _,x in ipairs(found) do lines[#lines+1]=W.sourceDetail(x); lines[#lines+1]='' end
@@ -163,75 +173,92 @@ function M.open(rows,mods,licence,getSources)
         assert(C.valid(s.tree),'Cannot create widget tree')
         s.root.WidgetTree=s.tree
         stage='canvas and controls'
-        -- Full viewport modal with inset contents; no original widgets modified.
+        -- Reference-inspired codex workspace: fixed sidebar, wide table, persistent inspector.
         s.canvas=create(s,'CanvasPanel'); s.tree.RootWidget=s.canvas
-        Widgets.panel(s,0.035,0.035,0.965,0.965,Theme.brass)
-        Widgets.panel(s,0.039,0.039,0.961,0.961,Theme.panel)
-        Widgets.panel(s,0.055,0.195,0.945,0.945,Theme.brass)
-        Widgets.panel(s,0.059,0.199,0.941,0.941,Theme.parchment)
-        Widgets.panel(s,0.065,0.117,0.935,0.121,Theme.brass)
-        Widgets.panel(s,0.065,0.19,0.935,0.194,Theme.brass)
-        local heading=text(s,'ABYSSAL ENHANCED',Theme.accent,24)
-        heading:SetColorAndOpacity(Theme.slate(Theme.accent))
-        place(s,heading,0.08,0.048,0.38,0.115)
-        place(s,text(s,'Artisan’s Lapidary  |  Workshop reference',Theme.text,16),0.385,0.062,0.70,0.115)
-        place(s,text(s,'1.0.0-beta.4',Theme.accent,16),0.70,0.08,0.78,0.13)
-        local close=button(s,'Close [F1/F8]',M.close); place(s,close,0.78,0.08,0.92,0.13)
+        Widgets.panel(s,0.002,0.005,0.998,0.995,Theme.brass)
+        Widgets.panel(s,0.006,0.010,0.994,0.990,Theme.panel)
+        Widgets.panel(s,0.008,0.076,0.992,0.080,Theme.brass)
+        local heading=text(s,'ABYSSAL ENHANCED',Theme.accent,25)
+        place(s,heading,0.023,0.009,0.35,0.077)
+        place(s,text(s,'Artisan’s Lapidary  |  Workshop reference',Theme.text,16),0.35,0.014,0.73,0.077)
+        place(s,text(s,'1.0.0-beta.4',Theme.accent,16),0.755,0.014,0.85,0.077)
+        local close=button(s,'Close [F1/F8]',M.close); place(s,close,0.855,0.014,0.982,0.071)
         Shell.build(s)
         Shell.mount(s,'catalogue')
-        place(s,text(s,'Gemstone Catalogue',Theme.ink,23),0.08,0.205,0.51,0.25)
-        place(s,text(s,'Reference index  |  Read-only',Theme.muted,18),0.53,0.205,0.92,0.25)
+        Widgets.panel(s,0.167,0.174,0.665,0.967,Theme.brass)
+        Widgets.panel(s,0.172,0.18,0.660,0.961,Theme.parchment)
+        -- The square Codex spread fits this near-square catalogue workspace; keep it subtle beneath content.
+        Widgets.art(s,'paper',0.172,0.18,0.660,0.961,0.34,{tint=Theme.white})
+        -- The Codex background is an illustration of a book, not a tiling paper texture.
+        Widgets.panel(s,0.672,0.174,0.984,0.967,Theme.brass)
+        Widgets.panel(s,0.677,0.18,0.979,0.961,Theme.sidebar)
+        Widgets.art(s,'crystal',0.183,0.192,0.207,0.236,0.72,{tint=Theme.iconGold})
+        place(s,text(s,'Search & Filters',Theme.paperHeading,20),0.210,0.190,0.43,0.239)
+        place(s,text(s,'Reference index | Read-only',Theme.paperMuted,15),0.43,0.195,0.650,0.239)
         s.input=create(s,'EditableTextBox'); s.input:SetText(FText(s.model.query))
         s.input:SetHintText(FText('Search gemstone name'))
         -- Dark foreground on Unreal's existing light edit box; optional reflected style API.
         if not Widgets.inputStyle(s.input) then log('Search contrast styling unavailable') end
-        place(s,s.input,0.08,0.255,0.41,0.305)
+        place(s,s.input,0.183,0.244,0.462,0.301)
         local apply=button(s,'Search',function()
             local q=C.scalar(s.input:GetText()); assert(type(q)=='string','Text conversion failed')
             s.model.query=q; redraw(s)
-        end); place(s,apply,0.41,0.255,0.51,0.305)
-        filter(s,'family',s.model.families,function(v) return v=='' and 'Family: All' or v end,0.51,0.255,0.70,0.305)
-        filter(s,'rank',s.model.ranks,function(v) return v==0 and 'Rank: All' or ('Rank '..v) end,0.70,0.255,0.81,0.305)
+        end); place(s,apply,0.462,0.244,0.556,0.301)
+        filter(s,'family',s.model.families,function(v) return v=='' and 'Family: All' or v end,0.183,0.305,0.337,0.362)
+        filter(s,'rank',s.model.ranks,function(v) return v==0 and 'Rank: All' or ('Rank '..v) end,0.337,0.305,0.427,0.362)
         local avail; avail,s.availableLabel=button(s,'All gems',function()
             s.model.available=not s.model.available; redraw(s)
-        end); place(s,avail,0.81,0.255,0.92,0.305)
-        filter(s,'colour',s.model.colours,function(v) return v=='' and 'Colour: All' or v end,0.08,0.31,0.25,0.36)
-        filter(s,'sort',s.model.sorts,function(v) return 'Sort: '..v end,0.25,0.31,0.42,0.36)
-        local resetButton=button(s,'Reset',function() reset(s) end); place(s,resetButton,0.42,0.31,0.51,0.36)
-        local direction,label=button(s,'Ascending',function() s.model.descending=not s.model.descending; redraw(s) end); place(s,direction,0.53,0.31,0.67,0.36)
+        end); place(s,avail,0.183,0.369,0.304,0.426)
+        filter(s,'colour',s.model.colours,function(v) return v=='' and 'Colour: All' or v end,0.427,0.305,0.539,0.362)
+        filter(s,'sort',s.model.sorts,function(v) return 'Sort: '..v end,0.539,0.305,0.650,0.362)
+        local resetButton=button(s,'Reset',function() reset(s) end); place(s,resetButton,0.556,0.244,0.650,0.301)
+        local direction,label=button(s,'Ascending',function() s.model.descending=not s.model.descending; redraw(s) end); place(s,direction,0.304,0.369,0.438,0.426)
         s.direction=label
         local pin,pinLabel; pin,pinLabel=button(s,'Pin compare',function()
             local r=chosen(s)
             if s.compareId then s.compareId=nil; set(pinLabel,'Pin compare')
             elseif r then s.compareId=r.id; set(pinLabel,'Clear pin') end
             Widgets.selected(pin,pinLabel,s.compareId~=nil,false)
+            Table.markPin(s)
             updateStatus(s)
-        end); place(s,pin,0.67,0.31,0.79,0.36)
+        end); place(s,pin,0.690,0.890,0.826,0.949)
         local compare,compareLabel=button(s,'Compare',function()
             local r=chosen(s); local p=s.compareId and Plan.find(s.model.rows,s.compareId)
             detailMode(s,'comparison')
-            if p and r then set(s.detail,Plan.compare(p,r)) else set(s.detail,'Select a mineral and Pin compare, then select another and Compare.') end
-        end); place(s,compare,0.79,0.31,0.92,0.36)
-        s.status=text(s,''); place(s,s.status,0.08,0.365,0.92,0.405)
-        place(s,text(s,'MINERALS  |  H hardness · T toughness',Theme.ink,18),0.08,0.415,0.51,0.46)
-        Widgets.panel(s,0.075,0.465,0.515,0.925,Theme.brass)
-        Widgets.panel(s,0.08,0.47,0.51,0.92,Theme.parchment)
-        local ok,header=pcall(Widgets.columns,s,{'Mineral','Family','Rank','H','T'},Theme.ink)
+            if p and r then set(s.heroName,'Comparison'); set(s.heroMeta,C.name(p)..' / '..C.name(r)); set(s.detail,Plan.compare(p,r)) else set(s.detail,'Select a mineral and Pin compare, then select another and Compare.') end
+        end); place(s,compare,0.826,0.890,0.966,0.949)
+        s.status=text(s,'',Theme.paperInk,16); place(s,s.status,0.183,0.431,0.650,0.492)
+        place(s,text(s,'MINERALS | H hardness · T toughness',Theme.paperHeading,16),0.183,0.487,0.650,0.53)
+        Widgets.panel(s,0.180,0.531,0.652,0.952,Theme.outline)
+        Widgets.panel(s,0.183,0.535,0.649,0.948,Theme.parchment)
+        Widgets.panel(s,0.184,0.537,0.648,0.585,Theme.sidebar)
+        local ok,header=pcall(Widgets.columns,s,{'Mineral','Family','Rank','H','T','Colour'},Theme.accent)
         s.columnSupport=ok
         if ok then
-            place(s,header,0.088,0.47,0.502,0.51)
-            Widgets.panel(s,0.084,0.51,0.506,0.514,Theme.brass)
+            place(s,header,0.188,0.539,0.644,0.584)
         end
-        s.list=create(s,'ScrollBox'); place(s,s.list,0.08,ok and 0.515 or 0.47,0.51,0.92)
-        local detailButton,detailLabel=button(s,'Details',function() details(s) end); place(s,detailButton,0.53,0.41,0.62,0.46)
-        local sourceButton,sourceLabel=button(s,'My licence',function() sources(s,false) end); place(s,sourceButton,0.62,0.41,0.75,0.46)
-        local allButton,allLabel=button(s,'All sources',function() sources(s,true) end); place(s,allButton,0.75,0.41,0.88,0.46)
+        s.list=create(s,'ScrollBox'); place(s,s.list,0.184,ok and 0.586 or 0.537,0.648,0.948)
+        -- Inspector hero uses a real colour swatch, never an invented gem thumbnail.
+        Widgets.panel(s,0.689,0.195,0.765,0.305,Theme.brass)
+        Widgets.panel(s,0.694,0.200,0.760,0.300,Theme.detail)
+        s.swatch=create(s,'Border'); place(s,s.swatch,0.705,0.213,0.749,0.287)
+        s.gemBase=Widgets.art(s,'sphere',0.705,0.213,0.749,0.287,0.94)
+        s.gemSymbol=Widgets.art(s,'nobleGem',0.709,0.217,0.745,0.283,0.98,{tint=Theme.iconGold})
+        Widgets.art(s,'medallion',0.690,0.195,0.765,0.305,0.76,{tint=Theme.iconGold})
+        s.heroName=text(s,'Select a gemstone',Theme.accent,24)
+        place(s,s.heroName,0.772,0.195,0.969,0.254)
+        s.heroMeta=text(s,'',Theme.text,16)
+        place(s,s.heroMeta,0.772,0.254,0.969,0.311)
+        Widgets.tooltip(s.heroMeta,'Original in-game faceted crystal icon, tinted by mineral display colour; not a live 3D render.')
+        local detailButton,detailLabel=button(s,'Details',function() details(s) end); place(s,detailButton,0.688,0.320,0.775,0.378)
+        local sourceButton,sourceLabel=button(s,'My licence',function() sources(s,false) end); place(s,sourceButton,0.775,0.320,0.869,0.378)
+        local allButton,allLabel=button(s,'All sources',function() sources(s,true) end); place(s,allButton,0.869,0.320,0.969,0.378)
         s.detailButtons={details={detailButton,detailLabel},licence={sourceButton,sourceLabel},all={allButton,allLabel},comparison={compare,compareLabel}}
-        s.swatch=create(s,'Border'); place(s,s.swatch,0.89,0.41,0.92,0.46)
-        Widgets.panel(s,0.525,0.465,0.925,0.925,Theme.brass)
-        Widgets.panel(s,0.53,0.47,0.92,0.92,Theme.detail)
-        local scroll=create(s,'ScrollBox'); place(s,scroll,0.53,0.47,0.92,0.92)
-        s.detail=Widgets.report(s,scroll)
+        Widgets.panel(s,0.685,0.384,0.971,0.884,Theme.brass)
+        Widgets.panel(s,0.690,0.390,0.966,0.878,Theme.parchment)
+        -- Keep the report surface flat pending reviewed paper swatches.
+        local scroll=create(s,'ScrollBox'); place(s,scroll,0.690,0.390,0.966,0.878)
+        s.detail=Widgets.report(s,scroll,true)
         Views.build(s)
         Shell.mount(s,'settings')
         local settingsTitle=text(s,'Preferences | Read-only gameplay',Theme.ink,23)
