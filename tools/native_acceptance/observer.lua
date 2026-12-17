@@ -97,6 +97,17 @@ if ciOut and ciOut~='' then
                     local file=assert(io.open(ciOut..'/runtime-summary.json','wb'))
                     file:write(C.json(report));file:close()
                     lastCommand=line;note('COMMAND_OK '..line)
+                elseif sequence and verb=='resourceprobe' then
+                    assert(type(licence)=='number','Resource probe requires workshop')
+                    local ok,report=pcall(function() return require('ale_ci_resource_probe').run(pc) end)
+                    if not ok then report={previewAttached=false,errors=C.array({tostring(report)})} end
+                    local file=assert(io.open(ciOut..'/resource-report.json','wb'))
+                    file:write(C.json(report));file:close()
+                    lastCommand=line;note('COMMAND_OK '..line)
+                elseif sequence and verb=='resourceclose' then
+                    local module=package.loaded['ale_ci_resource_probe']
+                    if module then module.close() end
+                    lastCommand=line;note('COMMAND_OK '..line)
                 elseif sequence and (verb=='renderon' or verb=='renderoff') then
                     assert(type(licence)=='number','Render control requires workshop')
                     local enabled=verb=='renderon'

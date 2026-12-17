@@ -65,6 +65,7 @@ jobs:
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/*.png
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/result.json
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/runtime-summary.json
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/resource-report.json
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/acceptance-evidence.json
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/visual-report.json
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/stages.txt

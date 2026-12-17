@@ -272,6 +272,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or $actualCandidate -ne $expectedCandidate) { throw "Candidate revision mismatch: $actualCandidate" }
     Write-Host "Production candidate: $actualCandidate"
     Copy-Item -LiteralPath (Join-Path $candidate 'AbyssalEnhanced\Scripts') -Destination $scripts -Recurse
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'resource-probe.lua') -Destination (Join-Path $scripts 'ale_ci_resource_probe.lua')
     $main = Join-Path $scripts 'main.lua'
     $interactive = Join-Path $scripts 'ale_interactive.lua'
     $widgets = Join-Path $scripts 'ale_widgets.lua'
@@ -379,6 +380,15 @@ public static class ALEWin {
     if($scenarios.Count -ne 3 -or @($scenarios | Where-Object {!$_.modelAgreement -or !$_.monotonic -or $_.availableGems -gt $expectedGems}).Count){throw 'Licence scenario model invariants failed'}
     $expectedAvailable=[int]($scenarios | Where-Object {$_.licence -eq $Licence}).availableGems
     Pass 'Read-only licence scenario consistency and monotonic coverage'
+    $cmd='302 resourceprobe'
+    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Wait-State 'Read-only native UI resource discovery' {param($s,$expected) $s.command -eq $expected} 150 @($cmd) | Out-Null
+    $resources=Get-Content -LiteralPath (Join-Path $out 'resource-report.json') -Raw | ConvertFrom-Json
+    Write-Host ('Resource discovery: '+([ordered]@{counts=$resources.counts;mineralTextureCount=$resources.mineralTextureCount;loadedGemTextureCount=$resources.loadedGemTextureCount;loadedUICandidateCount=$resources.loadedUICandidateCount;previewAttached=$resources.previewAttached;samples=$resources.samples;errors=$resources.errors}|ConvertTo-Json -Depth 8 -Compress))
+    if($resources.previewAttached){Start-Sleep -Seconds 4;Shot 'resource-preview'}
+    $cmd='303 resourceclose'
+    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Wait-State 'Remove isolated resource preview' {param($s,$expected) $s.command -eq $expected} 30 @($cmd) | Out-Null
     Start-Sleep -Seconds 8
     Shot '01-workshop'
     Key 112
