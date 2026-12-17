@@ -27,7 +27,7 @@ jobs:
       - name: Checkout latest native-safe refinement candidate
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 55608ce4ddd86a46aa1c69e838c50c33735981fb
+          ref: 8d5b55a5ff3a0c9fda1fe50d79b5c4fbafc21ae5
           path: candidate
           persist-credentials: false
           sparse-checkout: |

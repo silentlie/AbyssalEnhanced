@@ -3,7 +3,7 @@ param([ValidateSet(1,2,3)][int]$Licence=1)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $candidate = Join-Path $root 'candidate'
-$expectedCandidate = '55608ce4ddd86a46aa1c69e838c50c33735981fb'
+$expectedCandidate = '8d5b55a5ff3a0c9fda1fe50d79b5c4fbafc21ae5'
 $out = Join-Path $env:RUNNER_TEMP "ale-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $env:ALE_NATIVE_CI_OUT = $out
@@ -608,6 +608,13 @@ public static class ALEWin {
         }
         if ($recoveryCreated) { Remove-Item -LiteralPath $recovery -Force }
     } finally {
+        # Preserve the Unreal log when the native client reports a fatal error.
+        $gameLogs=Join-Path $env:LOCALAPPDATA 'GCMC\Saved\Logs'
+        if(Test-Path -LiteralPath $gameLogs){
+            Get-ChildItem -LiteralPath $gameLogs -Filter '*.log' -File |
+                Sort-Object LastWriteTime -Descending | Select-Object -First 2 |
+                ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $out -Force }
+        }
         $script:visualResults.ToArray() | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $out 'visual-report.json')
         [ordered]@{commit=$env:GITHUB_SHA;candidate=$expectedCandidate;licence=$Licence;passed=@($passed.ToArray());localFixture=$fixture;recoveryPending=(Test-Path -LiteralPath $recovery)} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'result.json')
         Remove-Item Env:ALE_NATIVE_CI_OUT -ErrorAction SilentlyContinue

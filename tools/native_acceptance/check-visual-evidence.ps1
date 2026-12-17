@@ -4,7 +4,7 @@ Add-Type -AssemblyName System.Drawing
 $out=Join-Path $env:RUNNER_TEMP "ale-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
 $result=Get-Content -LiteralPath (Join-Path $out 'result.json') -Raw | ConvertFrom-Json
 if($result.recoveryPending){throw 'Original game recovery pending'}
-if($result.candidate -ne '55608ce4ddd86a46aa1c69e838c50c33735981fb'){throw 'Wrong production candidate'}
+if($result.candidate -ne '8d5b55a5ff3a0c9fda1fe50d79b5c4fbafc21ae5'){throw 'Wrong production candidate'}
 if($result.passed -notcontains 'Compact interactive acceptance'){throw 'Compact interaction checks incomplete'}
 $base=@('02-catalogue','gem-hero','03-search','04-comparison','filter-licence','search-empty','read-commissions','read-inventory','read-extraction','read-faceting','read-automation','tab-settings','06-fallback')
 $compact=@('compact-catalogue','compact-gem-hero','compact-commissions','compact-inventory','compact-extraction','compact-faceting','compact-automation','compact-settings','compact-licence-filter','compact-search','compact-comparison','read-compact-commissions','read-compact-inventory','read-compact-extraction','read-compact-faceting','read-compact-automation')
