@@ -186,7 +186,7 @@ function Choose-Filter([string]$filterName) {
         Save-ComboState $filterName 'open'
         Shot "combo-$filterName-open"
         # Slate popup may have keyboard focus, not the ComboBox itself. Do not refocus
-        # the main window between input events. Try keyboard then actual popup row click.
+        # the main window between input events. Try keyboard and collect evidence before calibrating popup row clicks.
         [ALEWin]::keybd_event(40,0,0,[UIntPtr]::Zero)
         Start-Sleep -Milliseconds 250
         [ALEWin]::keybd_event(40,0,2,[UIntPtr]::Zero)
@@ -354,6 +354,23 @@ public static class ALEWin {
     # Calibrated against 1280x800 title capture from run 49808887341.
     Click 0.271 0.454
     Wait-State 'Expected workshop licence and world rendering disabled' {param($state,$expectedLicence) $state.licence -eq $expectedLicence -and $state.worldRendering -eq $false} 150 @($Licence) | Out-Null
+    # Research uses direct native readers, independently of the GUI.
+    $cmd='301 snapshot'
+    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Wait-State 'Direct runtime data snapshot' {param($state,$expectedCommand) $state.command -eq $expectedCommand} 150 @($cmd) | Out-Null
+    $summary=Get-Content -LiteralPath (Join-Path $out 'runtime-summary.json') -Raw | ConvertFrom-Json
+    Write-Host ('Runtime research summary: '+($summary | ConvertTo-Json -Depth 6 -Compress))
+    $localSnapshot=Join-Path 'C:\UnrealCI\Tools\NativeResearch\Snapshots' "$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+    New-Item -ItemType Directory -Path $localSnapshot -Force | Out-Null
+    foreach($dataset in @('catalogue','sources','player','inventory','requests','facets','tools')){
+        $source=Join-Path $out "local-$dataset.json"
+        if(Test-Path -LiteralPath $source -PathType Leaf){Move-Item -LiteralPath $source -Destination (Join-Path $localSnapshot "$dataset.json")}
+    }
+    Copy-Item -LiteralPath (Join-Path $out 'runtime-summary.json') -Destination $localSnapshot
+    if(!$summary.sets.catalogue.ok -or $summary.sets.catalogue.gems -le 0 -or $summary.sets.catalogue.rowErrors -ne 0){throw 'Direct mineral catalogue reader did not produce a complete row scan'}
+    if(!$summary.sets.player.ok -or $summary.sets.player.licence -ne $Licence){throw 'Direct player reader did not match expected licence'}
+    Pass 'Direct mineral and player reader invariants'
+    $expectedGems=[int]$summary.sets.catalogue.gems
     Start-Sleep -Seconds 8
     Shot '01-workshop'
     Key 112
@@ -371,6 +388,8 @@ public static class ALEWin {
     $s = Wait-State 'Catalogue reset' {param($s) $s.ui.query -eq '' -and $s.ui.count -gt 0}
     if($s.ui.available){throw 'Reset must clear licence filter'}
     $allCount=$s.ui.count
+    if($allCount -ne $expectedGems){throw "Native GUI all-gems count $allCount differs from direct DataTable count $expectedGems"}
+    Pass 'Direct DataTable and native GUI catalogue counts agree'
     Click-Target 'available'
     Wait-State 'Licence-only filter enabled' {param($state,$total) $state.ui.available -and $state.ui.count -gt 0 -and $state.ui.count -le $total} 60 @($allCount) | Out-Null
     Shot 'filter-licence'
