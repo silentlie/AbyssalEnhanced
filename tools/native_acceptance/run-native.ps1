@@ -170,12 +170,43 @@ function Search-Gem($name) {
     Click-Target 'search'
     Wait-State "Search $name" {param($state,$query) $state.ui.active -and $state.ui.query -eq $query -and $state.ui.count -gt 0} 60 @($name) | Out-Null
 }
+function Save-ComboState([string]$key,[string]$stage) {
+    $s=Read-State
+    $entry=$s.ui.filters.PSObject.Properties[$key].Value
+    $entry | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out "probe-combo-$key-$stage.json")
+    Write-Host "Combo $key $stage $($entry | ConvertTo-Json -Compress -Depth 6)"
+}
 function Choose-Filter([string]$filterName) {
     $filter=(Read-State).ui.filters.PSObject.Properties[$filterName].Value
     if ($null -eq $filter.next) { throw "No alternative $filterName option" }
     $expected=$filter.next
     Click-Target ('filter_'+$filterName) -Combo:([bool]$filter.combo)
-    if ($filter.combo) { Start-Sleep -Milliseconds 500; Key 40; Key 13 }
+    if ($filter.combo) {
+        Wait-State "Open dropdown $filterName" {param($state,$key) $state.ui.filters.PSObject.Properties[$key].Value.open -eq $true} 10 @($filterName) | Out-Null
+        Save-ComboState $filterName 'open'
+        Shot "combo-$filterName-open"
+        # Slate popup may have keyboard focus, not the ComboBox itself. Do not refocus
+        # the main window between input events. Try keyboard then actual popup row click.
+        [ALEWin]::keybd_event(40,0,0,[UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 250
+        [ALEWin]::keybd_event(40,0,2,[UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 750
+        Save-ComboState $filterName 'down'
+        [ALEWin]::keybd_event(13,0,0,[UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 250
+        [ALEWin]::keybd_event(13,0,2,[UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 1000
+        Save-ComboState $filterName 'enter'
+        $current=(Read-State).ui.filters.PSObject.Properties[$filterName].Value
+        if($current.value -ne $expected){
+            if(!$current.open){Click-Target ('filter_'+$filterName) -Combo;Wait-State "Reopen dropdown $filterName" {param($state,$key) $state.ui.filters.PSObject.Properties[$key].Value.open -eq $true} 10 @($filterName) | Out-Null}
+            # Diagnostic only: retain the real popup screenshot, do not guess row geometry
+            # or mutate selection programmatically to make an input test pass.
+            Shot "combo-$filterName-selection-failure"
+            Save-ComboState $filterName 'selection-failure'
+            throw "Combo $filterName opened but keyboard did not select expected option; inspect popup capture"
+        }
+    }
     Wait-State "Change dropdown $filterName" {param($state,$key,$want) $state.ui.filters.PSObject.Properties[$key].Value.value -eq $want} 30 @($filterName,$expected) | Out-Null
     Shot "filter-$filterName"
     Click-Target 'reset'
