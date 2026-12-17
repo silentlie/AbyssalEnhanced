@@ -24,10 +24,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Checkout visual refinement candidate
+      - name: Checkout latest native-safe refinement candidate
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 6393ab8829447848a3f99c13b4032394da710b0c
+          ref: 422aa8bd2c969553bfa1ac1cbeea081896e6998d
           path: candidate
           persist-credentials: false
           sparse-checkout: |
