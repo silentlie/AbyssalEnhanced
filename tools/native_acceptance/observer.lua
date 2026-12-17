@@ -49,9 +49,11 @@ if ciOut and ciOut~='' then
                     local datasets={catalogue=R.catalogue,sources=T.sources,player=T.player,
                         inventory=live.inventory,requests=live.requests,facets=live.facets,tools=live.tools}
                     local report={schema=1,licence=licence,level=level,sets={}}
+                    local extracted={}
                     for _,name in ipairs({'catalogue','sources','player','inventory','requests','facets','tools'}) do
                         local ok,value=pcall(datasets[name])
                         if ok and type(value)=='table' then
+                            extracted[name]=value
                             local entry={ok=true}
                             for _,key in ipairs({'minerals','modifiers','rows','merchants','lines','ores','offers','scores','errors'}) do
                                 if type(value[key])=='table' then entry[key]=#value[key] end
@@ -67,6 +69,30 @@ if ciOut and ciOut~='' then
                             local file=assert(io.open(ciOut..'/local-'..name..'.json','wb'))
                             file:write(C.json(value));file:close()
                         else report.sets[name]={ok=false,error=tostring(value)} end
+                    end
+                    -- Counterfactual licence filters use real source definitions,
+                    -- not modified player state; they do not certify higher-level saves.
+                    if extracted.catalogue and extracted.sources then
+                        local model=require('ale_catalogue')
+                        local gems=C.search(extracted.catalogue.minerals,'',{gems=true})
+                        local scenarios=C.array()
+                        local previous={}
+                        for l=1,3 do
+                            local m=model.new(extracted.catalogue.minerals,{},l,function() return extracted.sources end)
+                            m.available=true
+                            local filtered=model.filter(m)
+                            local eligible=W.find(extracted.sources,gems,l,false)
+                            local ids={}
+                            for _,route in ipairs(eligible) do ids[route.id]=true end
+                            local count=0;for _ in pairs(ids) do count=count+1 end
+                            local monotonic=true;for id in pairs(previous) do if not ids[id] then monotonic=false end end
+                            local agreement=#filtered==count
+                            for _,row in ipairs(filtered) do if not ids[row.id] then agreement=false end end
+                            scenarios[#scenarios+1]={licence=l,availableGems=#filtered,sourceRoutes=#eligible,
+                                modelAgreement=agreement,monotonic=monotonic}
+                            previous=ids
+                        end
+                        report.licenceScenarios=scenarios
                     end
                     local file=assert(io.open(ciOut..'/runtime-summary.json','wb'))
                     file:write(C.json(report));file:close()
