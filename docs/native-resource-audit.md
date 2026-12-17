@@ -169,6 +169,29 @@ The loaded font-use survey reported:
 
 This is evidence of in-game usage, not a readability score. The Alchemical Madness font is decorative/symbol-like and should not be used for general labels. SourceHan Serif SC SemiBold is the strongest candidate to test against the actual game UI. Averia Serif may still be useful for selected body copy, but its current use as the default for nearly every small ALE label is not supported by the frequency survey.
 
+## Native UI framework components found in the earlier discovery snapshot
+
+The earlier 15 December loaded-object discovery snapshot contains additional UI framework components that were not included in the 40-item scored asset shortlist. These are more relevant to the application shell and catalogue than several of the decorative candidates.
+
+| Blueprint | Observed reflected structure | Assessment |
+|---|---|---|
+| \`WBP_GCMCWindow\` | \`NamedSlot\`, \`Image_Rec\`, \`Border_44\`, \`BackgroundBlur_37\`, \`WindowStyle\`, \`DefaultWindowBrush\`, \`CopperEtchedWindowBrush\`; functions \`SetWindowStyle\`, \`RefreshWindowStyle\`, \`PreConstruct\`, \`Construct\` | **Highest-priority shell candidate.** The named content slot and window-style properties suggest the game already has a reusable window frame with more authentic styling than our hand-built Border stack. |
+| \`WBP_CodexButton\` | Child references to \`WBP_GCMCText\`, \`WBP_GCMCButton\`, a \`NamedSlot\`, an \`Image\`, and \`CodexStringID\`; click delegate | **High-priority navigation candidate.** This is a native composition of the game's own button/text/image controls. |
+| \`WBP_MineralCatalogRowBase\` | A named slot \`Slot_BeforeColor\` was observed under its \`WidgetTree\` | **Highest-priority catalogue-row candidate.** It is directly associated with mineral catalogue presentation. The full row layout and inherited class still need inspection. |
+| \`WBP_GCMCButton\` | Seen as a child component in multiple game screens, including jewellery making, workshop tools, inventory, requests and the character window | **High-priority primitive.** It appears to be the game's shared button component. Its own properties and style states need a focused inspection. |
+| \`WBP_GCMCWidget\` | Properties include \`BlockWorkpawnInput\`, \`SelfName\`, and \`HideWhileHover\`; functions include Construct/Destruct, mouse enter/leave and fade callbacks | **Reference only initially.** It carries hover/fade and workpawn-input behaviour that may not belong in an independent mod window. |
+| \`WBP_DetailItem\` | Properties include \`MainText\`, \`Num\`, \`IconTexture\`, \`ExplicitCodexIcon\`, \`WBP_CurrencyCost\`, \`Async Task\`, and Codex/display flags. It exposes \`Initialize\`, \`ResetForReuse\`, \`SetTextStyle\`, \`SetValueColor\` and related functions. | **Strong inspector-row candidate, but dependency-heavy.** The discovery snapshot also shows a GameInstanceSubsystem lookup in its generated graph. Do not instantiate until the dependency and initialization contract are understood. |
+
+### Revised inspection order
+
+1. \`WBP_GCMCWindow\` — determine whether it can host our existing page canvas through its named slot and whether its style enum/brushes can be set safely.
+2. \`WBP_CodexButton\` and \`WBP_GCMCButton\` — identify the minimum properties required to create authentic navigation controls.
+3. \`WBP_MineralCatalogRowBase\` — inspect its widget-tree children, named slots, selection states and any parent row classes.
+4. \`WBP_DetailItem\` — inspect its initializer and GameInstanceSubsystem dependency before considering it for the inspector.
+5. Small jewellery controls such as \`WBP_CompMaterialButton\` and \`WBP_JewelryDesignColorUnit\` — use as component references for the crafting-related pages.
+
+This changes the likely implementation strategy: reuse the game's window, button, Codex row and detail-row components where safe, then compose them with our existing data model. Do not recreate these controls merely because UMG can draw a rectangle.
+
 ## Widget Blueprint candidates
 
 The focused report shortlisted 40 of the 252 loaded WidgetBlueprintGeneratedClass objects. Names and package paths are confirmed; the role descriptions below are **inferences from naming and package location**, not proof that the widgets are standalone or safe to instantiate.
@@ -274,18 +297,21 @@ The scan:
 - records relevant asset paths in the OreAndGem, Codex, Merchant, Display Cabinet, UIMisc, Hyper UI and Inventory UI packages;
 - inventories loaded WidgetBlueprintGeneratedClass objects;
 - records widget class parent, reflected properties, function names, flags and parameter metadata where UE4SS exposes them;
+- records loaded objects under `:WidgetTree.<MemberName>` as widget-tree node type/name entries grouped by owning blueprint;
 - does not call \`LoadAsset\`, \`StaticConstructObject\`, widget constructors, or game functions;
 - does not export texture bytes, meshes, materials, saves or other proprietary game assets.
 
 The scan may hitch because \`ForEachUObject\` traverses the loaded object set. Run it manually, not on startup or a repeating timer.
 
-**Known limitation:** reflected class metadata is not the same as the full WidgetTree. It does not prove visual appearance, animation bindings, named-slot layout, delegate wiring, runtime dependencies or safe standalone construction. Those require a separate native inspection/controlled preview after the metadata results have been reviewed.
+**Known limitation:** the scan captures loaded `:WidgetTree.<MemberName>` children, but this is not a complete visual-tree export. It does not prove layout geometry, slot padding/alignment, brush state appearance, animation bindings, delegate wiring, runtime dependencies or safe standalone construction. Unloaded widgets are absent. Those require a separate native inspection/controlled preview after the metadata results have been reviewed.
 
 ## Phase 1 exit criteria
 
 - [x] Record the loaded resource counts and focused UI candidate counts.
 - [x] Identify the most relevant gem, Codex, jewellery, faceting, tool and font asset families.
 - [x] List the 40 highest-scored widget blueprint candidates and a cautious reuse shortlist.
+- [x] Add higher-value framework candidates from the earlier discovery snapshot: GCMCWindow, CodexButton, GCMCButton, MineralCatalogRowBase and DetailItem.
+- [x] Extend the runtime audit to capture loaded WidgetTree child types/names by owning blueprint.
 - [x] Identify concrete mismatches in the current ALE resource usage.
 - [x] Add a repeatable read-only runtime audit command and synthetic regression tests.
 - [ ] Run \`ale_ui_audit\` in the current game installation and inspect the generated JSON for widget properties/functions and package coverage.
