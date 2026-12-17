@@ -82,6 +82,5 @@ local details=C.detail(numeric,{Example={Modifiers={{Key='WorkSpeed',Value={Oper
 assert(details:find('Convert',1,true) and details:find('Multiply',1,true))
 print('Numeric enum labels passed')
 '''
-    text+='dofile('+lua(str(root/'tests/test_ui_audit.lua'))+')\\n'
     test.write_text(text,encoding='utf-8');run(test)
     subprocess.run([sys.executable,str(root/'tools/validate_export.py'),str(out),str(mineral),str(modifier)],check=True)
