@@ -27,7 +27,7 @@ jobs:
       - name: Checkout pinned Codex sidebar candidate
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: dd0bc1b463552a47dd6d8b93531d851447b5e403
+          ref: c0b986c6fc296ad57f06fa5caccd2b2dd4dfe9be
           path: candidate
           persist-credentials: false
           sparse-checkout: |

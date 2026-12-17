@@ -3,7 +3,7 @@ param([ValidateSet(1,2,3)][int]$Licence=1)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $candidate = Join-Path $root 'candidate'
-$expectedCandidate = 'dd0bc1b463552a47dd6d8b93531d851447b5e403'
+$expectedCandidate = 'c0b986c6fc296ad57f06fa5caccd2b2dd4dfe9be'
 $out = Join-Path $env:RUNNER_TEMP "ale-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $env:ALE_NATIVE_CI_OUT = $out
@@ -69,7 +69,7 @@ function Bounds {
 function Shot($name,[switch]$Probe) {
     if($name -match '^(read-|tab-|filter-|compact-|0[2345]-|search-empty)'){
         $area=Bounds
-        [ALEWin]::SetCursorPos(($area.Left+[int]($area.Width*0.955)),($area.Top+[int]($area.Height*0.055))) | Out-Null
+        [ALEWin]::SetCursorPos(($area.Left+[int]($area.Width*0.175)),($area.Top+[int]($area.Height*0.11))) | Out-Null
         Start-Sleep -Milliseconds 900
     }
     # Require two consecutive diverse captures, not merely one lucky frame.
@@ -502,7 +502,7 @@ public static class ALEWin {
         Wait-State "Compact navigation $compactPage" {param($state,$pageName) $state.ui.page -eq $pageName} 60 @($compactPage) | Out-Null
         # Move away from buttons to avoid tooltip occlusion in review captures.
         $rect=Bounds
-        [ALEWin]::SetCursorPos(($rect.Left+[int]($rect.Width*0.955)),($rect.Top+[int]($rect.Height*0.055))) | Out-Null
+        [ALEWin]::SetCursorPos(($rect.Left+[int]($rect.Width*0.175)),($rect.Top+[int]($rect.Height*0.11))) | Out-Null
         Start-Sleep -Milliseconds 900
         Shot "compact-$compactPage"
     }
