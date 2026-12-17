@@ -30,6 +30,11 @@ local function details(s)
         s.swatch:SetBrushColor({R=r.Color.R,G=r.Color.G,B=r.Color.B,A=1})
     else s.swatch:SetBrushColor({R=0.2,G=0.2,B=0.2,A=1}) end
 end
+local function updateStatus(s)
+    local pinned=s.compareId and Plan.find(s.model.rows,s.compareId)
+    local status=tostring(#s.filtered)..' results | Licence '..s.model.licence..' | Pinned: '..(pinned and C.name(pinned) or 'None')..' | Display colours approximate'
+    set(s.status,status); Widgets.tooltip(s.status,status)
+end
 local function redraw(s)
     s.pendingQuery=nil; s.queryTicks=0
     s.filtered=Model.filter(s.model)
@@ -40,8 +45,7 @@ local function redraw(s)
     set(s.availableLabel,s.model.available and 'My licence' or 'All gems')
     if s.direction then set(s.direction,s.model.descending and 'Descending' or 'Ascending') end
     pcall(function() s.list:ScrollToStart() end)
-    local pinned=s.compareId and Plan.find(s.model.rows,s.compareId)
-    set(s.status,tostring(#s.filtered)..' results | Licence '..s.model.licence..' | Pinned: '..(pinned and C.name(pinned) or 'None')..' | Display colours approximate')
+    updateStatus(s)
     details(s)
 end
 -- Native combo boxes have no Lua delegate requirement: read selection on the existing timer.
@@ -80,7 +84,7 @@ local function sources(s,all)
     detailMode(s,all and 'all' or 'licence')
     local found=Model.sources(s.model,r,all)
     local lines={C.name(r)..' | '..#found..' candidates','Pool evidence only; stock/reputation unknown.',''}
-    for _,x in ipairs(found) do lines[#lines+1]=W.compact(x); lines[#lines+1]='' end
+    for _,x in ipairs(found) do lines[#lines+1]=W.sourceDetail(x); lines[#lines+1]='' end
     if #found==0 then lines[#lines+1]='No matches in captured pools; not proof of absence.' end
     set(s.detail,table.concat(lines,'\n'))
 end
@@ -88,7 +92,14 @@ function M.active() return session~=nil end
 function M.close()
     local s=session; session=nil
     if not s then return true end
-    if s.ready then remembered=Config.get().rememberFilters and Model.snapshot(s.model) or nil end
+    if s.ready then
+        if Config.get().rememberFilters then
+            -- Capture the latest edit even if close precedes the search debounce.
+            local ok,q=pcall(function() return C.scalar(s.input:GetText()) end)
+            if ok and type(q)=='string' then s.model.query=q end
+            remembered=Model.snapshot(s.model)
+        else remembered=nil end
+    end
     local errors={}
     local function attempt(fn) local ok,e=pcall(fn); if not ok then errors[#errors+1]=tostring(e) end end
     if s.timer then attempt(function() CancelDelayedAction(s.timer) end) end
@@ -104,7 +115,11 @@ local function poll(s)
     if session~=s then return end
     if not C.valid(s.root) or not s.root:IsInViewport() then M.close(); return end
     if Widgets.scan(s.controls,s.page) then return end
-    if s.page~='catalogue' then return end
+    if s.page~='catalogue' then
+        local group=s.pageRows and s.pageRows[s.page]
+        if group then Widgets.scan(group,s.page) end
+        return
+    end
     if Widgets.scan(s.rowControls,s.page) then return end
     local changed=false
     for _,f in ipairs(s.filters) do
@@ -152,11 +167,15 @@ function M.open(rows,mods,licence,getSources)
         s.canvas=create(s,'CanvasPanel'); s.tree.RootWidget=s.canvas
         Widgets.panel(s,0.035,0.035,0.965,0.965,Theme.brass)
         Widgets.panel(s,0.039,0.039,0.961,0.961,Theme.panel)
-        Widgets.panel(s,0.055,0.195,0.945,0.945,Theme.parchment)
-        local heading=text(s,'ABYSSAL ENHANCED  |  Artisan’s Lapidary',Theme.accent,26)
+        Widgets.panel(s,0.055,0.195,0.945,0.945,Theme.brass)
+        Widgets.panel(s,0.059,0.199,0.941,0.941,Theme.parchment)
+        Widgets.panel(s,0.065,0.117,0.935,0.121,Theme.brass)
+        Widgets.panel(s,0.065,0.19,0.935,0.194,Theme.brass)
+        local heading=text(s,'ABYSSAL ENHANCED',Theme.accent,24)
         heading:SetColorAndOpacity(Theme.slate(Theme.accent))
-        place(s,heading,0.08,0.07,0.70,0.13)
-        place(s,text(s,'1.0.0-beta.3',Theme.accent,16),0.70,0.08,0.78,0.13)
+        place(s,heading,0.08,0.048,0.38,0.115)
+        place(s,text(s,'Artisan’s Lapidary  |  Workshop reference',Theme.text,16),0.385,0.062,0.70,0.115)
+        place(s,text(s,'1.0.0-beta.4',Theme.accent,16),0.70,0.08,0.78,0.13)
         local close=button(s,'Close [F1/F8]',M.close); place(s,close,0.78,0.08,0.92,0.13)
         Shell.build(s)
         Shell.mount(s,'catalogue')
@@ -186,9 +205,9 @@ function M.open(rows,mods,licence,getSources)
             if s.compareId then s.compareId=nil; set(pinLabel,'Pin compare')
             elseif r then s.compareId=r.id; set(pinLabel,'Clear pin') end
             Widgets.selected(pin,pinLabel,s.compareId~=nil,false)
-            redraw(s)
+            updateStatus(s)
         end); place(s,pin,0.67,0.31,0.79,0.36)
-        local compare=button(s,'Compare',function()
+        local compare,compareLabel=button(s,'Compare',function()
             local r=chosen(s); local p=s.compareId and Plan.find(s.model.rows,s.compareId)
             detailMode(s,'comparison')
             if p and r then set(s.detail,Plan.compare(p,r)) else set(s.detail,'Select a mineral and Pin compare, then select another and Compare.') end
@@ -207,7 +226,7 @@ function M.open(rows,mods,licence,getSources)
         local detailButton,detailLabel=button(s,'Details',function() details(s) end); place(s,detailButton,0.53,0.41,0.62,0.46)
         local sourceButton,sourceLabel=button(s,'My licence',function() sources(s,false) end); place(s,sourceButton,0.62,0.41,0.75,0.46)
         local allButton,allLabel=button(s,'All sources',function() sources(s,true) end); place(s,allButton,0.75,0.41,0.88,0.46)
-        s.detailButtons={details={detailButton,detailLabel},licence={sourceButton,sourceLabel},all={allButton,allLabel}}
+        s.detailButtons={details={detailButton,detailLabel},licence={sourceButton,sourceLabel},all={allButton,allLabel},comparison={compare,compareLabel}}
         s.swatch=create(s,'Border'); place(s,s.swatch,0.89,0.41,0.92,0.46)
         Widgets.panel(s,0.525,0.465,0.925,0.925,Theme.brass)
         Widgets.panel(s,0.53,0.47,0.92,0.92,Theme.detail)
@@ -234,12 +253,12 @@ function M.open(rows,mods,licence,getSources)
         local save=button(s,'Save preferences',function()
             local path,e=Config.save(); set(saveStatus,path and ('Saved: '..path) or ('Save failed: '..tostring(e)))
         end); place(s,save,0.08,0.45,0.30,0.51)
-        saveStatus=text(s,'Preferences apply on next open. Save to keep across restarts.')
-        place(s,saveStatus,0.08,0.52,0.92,0.60)
+        saveStatus=text(s,'Default licence applies when no filters are remembered. Save preferences to keep across restarts.')
+        place(s,saveStatus,0.08,0.52,0.43,0.66)
         Widgets.panel(s,0.49,0.29,0.92,0.88,Theme.brass)
         Widgets.panel(s,0.494,0.294,0.916,0.876,Theme.detail)
         place(s,text(s,'WORKSHOP NOTES',Theme.accent,23),0.51,0.31,0.90,0.37)
-        place(s,text(s,'F1  Open application\nF8  Keyboard fallback\nF10 ale_modmenu, then F11  Optional settings\n\nAutomation disabled. No game saves are modified.\n\nDisplay colours are approximate. Native integration requires in-game testing.',Theme.text,18),0.51,0.38,0.90,0.84)
+        place(s,text(s,'F1  Open application\nF8  Keyboard fallback\nF10 ale_modmenu, then F11  Optional settings\n\nAutomation disabled. No game saves are modified.\n\nDisplay colours are approximate. Native integration requires in-game testing.\n\nNative colour probe (save first):\nale_native_colour RECORD CONDITION confirm',Theme.text,18),0.51,0.38,0.90,0.84)
         labels()
         Shell.mount(s,nil)
         Shell.show(s,'catalogue')

@@ -9,14 +9,26 @@ function M.short(s)
 end
 function M.find(rows,query)
     query=(query or ''):lower()
-    for _,r in ipairs(rows) do if r.id:lower()==query or C.name(r):lower()==query then return r end end
+    if query=='' then return nil,0 end
+    for _,r in ipairs(rows) do if r.id:lower()==query then return r end end
+    local exact={}
+    for _,r in ipairs(rows) do if C.name(r):lower()==query then exact[#exact+1]=r end end
+    if #exact==1 then return exact[1] elseif #exact>1 then return nil,#exact end
     local a=C.search(rows,query,{})
     if query~='' and #a==1 then return a[1] end
     return nil,#a
 end
+-- Prefer a friendly name only when it resolves to the intended mineral.
+-- A row ID takes priority over an equally named but different display row.
+function M.reference(rows,r)
+    local name=C.name(r)
+    local match=M.find(rows,name)
+    if match and match.id==r.id then return name end
+    return r.id
+end
 function M.compare(target,host)
     local n=P.number
-    local out={C.name(target)..' vs '..C.name(host),'Raw mineral properties, not guaranteed extraction outcomes.',''}
+    local out={C.name(target)..' vs '..C.name(host),'Raw mineral properties, not guaranteed extraction outcomes.','','PROPERTIES','Values: '..C.name(target)..' / '..C.name(host)}
     for _,p in ipairs({{'Hardness','Hardness'},{'Toughness','Toughness'},{'PhysicalMultiplier','Physical multiplier'},{'AcidMultiplier','Acid multiplier'},{'ThermalConductivity','Thermal conductivity'},{'AwarenessGrowth','Awareness growth'},{'ToolDurabilityLossFactor','Durability loss factor'}}) do
         out[#out+1]=p[2]..': '..n(target[p[1]])..' / '..n(host[p[1]])
     end
@@ -24,7 +36,7 @@ function M.compare(target,host)
         if target.AcidMultiplier>0 then out[#out+1]='Host/target acid multiplier ratio: '..n(host.AcidMultiplier/target.AcidMultiplier)
         elseif host.AcidMultiplier>0 then out[#out+1]='Target acid multiplier is zero; host is positive (raw fields).' end
     end
-    out[#out+1]=''; out[#out+1]='Heat thresholds (F; configuration only)'
+    out[#out+1]=''; out[#out+1]='HEAT THRESHOLDS'; out[#out+1]='Fahrenheit; configuration only'
     for _,r in ipairs({target,host}) do
         local stages={}
         for _,s in ipairs(r.HeatStages or {}) do

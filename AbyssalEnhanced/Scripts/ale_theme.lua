@@ -7,7 +7,8 @@ local M={
     panel=rgb('29211E'), brass=rgb('B68C4E'), parchment=rgb('D9C29E'),
     paperRow=rgb('C5A77E'), detail=rgb('302522'), text=rgb('F0DFC1'),
     accent=rgb('E9C481'), button=rgb('695341'), selected=rgb('593B61'),
-    ink=rgb('29211E'), menuText=rgb('F0DFC1'), muted=rgb('5C4938')
+    ink=rgb('29211E'), menuText=rgb('F0DFC1'), muted=rgb('5C4938'), white=rgb('FFFFFF'), pressedTint=rgb('E7E1D9'),
+    outline=rgb('9D7948'), highlight=rgb('F2D69C')
 }
 function M.slate(c)
     return {SpecifiedColor={R=c.R,G=c.G,B=c.B,A=c.A},ColorUseRule=0}

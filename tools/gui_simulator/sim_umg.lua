@@ -14,15 +14,21 @@ end
 local function widget(kind)
     nextId=nextId+1
     local w={id=nextId,kind=kind,children={},options=C.array(),visibility=0,Font={Size=24},
-        WidgetStyle={},ItemStyle={},index=0,value='',IsValid=function() return true end}
+        WidgetStyle={Normal={},Hovered={},Pressed={},Disabled={}},Background={},ItemStyle={},index=0,value='',IsValid=function() return true end}
     function w:SetText(v) self.value=v end
     function w:GetText() return self.value end
     function w:SetHintText(v) self.hint=v end
+    function w:SetToolTipText(v) self.tooltip=v end
     function w:SetContent(c) self.children={c}; self.content=c end
     function w:GetContent() return self.content end
     function w:SetFont(f) self.Font=f end
     function w:SetColorAndOpacity(c) self.colour=c.SpecifiedColor end
     function w:SetBrushColor(c) self.background=c end
+    function w:SetBrush(b) self.Background=b end
+    function w:SetStyle(s) self.WidgetStyle=s end
+    function w:SetWidthOverride(v) self.widthOverride=v end
+    function w:SetHeightOverride(v) self.heightOverride=v end
+    function w:SetRenderTransformAngle(v) self.angle=v end
     function w:SetBackgroundColor(c) self.background=c end
     function w:SetForegroundColor(c) self.foreground=c end
     function w:SetWidgetStyle(s) self.WidgetStyle=s end
@@ -40,6 +46,9 @@ local function widget(kind)
         local slot={IsValid=function() return true end}
         function slot:SetSize(v) c.fill=v.Value end
         function slot:SetPadding(v) c.padding=v end
+        function slot:SetHorizontalAlignment(v) c.align=v end
+        function slot:SetVerticalAlignment(v) c.valign=v end
+        c.Slot=slot
         return slot
     end
     function w:SetTextOverflowPolicy(v) self.overflow=v end
@@ -78,14 +87,16 @@ function LoopInGameThreadWithDelay(_,fn) timer=fn; return 1 end
 function CancelDelayedAction() timer=nil; return true end
 local function tick(n) for _=1,n do if timer then timer() end end end
 local function serial(w)
-    if not w or w.visibility~=0 then return nil end
+    if not w or w.visibility==1 or w.visibility==2 then return nil end
     visible[w.id]=w
     local children=C.array()
     for _,c in ipairs(w.children) do
         local child=serial(c); if child then children[#children+1]=child end
     end
     return {id=w.id,kind=w.kind,text=w.value,hint=w.hint,anchors=w.anchors,offsets=w.offsets,
-        font=w.Font.Size,colour=w.colour,background=w.background,wrap=w.wrap,align=w.align,fill=w.fill,padding=w.padding,overflow=w.overflow,
+        tooltip=w.tooltip,font=w.Font.Size,letterSpacing=w.Font.LetterSpacing,colour=w.colour,background=w.background,wrap=w.wrap,align=w.align,fill=w.fill,padding=w.padding,overflow=w.overflow,
+        visibility=w.visibility,widthOverride=w.widthOverride,heightOverride=w.heightOverride,angle=w.angle,
+        brush=w.kind=='Button' and w.WidgetStyle.Normal or (w.kind=='Border' and w.Background or nil),
         options=w.options,index=w.index,children=children,scrollReset=w.scrollReset}
 end
 function M.snapshot()

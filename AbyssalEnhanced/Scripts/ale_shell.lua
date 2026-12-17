@@ -19,10 +19,11 @@ function M.show(s,id)
     for _,page in ipairs(M.pages) do if page.id==id then chosen=page; break end end
     assert(chosen,'Unknown application page')
     for key,items in pairs(s.pages) do
-        for _,w in ipairs(items) do w:SetVisibility(key==id and 0 or 2) end
+        for _,w in ipairs(items) do w:SetVisibility(key==id and ((s.decor and s.decor[w]) and 3 or 0) or 2) end
     end
     for _,item in ipairs(s.controls) do item.pressed=false end
     for _,item in ipairs(s.rowControls) do item.pressed=false end
+    for _,group in pairs(s.pageRows or {}) do for _,item in ipairs(group) do item.pressed=false end end
     s.page=id
     for key,label in pairs(s.navLabels) do W.set(label,(key==id and '> ' or '')..s.navNames[key]); W.selected(s.navButtons[key],label,key==id,false) end
     if chosen.note then W.set(s.placeholder,chosen.label..'\n\nNot available yet.\n'..chosen.note); s.placeholder:SetVisibility(0)
