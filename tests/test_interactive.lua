@@ -15,12 +15,13 @@ local function slot()
     return s
 end
 local function obj(name)
-    local w={name=name,children={},Font={Size=24},WidgetStyle={Normal={},Hovered={},Pressed={},ComboButtonStyle={ButtonStyle={Normal={},Hovered={},Pressed={}}}},ItemStyle={},Brush={},IsValid=function() return true end}
+    local w={name=name,children={},Font={Size=24},WidgetStyle={Normal={},Hovered={},Pressed={},Font={Size=24},ComboButtonStyle={ButtonStyle={Normal={},Hovered={},Pressed={}}}},ItemStyle={},Brush={},IsValid=function() return true end}
     function w:SetText(v) self.value=v end
     function w:GetText() return self.value end
     function w:SetContent(c) self.content=c; c.Slot=slot() end
     function w:GetContent() return self.content end
     function w:SetHintText(v) self.hint=v end
+    function w:SetToolTipText(v) self.tooltip=v end
     function w:SetForegroundColor() self.foregroundApplied=true end
     function w:SetWidgetStyle(style) self.WidgetStyle=style end
     function w:SetItemStyle(style) self.ItemStyle=style end
@@ -117,7 +118,7 @@ local function report() return {ores={},lines={},errors={}} end
 local function click(label)
     for i=#buttons,1,-1 do
         local b=buttons[i]
-        if b.content and b.content.value==label then
+        if (b.content and b.content.value==label) or b.tooltip==label or b.tooltip=='> '..label then
             b.hover=true; b.down=true; timer(); b.down=false; timer(); b.hover=false; return
         end
     end
@@ -155,14 +156,16 @@ for _,b in ipairs(buttons) do
 end
 assert(columnRows>0,'Expected at least one structured catalogue row')
 -- Missing native assets must not prevent construction. Sidebar stays left of workspace.
-local nav,search
-for _,b in ipairs(buttons) do if b.content and b.content.value=='> Catalogue' then nav=b end end
-assert(nav and nav.Slot.anchors.Maximum.X<0.17)
+local navLabel
+for _,label in ipairs(texts) do if label.value=='> Catalogue' then navLabel=label end end
+assert(navLabel and navLabel.Slot.anchors.Minimum.X>0.04 and navLabel.Slot.anchors.Maximum.X<0.16)
 assert(fields[1].Slot.anchors.Minimum.X>0.17)
 fields[1].value='no match'; for i=1,10 do timer() end
 click('Reset'); assert(fields[1].value=='')
 assert(#combos==6); assert(combos[1].ItemStyle.TextColor.SpecifiedColor.R==require('ale_theme').menuText.R)
 assert(fields[1].WidgetStyle.FocusedForegroundColor.SpecifiedColor.R==require('ale_theme').ink.R)
+assert(fields[1].WidgetStyle.Font.Size==16)
+assert(fields[1].WidgetStyle.Font.FontObject.ObjectPath:find('AveriaSerif',1,true))
 assert(combos[1].WidgetStyle.ComboButtonStyle.ButtonStyle.Normal.TintColor.SpecifiedColor.R==require('ale_theme').field.R)
 combos[1]:SetSelectedIndex(1); timer()
 click('Search')

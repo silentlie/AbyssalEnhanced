@@ -34,7 +34,12 @@ function M.show(s,id)
     for _,group in pairs(s.pageRows or {}) do for _,item in ipairs(group) do item.pressed=false end end
     s.page=id
     W.set(s.pageTitle,chosen.title)
-    for key,label in pairs(s.navLabels) do W.set(label,(key==id and '> ' or '')..s.navNames[key]); W.selected(s.navButtons[key],label,key==id,false) end
+    for key,label in pairs(s.navLabels) do
+        local caption=(key==id and '> ' or '')..s.navNames[key]
+        W.set(label,caption)
+        W.selected(s.navButtons[key],label,key==id,false)
+        W.tooltip(s.navButtons[key],caption)
+    end
     if chosen.note then W.set(s.placeholder,chosen.label..'\n\nNot available yet.\n'..chosen.note); s.placeholder:SetVisibility(0)
     else s.placeholder:SetVisibility(2) end
 end
@@ -54,12 +59,12 @@ function M.build(s)
         local id=page.id
         local y=0.164+(i-1)*0.082
         -- Frame is added above the button, with hit testing disabled.
-        local btn,label=W.button(s,page.label,function() M.show(s,id) end)
+        -- Keep the full-width button as the hit target, but render the label above
+        -- the native side-tab frame so its contrast is not reduced by the texture.
+        local btn=W.button(s,'',function() M.show(s,id) end)
         W.place(s,btn,0.019,y,0.151,y+0.072)
-        -- Keep the full button hit target; actual asset icons are hit-test invisible.
+        W.tooltip(btn,page.label)
         W.art(s,'tabFrame',0.019,y,0.151,y+0.072,0.78,{margin={Left=0.09,Right=0.09,Top=0.25,Bottom=0.25},tint=Theme.iconGold})
-        -- Reserve the icon gutter within the existing full-width hit target.
-        -- Use only already-discovered original assets; no artwork is required to click.
         if page.icon then
             local padded=pcall(function()
                 local style=btn.WidgetStyle
@@ -69,6 +74,8 @@ function M.build(s)
             end)
             if padded then W.art(s,page.icon,0.020,y+0.014,0.044,y+0.058,0.96,{tint=Theme.iconGold}) end
         end
+        local label=W.text(s,page.label,Theme.iconLight,16)
+        W.place(s,label,0.050,y+0.005,0.145,y+0.067)
         s.navLabels[id]=label; s.navNames[id]=page.label; s.navButtons[id]=btn
     end
     W.place(s,W.text(s,'F1 / F8',Theme.accent,16),0.034,0.925,0.139,0.96)
