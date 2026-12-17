@@ -171,7 +171,7 @@ local function inventory(s)
                 end
                 if #(r.details or {})>0 then lines[#lines+1]=''; lines[#lines+1]='ITEM METADATA' end
                 for _,d in ipairs(r.details or {}) do lines[#lines+1]=tostring(d.key)..': '..(d.value==nil and '?' or tostring(d.value)) end
-                lines[#lines+1]=''; lines[#lines+1]=''; lines[#lines+1]='ASSET REFERENCE'; lines[#lines+1]=tostring(r.asset or '?')
+                lines[#lines+1]=''; lines[#lines+1]='ASSET REFERENCE'; lines[#lines+1]=tostring(r.asset or '?')
                 rows[#rows+1]={label=caption..(r.count~=nil and ('  x'..P.number(r.count)) or ('  L'..P.number(r.OpenLicenseLevel))),body=table.concat(lines,'\n')}
             end
         end

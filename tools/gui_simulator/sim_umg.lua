@@ -14,7 +14,7 @@ end
 local function widget(kind)
     nextId=nextId+1
     local w={id=nextId,kind=kind,children={},options=C.array(),visibility=0,Font={Size=24},
-        WidgetStyle={Normal={},Hovered={},Pressed={},Disabled={}},Background={},ItemStyle={},index=0,value='',IsValid=function() return true end}
+        WidgetStyle={Normal={},Hovered={},Pressed={},Disabled={},ComboButtonStyle={ButtonStyle={Normal={},Hovered={},Pressed={}}}},Background={},ItemStyle={},index=0,value='',IsValid=function() return true end}
     function w:SetText(v) self.value=v end
     function w:GetText() return self.value end
     function w:SetHintText(v) self.hint=v end
@@ -96,7 +96,7 @@ local function serial(w)
     return {id=w.id,kind=w.kind,text=w.value,hint=w.hint,anchors=w.anchors,offsets=w.offsets,
         tooltip=w.tooltip,font=w.Font.Size,letterSpacing=w.Font.LetterSpacing,colour=w.colour,background=w.background,wrap=w.wrap,align=w.align,fill=w.fill,padding=w.padding,overflow=w.overflow,
         visibility=w.visibility,widthOverride=w.widthOverride,heightOverride=w.heightOverride,angle=w.angle,
-        brush=w.kind=='Button' and w.WidgetStyle.Normal or (w.kind=='Border' and w.Background or nil),
+        brush=w.kind=='Button' and w.WidgetStyle.Normal or (w.kind=='Border' and w.Background or (w.kind=='ComboBoxString' and w.WidgetStyle.ComboButtonStyle.ButtonStyle.Normal or nil)),
         options=w.options,index=w.index,children=children,scrollReset=w.scrollReset}
 end
 function M.snapshot()

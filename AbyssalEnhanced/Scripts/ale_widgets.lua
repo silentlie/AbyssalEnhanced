@@ -139,9 +139,15 @@ local function report(s,scroll)
         scroll:ClearChildren()
         local body={}
         local gap=0
+        local technical=false
+        local function reportText(value,colour,size)
+            local w=text(s,value,colour,size)
+            pcall(function() w:SetLineHeightPercentage(1.10) end)
+            return w
+        end
         local function flush()
             if #body>0 then
-                add(text(s,table.concat(body,'\n'),Theme.text),gap,2)
+                add(reportText(table.concat(body,'\n'),technical and Theme.technical or Theme.text,technical and 16 or 19),gap,3)
                 body={}; gap=0
             end
         end
@@ -150,10 +156,10 @@ local function report(s,scroll)
         local function pair(key,val)
             local row=create(s,'HorizontalBox')
             for i,entry in ipairs({key..':',val}) do
-                local c=text(s,entry,Theme.text,18)
+                local c=reportText(entry,i==1 and Theme.reportLabel or Theme.text,19)
                 local slot=row:AddChildToHorizontalBox(c)
                 assert(C.valid(slot),'No property slot')
-                slot:SetSize({SizeRule=1,Value=i==1 and 0.56 or 0.44})
+                slot:SetSize({SizeRule=1,Value=i==1 and 0.54 or 0.46})
                 slot:SetPadding({Left=0,Top=1,Right=6,Bottom=1})
             end
             add(row,gap,0); gap=0
@@ -161,12 +167,13 @@ local function report(s,scroll)
         for line in (value..'\n'):gmatch('(.-)\n') do
             if first then
                 local heading=#line<=72
-                add(text(s,line,heading and Theme.accent or Theme.text,heading and 23 or 18),8,4)
+                add(reportText(line,heading and Theme.accent or Theme.text,heading and 23 or 19),8,5)
                 first=false
             elseif line=='' then
                 flush(); properties=false; gap=6
             elseif line:match('^[A-Z][A-Z _]+$') then
-                flush(); add(text(s,line,Theme.accent,20),math.max(gap,7),3)
+                flush(); add(reportText(line,Theme.accent,20),math.max(gap,9),4)
+                technical=line=='ASSET REFERENCE'
                 properties=line=='PROPERTIES'; gap=0
             elseif properties and line:match('^[^:]+: .+$') then
                 flush()
@@ -184,12 +191,29 @@ local function report(s,scroll)
     end}
 end
 local function comboStyle(w)
-    return pcall(function()
+    -- Keep the closed field light like the text inputs; popup rows retain their
+    -- existing native heights and focus behaviour. All native style calls optional.
+    local rows=pcall(function()
         local style=w.ItemStyle
         style.TextColor=Theme.slate(Theme.menuText)
         style.SelectedTextColor=Theme.slate(Theme.menuText)
         w:SetItemStyle(style)
     end)
+    local field=pcall(function()
+        local style=w.WidgetStyle
+        local combo=style.ComboButtonStyle
+        local button=combo.ButtonStyle
+        button.Normal=rounded(button.Normal,4,Theme.outline,Theme.field)
+        button.Hovered=rounded(button.Hovered,4,Theme.highlight,Theme.fieldHover)
+        button.Pressed=rounded(button.Pressed,4,Theme.outline,Theme.fieldPressed)
+        combo.ButtonStyle=button
+        style.ComboButtonStyle=combo
+        w:SetWidgetStyle(style)
+    end)
+    -- Separate optional calls so that an unavailable struct setter cannot
+    -- suppress the foreground fallback or the proven popup text style.
+    pcall(function() w:SetForegroundColor(Theme.ink) end)
+    return rows and field
 end
 -- Explicitly read dropdown selection when the caller submits a form.
 -- If native combo construction fails, the same options are exposed by a cycle button.

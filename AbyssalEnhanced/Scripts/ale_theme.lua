@@ -8,7 +8,9 @@ local M={
     paperRow=rgb('C5A77E'), detail=rgb('302522'), text=rgb('F0DFC1'),
     accent=rgb('E9C481'), button=rgb('695341'), selected=rgb('593B61'),
     ink=rgb('29211E'), menuText=rgb('F0DFC1'), muted=rgb('5C4938'), white=rgb('FFFFFF'), pressedTint=rgb('E7E1D9'),
-    outline=rgb('9D7948'), highlight=rgb('F2D69C')
+    outline=rgb('9D7948'), highlight=rgb('F2D69C'),
+    field=rgb('EEE0C6'), fieldHover=rgb('F5E8CE'), fieldPressed=rgb('D8BD94'),
+    reportLabel=rgb('D9C5A6'), technical=rgb('CDBCA5')
 }
 function M.slate(c)
     return {SpecifiedColor={R=c.R,G=c.G,B=c.B,A=c.A},ColorUseRule=0}
