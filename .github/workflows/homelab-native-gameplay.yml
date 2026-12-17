@@ -2,8 +2,14 @@ name: Homelab native gameplay integration
 on:
   push:
     branches: [experiment/homelab-runner-preflight]
-    paths: ['tools/native_ci/**', 'tools/native_ci_v4/**', 'tools/native_ci_v5/**', '.github/workflows/homelab-native-gameplay.yml']
+    paths: ['tools/native_acceptance/**', '.github/workflows/homelab-native-gameplay.yml']
   workflow_dispatch:
+    inputs:
+      licence:
+        description: 'Local workshop fixture licence (2/3 require manually prepared save)'
+        type: choice
+        options: ['1', '2', '3']
+        default: '1'
 permissions:
   contents: read
 concurrency:
@@ -31,17 +37,19 @@ jobs:
         run: |
           $tokens = $null
           $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'tools/native_ci_v5/run-native.ps1').Path,[ref]$tokens,[ref]$errors) | Out-Null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'tools/native_acceptance/run-native.ps1').Path,[ref]$tokens,[ref]$errors) | Out-Null
           if ($errors.Count) { $errors | Out-String | Write-Host; throw 'PowerShell parser errors' }
       - name: Regression test native predicate argument binding
         shell: pwsh
         run: |
-          pwsh -NoProfile -File tools/native_ci_v5/test-predicates.ps1
+          pwsh -NoProfile -File tools/native_acceptance/test-predicates.ps1
           exit $LASTEXITCODE
       - name: Run real UE4SS gameplay and GUI acceptance
         shell: pwsh
+        env:
+          ALE_FIXTURE_LICENCE: ${{ inputs.licence || '1' }}
         run: |
-          pwsh -NoProfile -STA -File tools/native_ci_v5/run-native.ps1
+          pwsh -NoProfile -STA -File tools/native_acceptance/run-native.ps1 -Licence ([int]$env:ALE_FIXTURE_LICENCE)
           exit $LASTEXITCODE
       - name: Upload only game client captures and test evidence
         if: always()
@@ -51,6 +59,7 @@ jobs:
           path: |
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/*.png
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/result.json
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/visual-report.json
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/stages.txt
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/state.json
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/table-layout.json
