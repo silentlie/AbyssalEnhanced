@@ -1,0 +1,414 @@
+# Run only on the dedicated interactive Windows CI account.
+param([ValidateSet(1,2,3)][int]$Licence=1)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$candidate = Join-Path $root 'candidate'
+$expectedCandidate = '3898e1fca5da63ed48bfeeed5861fcc700f88869'
+$out = Join-Path $env:RUNNER_TEMP "ale-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+New-Item -ItemType Directory -Path $out -Force | Out-Null
+$env:ALE_NATIVE_CI_OUT = $out
+$game = 'C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64'
+$exe = Join-Path $game 'GCMC-Win64-Shipping.exe'
+$scripts = Join-Path $game 'ue4ss\Mods\AbyssalEnhanced\Scripts'
+$save = Join-Path $env:LOCALAPPDATA 'GCMC\Saved\SaveGames'
+$fixture = if($Licence -eq 1){'C:\UnrealCI\Fixtures\Workshop\SaveGames'}else{"C:\UnrealCI\Fixtures\Workshop-L$Licence\SaveGames"}
+$config = Join-Path $env:LOCALAPPDATA 'GCMC\Saved\Config'
+$configBackedUp=$false
+$configExisted=$false
+$script:visualResults=[System.Collections.Generic.List[object]]::new()
+. (Join-Path $PSScriptRoot 'visual.ps1')
+$recovery = 'C:\UnrealCI\Recovery\active-native-run'
+$script:gameProcess = $null
+$saveMoved = $false
+$scriptsMoved = $false
+$recoveryCreated = $false
+$passed = [System.Collections.Generic.List[string]]::new()
+function Pass($name) { $passed.Add($name); Write-Host "PASS $name" }
+function Read-State {
+    try { Get-Content -LiteralPath (Join-Path $out 'state.json') -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop }
+    catch { $null }
+}
+function Wait-State($description,[scriptblock]$predicate,[int]$seconds=60,[object[]]$arguments=@()) {
+    $until = (Get-Date).AddSeconds($seconds)
+    do {
+        $script:gameProcess.Refresh()
+        if ($script:gameProcess.HasExited) { throw "Game exited while waiting for $description" }
+        $s = Read-State
+        if ($null -ne $s -and (& $predicate $s @arguments)) { Pass $description; return $s }
+        Start-Sleep -Milliseconds 750
+    } while ((Get-Date) -lt $until)
+    $last=Read-State
+    if ($last) { Write-Host ('Last state: '+($last | ConvertTo-Json -Depth 8 -Compress)) }
+    throw "Timed out waiting for $description"
+}
+function Focus-Game {
+    $script:gameProcess.Refresh()
+    $h = $script:gameProcess.MainWindowHandle
+    if ($h -eq [IntPtr]::Zero) { throw 'Game has no window' }
+    if ([ALEWin]::GetForegroundWindow() -ne $h) {
+        [ALEWin]::ShowWindow($h,9) | Out-Null
+        [ALEWin]::SetForegroundWindow($h) | Out-Null
+        Start-Sleep -Milliseconds 300
+    }
+    if ([ALEWin]::GetForegroundWindow() -ne $h) { throw 'Game is not foreground; refusing input/capture' }
+    return $h
+}
+function Bounds {
+    $h = Focus-Game
+    $rect = New-Object ALEWin+RECT
+    $point = New-Object ALEWin+POINT
+    if (![ALEWin]::GetClientRect($h,[ref]$rect) -or ![ALEWin]::ClientToScreen($h,[ref]$point)) { throw 'Cannot obtain game client geometry' }
+    $r = [Drawing.Rectangle]::new($point.X,$point.Y,$rect.Right-$rect.Left,$rect.Bottom-$rect.Top)
+    $screen = [Windows.Forms.SystemInformation]::VirtualScreen
+    if ($r.Width -lt 640 -or $r.Height -lt 480) { throw "Invalid game bounds $r" }
+    $visible = [Drawing.Rectangle]::Intersect($r,$screen)
+    if ($visible.Width -lt ($r.Width-32) -or $visible.Height -lt ($r.Height-32)) { throw "Game client substantially outside desktop: client=$r screen=$screen" }
+    if ($visible -ne $r) { Write-Host "Client $r extends slightly beyond desktop $screen; capture visible client $visible" }
+    return $visible
+}
+function Shot($name,[switch]$Probe) {
+    $r = Bounds
+    $b = [Drawing.Bitmap]::new($r.Width,$r.Height)
+    $g = [Drawing.Graphics]::FromImage($b)
+    try {
+        $g.CopyFromScreen($r.Left,$r.Top,0,0,$b.Size)
+        if ([ALEWin]::GetForegroundWindow() -ne $script:gameProcess.MainWindowHandle) { throw 'Game lost focus during capture' }
+        $colours = [Collections.Generic.HashSet[int]]::new()
+        for ($x=0;$x -lt $b.Width;$x+=17) { for ($y=0;$y -lt $b.Height;$y+=17) { [void]$colours.Add($b.GetPixel($x,$y).ToArgb()) } }
+        $b.Save((Join-Path $out "$name.png"),[Drawing.Imaging.ImageFormat]::Png)
+        Record-Visual $name $b $Licence
+        if ($colours.Count -lt 8 -and !$Probe) { throw "Screenshot $name is blank or low diversity" }
+        Write-Host "Capture $name $($r.Width)x$($r.Height) colours=$($colours.Count)"
+        if ($Probe) { return $colours.Count }
+    } finally { $g.Dispose(); $b.Dispose() }
+}
+function Click([double]$x,[double]$y) {
+    $r = Bounds
+    [ALEWin]::SetCursorPos(($r.Left+[int]($r.Width*$x)),($r.Top+[int]($r.Height*$y))) | Out-Null
+    Start-Sleep -Milliseconds 250
+    [ALEWin]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 450
+    [ALEWin]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 600
+}
+function Key([byte]$key) {
+    Focus-Game | Out-Null
+    [ALEWin]::keybd_event($key,0,0,[UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 350
+    [ALEWin]::keybd_event($key,0,2,[UIntPtr]::Zero)
+}
+function Render-State([int]$seq,[bool]$enabled) {
+    $verb=if ($enabled) {'renderon'} else {'renderoff'}
+    $cmd="$seq $verb"
+    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Wait-State "World $verb" {param($state,$expectedCommand,$expectedValue) $state.command -eq $expectedCommand -and $state.worldRendering -eq $expectedValue} 30 @($cmd,$enabled) | Out-Null
+}
+function Probe-Viewport($name) {
+    Start-Sleep -Seconds 5
+    $s=Read-State
+    $s | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $out "probe-$name.json")
+    $n=Shot "probe-$name" -Probe
+    Write-Host "Viewport probe $name colours=$n canvas=$($s.ui.canvas | ConvertTo-Json -Depth 6 -Compress) root=$($s.ui.root | ConvertTo-Json -Depth 6 -Compress)"
+    return $n
+}
+function Test-TargetRect($state,[string]$widget) {
+    $t=$state.ui.targets.PSObject.Properties[$widget].Value
+    return [bool]($t -and !$t.error -and $t.w -gt 0 -and $t.h -gt 0 -and $t.x -ge 0 -and $t.y -ge 0 -and ($t.x+$t.w) -le 1.01 -and ($t.y+$t.h) -le 1.01)
+}
+function Target([string]$widget) {
+    $snapshot = Wait-State "Geometry $widget" {param($state,$targetWidget)
+        Test-TargetRect $state $targetWidget
+    } 20 @($widget)
+    return $snapshot.ui.targets.PSObject.Properties[$widget].Value
+}
+function Click-Target([string]$widget,[switch]$Combo) {
+    $t=Target $widget
+    $r=Bounds
+    $x=$r.Left+[int]($r.Width*($t.x+$t.w/2))
+    $y=$r.Top+[int]($r.Height*($t.y+$t.h/2))
+    Write-Host "Native target $widget screen=($x,$y) source=$($t.source) rect=$($t | ConvertTo-Json -Compress)"
+    if (![ALEWin]::SetCursorPos($x,$y)) { throw "Cannot position cursor for $widget" }
+    $before=(Read-State).tick
+    Wait-State "Hover $widget" {param($state,$targetWidget,$previousTick) $state.tick -gt $previousTick -and $state.ui.targets.PSObject.Properties[$targetWidget].Value.hovered -eq $true} 15 @($widget,$before) | Out-Null
+    [ALEWin]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+    try {
+        if ($widget -eq 'input' -or $Combo) { Start-Sleep -Milliseconds 700 }
+        else { $before=(Read-State).tick; Wait-State "Pressed $widget" {param($state,$targetWidget,$previousTick) $state.tick -gt $previousTick -and $state.ui.targets.PSObject.Properties[$targetWidget].Value.pressed -eq $true} 15 @($widget,$before) | Out-Null }
+    } finally {
+        [ALEWin]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+    }
+    Start-Sleep -Milliseconds 900
+}
+function Search-Gem($name) {
+    Click-Target 'input'
+    [Windows.Forms.SendKeys]::SendWait('^a')
+    [Windows.Forms.SendKeys]::SendWait($name)
+    Click-Target 'search'
+    Wait-State "Search $name" {param($state,$query) $state.ui.active -and $state.ui.query -eq $query -and $state.ui.count -gt 0} 60 @($name) | Out-Null
+}
+function Choose-Filter([string]$filterName) {
+    $filter=(Read-State).ui.filters.PSObject.Properties[$filterName].Value
+    if ($null -eq $filter.next) { throw "No alternative $filterName option" }
+    $expected=$filter.next
+    Click-Target ('filter_'+$filterName) -Combo:([bool]$filter.combo)
+    if ($filter.combo) { Start-Sleep -Milliseconds 500; Key 40; Key 13 }
+    Wait-State "Change dropdown $filterName" {param($state,$key,$want) $state.ui.filters.PSObject.Properties[$key].Value.value -eq $want} 30 @($filterName,$expected) | Out-Null
+    Shot "filter-$filterName"
+    Click-Target 'reset'
+    Wait-State "Reset dropdown $filterName" {param($state,$key,$old) $state.ui.filters.PSObject.Properties[$key].Value.value -eq $old} 30 @($filterName,$filter.value) | Out-Null
+}
+function Read-Ledger([string]$button,[string]$label) {
+    Click-Target ('view_'+$button)
+    Wait-State "Read $label" {param($state) $state.ui.ledgerStatus -match '\d+.*(shown|minerals)' -and $state.ui.pageReports[0] -notmatch '^Unavailable:'} 60 | Out-Null
+    Shot "read-$label"
+}
+function Set-Resolution([int]$seq,[string]$verb,[int]$width,[int]$height) {
+    $cmd="$seq $verb"
+    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Wait-State "Resolution command $verb" {param($state,$wanted) $state.command -eq $wanted} 30 @($cmd) | Out-Null
+    $deadline=(Get-Date).AddSeconds(35)
+    do {
+        Start-Sleep -Seconds 1
+        try {
+            $r=Bounds
+            if($r.Width -eq $width -and $r.Height -eq $height){Pass "Actual client resolution $width x $height";return}
+        } catch { Write-Host "Window settling: $_" }
+    } while((Get-Date) -lt $deadline)
+    throw "Requested $width x $height; actual game client did not reach exact resolution"
+}
+function Pause-State([int]$seq,[bool]$pause) {
+    $verb = if ($pause) {'pause'} else {'resume'}
+    $cmd = "$seq $verb"
+    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Wait-State "Gameplay $verb" {param($state,$expectedCommand,$expectedValue) $state.command -eq $expectedCommand -and $state.paused -eq $expectedValue} 30 @($cmd,$pause) | Out-Null
+}
+try {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = [Security.Principal.WindowsPrincipal]::new($id)
+    if ($env:USERNAME -ne 'ci-runner' -or $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Expected standard ci-runner user' }
+    $session = (Get-Process -Id $PID).SessionId
+    $sessions = (query session 2>&1 | Out-String)
+    if (!($sessions -split "\r?\n" | Where-Object { $_ -match "^\s*>?console\s+ci-runner\s+$session\s+Active\b" })) { throw 'Expected active ci-runner console session' }
+    if (Get-Process -Name 'GCMC-Win64-Shipping' -ErrorAction SilentlyContinue) { throw 'Close any manually started game before testing' }
+    if (Test-Path -LiteralPath $recovery) { throw "Previous recovery directory exists: $recovery. Restore before retrying." }
+    foreach ($p in @($exe,$scripts,$save)) { if (!(Test-Path -LiteralPath $p)) { throw "Missing required path: $p" } }
+    if (!(Get-ChildItem -LiteralPath $save -Filter '*.sav' -File -Recurse)) { throw 'No save found in CI profile; create a dedicated workshop save first' }
+    if (!(Test-Path -LiteralPath $fixture)) {
+        if($Licence -ne 1){throw "Missing dedicated fixture $fixture; prepare a real licence $Licence workshop save locally"}
+        New-Item -ItemType Directory -Path (Split-Path -Parent $fixture) -Force | Out-Null
+        Copy-Item -LiteralPath $save -Destination $fixture -Recurse
+        Write-Host 'Created local workshop fixture from existing dedicated CI profile'
+    }
+    if (!(Get-ChildItem -LiteralPath $fixture -Filter '*.sav' -File -Recurse)) { throw 'Fixture is empty' }
+    New-Item -ItemType Directory -Path $recovery -Force | Out-Null
+    $recoveryCreated = $true
+    $configExisted=Test-Path -LiteralPath $config
+    if($configExisted){Copy-Item -LiteralPath $config -Destination (Join-Path $recovery 'Config') -Recurse; $configBackedUp=$true}
+    Move-Item -LiteralPath $save -Destination (Join-Path $recovery 'SaveGames')
+    $saveMoved = $true
+    Copy-Item -LiteralPath $fixture -Destination $save -Recurse
+    Move-Item -LiteralPath $scripts -Destination (Join-Path $recovery 'Scripts')
+    $scriptsMoved = $true
+    $actualCandidate = (git -C $candidate rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0 -or $actualCandidate -ne $expectedCandidate) { throw "Candidate revision mismatch: $actualCandidate" }
+    Write-Host "Production candidate: $actualCandidate"
+    Copy-Item -LiteralPath (Join-Path $candidate 'AbyssalEnhanced\Scripts') -Destination $scripts -Recurse
+    $main = Join-Path $scripts 'main.lua'
+    $interactive = Join-Path $scripts 'ale_interactive.lua'
+    $widgets = Join-Path $scripts 'ale_widgets.lua'
+    $nl = [Environment]::NewLine
+    Add-Content -LiteralPath $main -Value ($nl+(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'observer.lua') -Raw)) -Encoding utf8
+    $code = Get-Content -LiteralPath $interactive -Raw
+    if ($code -notmatch 'return M\s*$') { throw 'Interactive module insertion marker missing' }
+    $adapter = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'interactive-observer.lua') -Raw
+    $code = $code -replace 'return M\s*$',($adapter+$nl+'return M'+$nl)
+    $markers = [ordered]@{
+        'place(s,close,0.78,0.08,0.92,0.13)'='s.ciTargets.close=close'
+        'place(s,s.input,0.08,0.255,0.41,0.305)'='s.ciTargets.input=s.input'
+        'place(s,apply,0.41,0.255,0.51,0.305)'='s.ciTargets.search=apply'
+        'place(s,avail,0.81,0.255,0.92,0.305)'='s.ciTargets.available=avail'
+        'place(s,resetButton,0.42,0.31,0.51,0.36)'='s.ciTargets.reset=resetButton'
+        'place(s,pin,0.67,0.31,0.79,0.36)'='s.ciTargets.pin=pin'
+        'place(s,compare,0.79,0.31,0.92,0.36)'='s.ciTargets.compare=compare'
+        'place(s,header,0.088,0.47,0.502,0.51)'='s.ciHeader=header'
+        'place(s,direction,0.53,0.31,0.67,0.36)'='s.ciTargets.direction=direction'
+    }
+    foreach ($m in $markers.Keys) {
+        if (!$code.Contains($m)) { throw "Candidate marker missing: $m" }
+        $code=$code.Replace($m,$m+'; s.ciTargets=s.ciTargets or {}; '+$markers[$m])
+    }
+    foreach($pair in @(@('f.combo=w','f.combo=w; f.ciWidget=w'),@('place(s,btn,x,y,r,b)','place(s,btn,x,y,r,b); f.ciWidget=btn'))){
+        if(!$code.Contains($pair[0])){throw "Missing filter marker $($pair[0])"}
+        $code=$code.Replace($pair[0],$pair[1])
+    }
+    Set-Content -LiteralPath $interactive -Value $code -Encoding utf8
+    $views=Join-Path $scripts 'ale_views.lua'
+    $code=Get-Content -LiteralPath $views -Raw
+    $marker='return V.place(s,V.button(s,label,fn),x,y,r,b)'
+    if(!$code.Contains($marker)){throw 'Missing page button marker'}
+    $code=$code.Replace($marker,"local w=V.place(s,V.button(s,label,fn),x,y,r,b); s.ciPageTargets=s.ciPageTargets or {}; s.ciPageTargets[s.mount]=s.ciPageTargets[s.mount] or {}; s.ciPageTargets[s.mount][label]=w; return w")
+    $marker='return V.report(s,scroll)'
+    if(!$code.Contains($marker)){throw 'Missing page report marker'}
+    $code=$code.Replace($marker,"local r=V.report(s,scroll); s.ciPageReports=s.ciPageReports or {}; s.ciPageReports[s.mount]=s.ciPageReports[s.mount] or {}; table.insert(s.ciPageReports[s.mount],r); return r")
+    Set-Content -LiteralPath $views -Value $code -Encoding utf8
+    $collection=Join-Path $scripts 'ale_collection.lua'
+    $code=Get-Content -LiteralPath $collection -Raw
+    $marker='s.pageRows=s.pageRows or {}'
+    if(!$code.Contains($marker)){throw 'Missing ledger marker'}
+    Set-Content -LiteralPath $collection -Value ($code.Replace($marker,$marker+'; s.ciLedgerStatus=s.ciLedgerStatus or {}; s.ciLedgerStatus[page]=status')) -Encoding utf8
+    $code = Get-Content -LiteralPath $widgets -Raw
+    $marker = "assert(type(value)=='string','Report requires a Lua string')"
+    if (!$code.Contains($marker)) { throw 'Report observer insertion marker missing' }
+    Set-Content -LiteralPath $widgets -Value ($code.Replace($marker,$marker+"; _.ciText=value")) -Encoding utf8
+    Pass 'Local fixture restored; staged repository scripts with CI-only observer'
+
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ALEWin {
+ [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left,Top,Right,Bottom; }
+ [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X,Y; }
+ [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+ [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
+ [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int cmd);
+ [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+ [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+ [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,UIntPtr e);
+ [DllImport("user32.dll")] public static extern void keybd_event(byte k,byte s,uint f,UIntPtr e);
+ [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+}
+'@
+    [ALEWin]::SetProcessDPIAware() | Out-Null
+    $script:gameProcess = Start-Process -FilePath $exe -WorkingDirectory $game -PassThru -ArgumentList @('-d3d11','-AllowSoftwareRendering','-windowed','-ResX=1152','-ResY=720','-WinX=32','-WinY=32','-ForceRes','-nosound','-ExecCmds="t.MaxFPS 15"')
+    $until = (Get-Date).AddMinutes(3)
+    do {
+        Start-Sleep -Seconds 2
+        $script:gameProcess.Refresh()
+        if ($script:gameProcess.HasExited) { throw 'Game exited during launch' }
+        if ($script:gameProcess.MainWindowHandle -ne 0) { break }
+    } while ((Get-Date) -lt $until)
+    if ($script:gameProcess.MainWindowHandle -eq 0) { throw 'No game window' }
+    Wait-State 'UE4SS observer and world suppression' {param($s) $s.tick -gt 0 -and $s.worldRendering -eq $false} 120 | Out-Null
+    if (@($script:gameProcess.Modules | ForEach-Object ModuleName) -notcontains 'd3d10warp.dll') { throw 'WARP module not loaded' }
+    Pass 'WARP runtime loaded'
+    Start-Sleep -Seconds 15
+    Shot '00-title'
+    # Calibrated against 1280x800 title capture from run 49808887341.
+    Click 0.271 0.454
+    Wait-State 'Expected workshop licence and world rendering disabled' {param($state,$expectedLicence) $state.licence -eq $expectedLicence -and $state.worldRendering -eq $false} 150 @($Licence) | Out-Null
+    Start-Sleep -Seconds 8
+    Shot '01-workshop'
+    Key 112
+    Wait-State 'F1 native viewport' {param($s) $s.ui.active -and $s.ui.viewport -and $s.ui.page -eq 'catalogue' -and $s.ui.count -gt 0} 90 | Out-Null
+    $off=Probe-Viewport 'render-off'
+    if ($off -lt 8) { throw 'Native UI capture lacks pixel diversity; inspect probe before interaction' }
+    Target 'reset' | Out-Null
+    Shot '02-catalogue'
+    $layout=(Read-State).ui.tableLayout
+    if ($layout) {
+        $layout | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $out 'table-layout.json')
+        Write-Host ('Native table geometry: '+($layout | ConvertTo-Json -Depth 8 -Compress))
+    }
+    Click-Target 'reset'
+    $s = Wait-State 'Catalogue reset' {param($s) $s.ui.query -eq '' -and $s.ui.count -gt 0}
+    if($s.ui.available){throw 'Reset must clear licence filter'}
+    $allCount=$s.ui.count
+    Click-Target 'available'
+    Wait-State 'Licence-only filter enabled' {param($state,$total) $state.ui.available -and $state.ui.count -gt 0 -and $state.ui.count -le $total} 60 @($allCount) | Out-Null
+    Shot 'filter-licence'
+    Click-Target 'available'
+    Wait-State 'All gems filter restored' {param($state,$total) !$state.ui.available -and $state.ui.count -eq $total} 60 @($allCount) | Out-Null
+    foreach($key in @('family','rank','colour','sort')){Choose-Filter $key}
+    $first=(Read-State).ui.first
+    Click-Target 'direction'
+    Wait-State 'Descending sort changes first row' {param($state,$oldFirst) $state.ui.descending -and $state.ui.first -ne $oldFirst} 30 @($first) | Out-Null
+    Click-Target 'reset'
+    Wait-State 'Ascending restored' {param($s) !$s.ui.descending} | Out-Null
+    Click-Target 'input'
+    [Windows.Forms.SendKeys]::SendWait('^a')
+    [Windows.Forms.SendKeys]::SendWait('ALEZZZNORESULT123')
+    Click-Target 'search'
+    Wait-State 'Empty search results' {param($s) $s.ui.query -eq 'ALEZZZNORESULT123' -and $s.ui.count -eq 0} | Out-Null
+    Shot 'search-empty'
+    Click-Target 'reset'
+    Wait-State 'Reset non-empty search' {param($state,$total) $state.ui.query -eq '' -and $state.ui.count -eq $total} 30 @($allCount) | Out-Null
+    Search-Gem 'Amethyst'
+    Shot '03-search'
+    Click-Target 'pin'
+    Wait-State 'Pin selected gem' {param($s) $s.ui.pinned -ne '' -and $s.ui.pinned -eq $s.ui.selected} | Out-Null
+    Search-Gem 'Citrine'
+    Click-Target 'compare'
+    Wait-State 'Native comparison report' {param($s) $s.ui.pinned -ne $s.ui.selected -and $s.ui.detail -match 'Amethyst' -and $s.ui.detail -match 'Citrine'} | Out-Null
+    Shot '04-comparison'
+    foreach ($page in @(@('commissions',0.26),@('inventory',0.38),@('extraction',0.50),@('faceting',0.62),@('automation',0.74),@('settings',0.86),@('catalogue',0.14))) {
+        $target = $page[0]
+        Click-Target ('nav_'+$target)
+        Wait-State "Navigate $target" {param($state,$expectedPage) $state.ui.active -and $state.ui.page -eq $expectedPage} 60 @($target) | Out-Null
+        Shot "tab-$target"
+        switch($target){
+            'commissions' {Read-Ledger 'Read quest records' 'commissions'}
+            'inventory' {Read-Ledger 'Read inventory' 'inventory'}
+            'extraction' {
+                Click-Target 'view_Use selected gem'
+                Click-Target 'view_Use pinned gem'
+                Click-Target 'view_Compare'
+                Wait-State 'Extraction comparison' {param($s) $s.ui.pageReports[0] -match 'Amethyst' -and $s.ui.pageReports[0] -match 'Citrine'} | Out-Null
+                Shot 'read-extraction'
+            }
+            'faceting' {Read-Ledger 'Read facet data' 'faceting'}
+            'automation' {Click-Target 'view_Add selected gem'; Read-Ledger 'Build plan' 'automation'}
+        }
+    }
+    # Test actual secondary client dimensions, not merely requested launch flags.
+    Set-Resolution 201 'rescompact' 960 540
+    Shot 'compact-catalogue'
+    Click-Target 'nav_inventory'
+    Wait-State 'Compact inventory navigation' {param($s) $s.ui.page -eq 'inventory'} | Out-Null
+    Shot 'compact-inventory'
+    Click-Target 'nav_catalogue'
+    Wait-State 'Compact catalogue navigation' {param($s) $s.ui.page -eq 'catalogue'} | Out-Null
+    Set-Resolution 202 'resbase' 1280 800
+    Pause-State 1 $true
+    Shot '05-paused'
+    Pause-State 2 $false
+    Click-Target 'close'
+    Wait-State 'Close native viewport' {param($s) !$s.ui.active} | Out-Null
+    Key 119
+    Wait-State 'F8 fallback visible' {param($s) $s.overlay} | Out-Null
+    Shot '06-fallback'
+    Key 119
+    Wait-State 'F8 fallback closed' {param($s) !$s.overlay} | Out-Null
+} catch {
+    Write-Warning $_.Exception.Message
+    if ($script:gameProcess) { try { Shot 'failure' } catch { Write-Warning "Failure screenshot unavailable: $_" } }
+    throw
+} finally {
+    try {
+        if ($script:gameProcess -and !$script:gameProcess.HasExited) {
+            $script:gameProcess.CloseMainWindow() | Out-Null
+            if (!$script:gameProcess.WaitForExit(10000)) { $script:gameProcess.Kill(); $script:gameProcess.WaitForExit() }
+        }
+        if ($scriptsMoved) {
+            if (Test-Path -LiteralPath $scripts) { Remove-Item -LiteralPath $scripts -Recurse -Force }
+            Move-Item -LiteralPath (Join-Path $recovery 'Scripts') -Destination $scripts
+        }
+        if ($saveMoved) {
+            if (Test-Path -LiteralPath $save) { Remove-Item -LiteralPath $save -Recurse -Force }
+            Move-Item -LiteralPath (Join-Path $recovery 'SaveGames') -Destination $save
+        }
+        if($configBackedUp) {
+            if(Test-Path -LiteralPath $config){Remove-Item -LiteralPath $config -Recurse -Force}
+            Move-Item -LiteralPath (Join-Path $recovery 'Config') -Destination $config
+        } elseif($recoveryCreated -and !$configExisted -and (Test-Path -LiteralPath $config)){
+            Remove-Item -LiteralPath $config -Recurse -Force
+        }
+        if ($recoveryCreated) { Remove-Item -LiteralPath $recovery -Force }
+    } finally {
+        $script:visualResults.ToArray() | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $out 'visual-report.json')
+        [ordered]@{commit=$env:GITHUB_SHA;candidate=$expectedCandidate;licence=$Licence;passed=@($passed.ToArray());localFixture=$fixture;recoveryPending=(Test-Path -LiteralPath $recovery)} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'result.json')
+        Remove-Item Env:ALE_NATIVE_CI_OUT -ErrorAction SilentlyContinue
+    }
+}
