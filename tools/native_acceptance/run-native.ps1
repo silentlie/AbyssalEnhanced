@@ -370,6 +370,10 @@ public static class ALEWin {
     if(!$summary.sets.player.ok -or $summary.sets.player.licence -ne $Licence){throw 'Direct player reader did not match expected licence'}
     Pass 'Direct mineral and player reader invariants'
     $expectedGems=[int]$summary.sets.catalogue.gems
+    $scenarios=@($summary.licenceScenarios)
+    if($scenarios.Count -ne 3 -or @($scenarios | Where-Object {!$_.modelAgreement -or !$_.monotonic -or $_.availableGems -gt $expectedGems}).Count){throw 'Licence scenario model invariants failed'}
+    $expectedAvailable=[int]($scenarios | Where-Object {$_.licence -eq $Licence}).availableGems
+    Pass 'Read-only licence scenario consistency and monotonic coverage'
     Start-Sleep -Seconds 8
     Shot '01-workshop'
     Key 112
@@ -390,7 +394,7 @@ public static class ALEWin {
     if($allCount -ne $expectedGems){throw "Native GUI all-gems count $allCount differs from direct DataTable count $expectedGems"}
     Pass 'Direct DataTable and native GUI catalogue counts agree'
     Click-Target 'available'
-    Wait-State 'Licence-only filter enabled' {param($state,$total) $state.ui.available -and $state.ui.count -gt 0 -and $state.ui.count -le $total} 60 @($allCount) | Out-Null
+    Wait-State 'Licence-only filter enabled and matches direct scenario' {param($state,$expected) $state.ui.available -and $state.ui.count -eq $expected} 60 @($expectedAvailable) | Out-Null
     Shot 'filter-licence'
     Click-Target 'available'
     Wait-State 'All gems filter restored' {param($state,$total) !$state.ui.available -and $state.ui.count -eq $total} 60 @($allCount) | Out-Null
