@@ -125,58 +125,95 @@ end
 -- Preserve every line of the report, with an explicit first-line title and section hierarchy.
 -- The proxy exposes the same SetText interface as a native text block.
 local function report(s,scroll)
+    -- ScrollBoxSlot padding keeps text clear of panel borders and the scrollbar.
+    -- Keep every source line; optional native setters never prevent report rendering.
+    local function add(w,top,bottom)
+        local slot=scroll:AddChild(w)
+        pcall(function()
+            if not C.valid(slot) then slot=w.Slot end
+            slot:SetPadding({Left=10,Top=top or 0,Right=12,Bottom=bottom or 0})
+            slot:SetHorizontalAlignment(0)
+        end)
+    end
     local function populate(value)
         scroll:ClearChildren()
         local body={}
+        local gap=0
+        local technical=false
+        local function reportText(value,colour,size)
+            local w=text(s,value,colour,size)
+            pcall(function() w:SetLineHeightPercentage(1.10) end)
+            return w
+        end
         local function flush()
-            if #body>0 then scroll:AddChild(text(s,table.concat(body,'\n'),Theme.text)); body={} end
+            if #body>0 then
+                add(reportText(table.concat(body,'\n'),technical and Theme.technical or Theme.text,technical and 16 or 19),gap,3)
+                body={}; gap=0
+            end
         end
         local first=true
         local properties=false
-        local afterBlank=false
         local function pair(key,val)
             local row=create(s,'HorizontalBox')
             for i,entry in ipairs({key..':',val}) do
-                local c=text(s,entry,Theme.text,18)
+                local c=reportText(entry,i==1 and Theme.reportLabel or Theme.text,19)
                 local slot=row:AddChildToHorizontalBox(c)
                 assert(C.valid(slot),'No property slot')
-                slot:SetSize({SizeRule=1,Value=i==1 and 0.60 or 0.40})
-                slot:SetPadding({Left=2,Top=2,Right=2,Bottom=2})
+                slot:SetSize({SizeRule=1,Value=i==1 and 0.54 or 0.46})
+                slot:SetPadding({Left=0,Top=1,Right=6,Bottom=1})
             end
-            scroll:AddChild(row)
+            add(row,gap,0); gap=0
         end
         for line in (value..'\n'):gmatch('(.-)\n') do
             if first then
-                scroll:AddChild(text(s,line,Theme.accent,23)); first=false
+                local heading=#line<=72
+                add(reportText(line,heading and Theme.accent or Theme.text,heading and 23 or 19),8,5)
+                first=false
             elseif line=='' then
-                flush(); properties=false; afterBlank=true
+                flush(); properties=false; gap=6
             elseif line:match('^[A-Z][A-Z _]+$') then
-                flush(); scroll:AddChild(text(s,line,Theme.accent,20))
-                properties=line=='PROPERTIES'; afterBlank=false
+                flush(); add(reportText(line,Theme.accent,20),math.max(gap,9),4)
+                technical=line=='ASSET REFERENCE'
+                properties=line=='PROPERTIES'; gap=0
             elseif properties and line:match('^[^:]+: .+$') then
                 flush()
                 local key,val=line:match('^([^:]+): (.+)$')
                 pair(key,val)
-            elseif afterBlank and #line<=100 then
-                flush(); scroll:AddChild(text(s,line,Theme.accent,19)); afterBlank=false
-            else body[#body+1]=line; afterBlank=false end
+            else body[#body+1]=line end
         end
         flush()
     end
     return {aleReport=true,SetText=function(_,value)
         assert(type(value)=='string','Report requires a Lua string')
         local ok=pcall(populate,value)
-        if not ok then scroll:ClearChildren(); scroll:AddChild(text(s,value,Theme.text)) end
+        if not ok then scroll:ClearChildren(); add(text(s,value,Theme.text),8,4) end
         pcall(function() scroll:ScrollToStart() end)
     end}
 end
 local function comboStyle(w)
-    return pcall(function()
+    -- Keep the closed field light like the text inputs; popup rows retain their
+    -- existing native heights and focus behaviour. All native style calls optional.
+    local rows=pcall(function()
         local style=w.ItemStyle
         style.TextColor=Theme.slate(Theme.menuText)
         style.SelectedTextColor=Theme.slate(Theme.menuText)
         w:SetItemStyle(style)
     end)
+    local field=pcall(function()
+        local style=w.WidgetStyle
+        local combo=style.ComboButtonStyle
+        local button=combo.ButtonStyle
+        button.Normal=rounded(button.Normal,4,Theme.outline,Theme.field)
+        button.Hovered=rounded(button.Hovered,4,Theme.highlight,Theme.fieldHover)
+        button.Pressed=rounded(button.Pressed,4,Theme.outline,Theme.fieldPressed)
+        combo.ButtonStyle=button
+        style.ComboButtonStyle=combo
+        w:SetWidgetStyle(style)
+    end)
+    -- Separate optional calls so that an unavailable struct setter cannot
+    -- suppress the foreground fallback or the proven popup text style.
+    pcall(function() w:SetForegroundColor(Theme.ink) end)
+    return rows and field
 end
 -- Explicitly read dropdown selection when the caller submits a form.
 -- If native combo construction fails, the same options are exposed by a cycle button.

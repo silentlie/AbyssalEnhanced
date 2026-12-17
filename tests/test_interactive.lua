@@ -14,7 +14,7 @@ local function slot()
     return s
 end
 local function obj(name)
-    local w={name=name,children={},Font={Size=24},WidgetStyle={},ItemStyle={},IsValid=function() return true end}
+    local w={name=name,children={},Font={Size=24},WidgetStyle={ComboButtonStyle={ButtonStyle={Normal={},Hovered={},Pressed={}}}},ItemStyle={},IsValid=function() return true end}
     function w:SetText(v) self.value=v end
     function w:GetText() return self.value end
     function w:SetContent(c) self.content=c; c.Slot=slot() end
@@ -27,8 +27,8 @@ local function obj(name)
     function w:SetSelectedIndex(i) self.index=i end
     function w:GetSelectedIndex() return self.index end
     function w:ScrollToStart() end
-    function w:SetColorAndOpacity() end
-    function w:SetFont() end
+    function w:SetColorAndOpacity(v) self.colour=v.SpecifiedColor end
+    function w:SetFont(v) self.Font=v end
     function w:SetAutoWrapText() end
     function w:SetTextOverflowPolicy() end
     function w:SetClipping() end
@@ -51,7 +51,7 @@ local function obj(name)
         function s:IsValid() return true end
         return s
     end
-    function w:AddChild(c) self.children[#self.children+1]=c end
+    function w:AddChild(c) self.children[#self.children+1]=c; local s=slot(); function s:IsValid() return true end; c.Slot=s; return s end
     function w:ClearChildren() self.children={} end
     function w:IsPressed() return self.down==true end
     function w:IsHovered() return self.hover==true end
@@ -86,6 +86,17 @@ assert(captured=='report body')
 W.set({SetText=function(_,v) captured=v end},'native text')
 assert(captured.wrapped=='native text')
 FText=originalFText
+-- Reports retain content with inset slots, distinct section spacing and wrapped property values.
+local scroll=obj('ScrollBox')
+local reportProxy=W.report({tree=obj('WidgetTree')},scroll)
+reportProxy:SetText('Example\n\nPROPERTIES\nHardness: 4\n\nDESCRIPTION\nA mineral description.')
+assert(#scroll.children==5,'Report must preserve title, section labels, property and description')
+assert(scroll.children[1].Slot.padding.Left==10 and scroll.children[1].Slot.padding.Top==8)
+assert(scroll.children[2].Slot.padding.Top>=6)
+assert(scroll.children[3].children[2].value=='4')
+assert(scroll.children[3].children[1].Font.Size==19)
+assert(scroll.children[3].children[1].colour.R==require('ale_theme').reportLabel.R)
+assert(scroll.children[5].value=='A mineral description.')
 package.preload.UEHelpers=function() return {GetPlayerController=function() return pc end} end
 function LoopInGameThreadWithDelay(_,fn) timer=fn; return 1 end
 function CancelDelayedAction() timer=nil; return true end
@@ -115,6 +126,7 @@ fields[1].value='no match'; for i=1,10 do timer() end
 click('Reset'); assert(fields[1].value=='')
 assert(#combos==6); assert(combos[1].ItemStyle.TextColor.SpecifiedColor.R==require('ale_theme').menuText.R)
 assert(fields[1].WidgetStyle.FocusedForegroundColor.SpecifiedColor.R==require('ale_theme').ink.R)
+assert(combos[1].WidgetStyle.ComboButtonStyle.ButtonStyle.Normal.TintColor.SpecifiedColor.R==require('ale_theme').field.R)
 combos[1]:SetSelectedIndex(1); timer()
 click('Search')
 click('Ascending'); click('Descending')
