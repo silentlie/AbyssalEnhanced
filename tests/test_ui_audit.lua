@@ -29,6 +29,8 @@ local objects={
     widget('/Game/AGCMC/OreAndGem/FacetTable/WBP_Faceting.WBP_Faceting_C',{},{}),
     named('Texture2D /Game/AGCMC/CharacterAndItem/Codex/Assets/T_Codex_ItemSelected_Background.T_Codex_ItemSelected_Background'),
     named('StaticMesh /Game/AGCMC/OreAndGem/Meshes/Cuts/SM_Cut_RoundBrilliant.SM_Cut_RoundBrilliant'),
+    named('Image /Game/AGCMC/OreAndGem/Adornment/Widgets/WBP_CompMaterialButton.WBP_CompMaterialButton_C:WidgetTree.Image_Icon'),
+    named('NamedSlot /Game/AGCMC/UIMisc/WBPs/WBP_MineralCatalogRowBase.WBP_MineralCatalogRowBase_C:WidgetTree.Slot_BeforeColor'),
     named('Material /Game/Other/Unrelated.M_Unrelated')
 }
 function ForEachUObject(cb) for _,o in ipairs(objects) do cb(o) end end
@@ -39,6 +41,9 @@ assert(d.visited==#objects)
 assert(d.counts.WidgetBlueprintGeneratedClass==2)
 assert(d.counts.Texture2D==1 and d.counts.StaticMesh==1 and d.counts.Material==1)
 assert(#d.widgets==2 and d.summary.widgetBlueprints==2)
+assert(#d.widgetTreeNodes==2 and #d.widgetTrees==2)
+assert(d.summary.widgetTreeNodes==2 and d.widgetTreeNodeCounts.Image==1 and d.widgetTreeNodeCounts.NamedSlot==1)
+assert(d.widgetTrees[1].owner:find('WBP_CompMaterialButton',1,true) or d.widgetTrees[2].owner:find('WBP_CompMaterialButton',1,true))
 assert(d.widgetGroups.Adornment==1 and d.widgetGroups.Faceting==1)
 assert(d.widgets[1].name=='WBP_CompMaterialButton')
 assert(d.widgets[1].super=='Class /Script/UMG.UserWidget')
