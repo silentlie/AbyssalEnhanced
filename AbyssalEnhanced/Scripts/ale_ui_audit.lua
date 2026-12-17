@@ -44,7 +44,7 @@ end
 local function group(path)
     local p=(path or ''):lower()
     if p:find('/oreandgem/adornment/',1,true) then return 'Adornment' end
-    if p:find('/oreandgem/facetable/',1,true) then return 'Faceting' end
+    if p:find('/oreandgem/facettable/',1,true) then return 'Faceting' end
     if p:find('/oreandgem/workbench/tool/',1,true) then return 'Workbench tools' end
     if p:find('/merchant/ui/',1,true) then return 'Merchant UI' end
     if p:find('/displaycabinetnew/ui/',1,true) then return 'Display cabinet' end
