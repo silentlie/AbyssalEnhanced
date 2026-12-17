@@ -74,7 +74,10 @@ function StaticFindObject(path)
         local kind=(path:find('AveriaSerif',1,true) or path:find('SourceHanSerif',1,true)) and 'Font' or 'Texture2D'
         return {ObjectPath=kind..' '..path,IsValid=function() return true end}
     end
-    return obj(path:match('%.(.+)
+    local name=path
+    for part in path:gmatch('[^.]+') do name=part end
+    return obj(name)
+end
 function StaticConstructObject(class)
     local w=obj(class.name)
     if class.name=='Button' then buttons[#buttons+1]=w end

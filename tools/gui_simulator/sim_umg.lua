@@ -84,7 +84,10 @@ function StaticFindObject(path)
         local kind=(path:find('AveriaSerif',1,true) or path:find('SourceHanSerif',1,true)) and 'Font' or 'Texture2D'
         return {kind=kind,ObjectPath=kind..' '..path,IsValid=function() return true end}
     end
-    return {kind=assert(path:match('%.([^%.]+)
+    local name
+    for part in path:gmatch('[^.]+') do name=part end
+    return {kind=assert(name),IsValid=function() return true end}
+end
 function StaticConstructObject(class) return widget(class.kind) end
 function FText(v) assert(type(v)=='string','expected FText string'); return v end
 package.preload.UEHelpers=function() return {GetPlayerController=function() return pc end} end
