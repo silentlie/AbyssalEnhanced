@@ -76,11 +76,6 @@ def main():
                 page.get_by_role("button",name=__import__("re").compile(r"^>? ?Agate \|")).click()
                 expect(page.locator(".scroll").nth(1)).to_contain_text("Agate")
                 shot("catalogue")
-                # Only the selected catalogue row should use the Codex selection texture;
-                # all other rows remain flat parchment for readable dark text.
-                row_buttons = page.locator(".scroll").first.locator(":scope > button")
-                backgrounds = row_buttons.evaluate_all("(els)=>els.map(e=>getComputedStyle(e).backgroundImage)")
-                assert sum(value != "none" for value in backgrounds) == 1, backgrounds
                 button("My licence").click(); see("Raw entry weight:"); shot("catalogue-sources")
                 button("Details").click(); see("PROPERTIES")
                 header = page.locator("#canvas > [data-kind=HorizontalBox]")

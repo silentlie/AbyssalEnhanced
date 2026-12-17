@@ -24,6 +24,7 @@ local function obj(name)
     function w:SetToolTipText(v) self.tooltip=v end
     function w:SetForegroundColor() self.foregroundApplied=true end
     function w:SetWidgetStyle(style) self.WidgetStyle=style end
+    function w:SetStyle(style) self.WidgetStyle=style end
     function w:SetItemStyle(style) self.ItemStyle=style end
     function w:AddOption(v) if failCombo then error('unsupported combo') end; self.children[#self.children+1]=v end
     function w:SetSelectedIndex(i) self.index=i end

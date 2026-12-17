@@ -93,12 +93,7 @@ local function button(s,label,action,group)
     if group then pcall(function() t.Slot:SetHorizontalAlignment(0); t:SetJustification(0) end) end
     dressButton(w)
     pcall(function() w:SetBackgroundColor(group and Theme.paperRow or Theme.button) end)
-    if group then
-        local o,path=Resources.resolve(s,'selected')
-        s.resourceBindings=s.resourceBindings or {}
-        s.resourceBindings.selected={ok=o~=nil,path=path,role='active catalogue row only'}
-        if o then w.aleSelectedTexture=o; w.aleSelectedTexturePath=path end
-    end
+    if group then textureButtonStyle(s,w,'selected') end
     pcall(function() w:SetToolTipText(FText(label)) end)
     local item={widget=w,label=t,action=action,pressed=false,page=s.mount}
     local list=group or s.controls; list[#list+1]=item
@@ -111,26 +106,6 @@ local function tooltip(w,v)
     pcall(function() w:SetToolTipText(FText(v)) end)
 end
 local function selected(w,t,active,isRow)
-    if isRow and w.aleSelectedTexture then
-        pcall(function()
-            local style=w.WidgetStyle
-            local normal=style.Normal
-            if active then
-                normal.ResourceObject=w.aleSelectedTexture
-                normal.DrawAs=1 -- Original Codex frame, only for the active row.
-                normal.Margin={Left=0.10,Right=0.10,Top=0.20,Bottom=0.20}
-                normal.TintColor=Theme.slate(Theme.paperRow)
-            else
-                normal.ResourceObject=nil
-                normal.DrawAs=4 -- Flat rounded parchment fallback.
-                normal.TintColor=Theme.slate(Theme.white)
-                normal.OutlineSettings={CornerRadii={X=4,Y=4,Z=4,W=4},
-                    Color=Theme.slate(Theme.outline),Width=1,RoundingType=0,bUseBrushTransparency=false}
-            end
-            style.Normal=normal
-            w:SetWidgetStyle(style)
-        end)
-    end
     pcall(function() w:SetBackgroundColor(active and Theme.selected or (isRow and Theme.paperRow or Theme.button)) end)
     pcall(function() t:SetColorAndOpacity(Theme.slate((isRow and not active) and Theme.ink or (active and Theme.accent or Theme.text))) end)
 end
