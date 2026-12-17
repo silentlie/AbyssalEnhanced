@@ -44,9 +44,6 @@ assert(#d.widgets==2 and d.summary.widgetBlueprints==2)
 assert(#d.widgetTreeNodes==2 and #d.widgetTrees==2)
 assert(d.summary.widgetTreeNodes==2 and d.widgetTreeNodeCounts.Image==1 and d.widgetTreeNodeCounts.NamedSlot==1)
 assert(d.widgetTrees[1].owner:find('WBP_CompMaterialButton',1,true) or d.widgetTrees[2].owner:find('WBP_CompMaterialButton',1,true))
-for k,v in pairs(d.widgetGroups) do print('audit group',k,v) end
-for _,e in ipairs(d.errors) do print('audit error',e.path,e.error) end
-for _,w in ipairs(d.widgets) do print('audit widget',w.path,w.group,w.propertyError,w.functionError) end
 assert(d.widgetGroups.Adornment==1 and d.widgetGroups.Faceting==1)
 assert(d.widgets[1].name=='WBP_CompMaterialButton')
 assert(d.widgets[1].super=='Class /Script/UMG.UserWidget')
