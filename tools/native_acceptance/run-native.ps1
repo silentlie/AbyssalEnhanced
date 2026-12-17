@@ -3,7 +3,7 @@ param([ValidateSet(1,2,3)][int]$Licence=1)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $candidate = Join-Path $root 'candidate'
-$expectedCandidate = '3898e1fca5da63ed48bfeeed5861fcc700f88869'
+$expectedCandidate = '2b80c4bab4caf8612051120335ac51a1f7673f50'
 $out = Join-Path $env:RUNNER_TEMP "ale-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $env:ALE_NATIVE_CI_OUT = $out
@@ -67,6 +67,11 @@ function Bounds {
     return $visible
 }
 function Shot($name,[switch]$Probe) {
+    if($name -match '^(read-|tab-|filter-|compact-|0[2345]-|search-empty)'){
+        $area=Bounds
+        [ALEWin]::SetCursorPos(($area.Left+[int]($area.Width*0.955)),($area.Top+[int]($area.Height*0.055))) | Out-Null
+        Start-Sleep -Milliseconds 900
+    }
     # Require two consecutive diverse captures, not merely one lucky frame.
     # Preserve the first rejected frame and final failed frame for diagnosis.
     $deadline=(Get-Date).AddSeconds(20)
@@ -439,14 +444,18 @@ public static class ALEWin {
             'automation' {Click-Target 'view_Add selected gem'; Read-Ledger 'Build plan' 'automation'}
         }
     }
-    # Test actual secondary client dimensions, not merely requested launch flags.
+    # Retain populated page state and inspect every page at the smaller client size.
     Set-Resolution 201 'rescompact' 960 540
     Shot 'compact-catalogue'
-    Click-Target 'nav_inventory'
-    Wait-State 'Compact inventory navigation' {param($s) $s.ui.page -eq 'inventory'} | Out-Null
-    Shot 'compact-inventory'
-    Click-Target 'nav_catalogue'
-    Wait-State 'Compact catalogue navigation' {param($s) $s.ui.page -eq 'catalogue'} | Out-Null
+    foreach($compactPage in @('commissions','inventory','extraction','faceting','automation','settings','catalogue')){
+        Click-Target ('nav_'+$compactPage)
+        Wait-State "Compact navigation $compactPage" {param($state,$pageName) $state.ui.page -eq $pageName} 60 @($compactPage) | Out-Null
+        # Move away from buttons to avoid tooltip occlusion in review captures.
+        $rect=Bounds
+        [ALEWin]::SetCursorPos(($rect.Left+[int]($rect.Width*0.955)),($rect.Top+[int]($rect.Height*0.055))) | Out-Null
+        Start-Sleep -Milliseconds 900
+        Shot "compact-$compactPage"
+    }
     Set-Resolution 202 'resbase' 1280 800
     Pause-State 1 $true
     Shot '05-paused'

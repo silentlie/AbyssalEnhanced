@@ -24,10 +24,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Checkout pinned beta.4 production candidate
+      - name: Checkout pinned phase 1 visual candidate
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 3898e1fca5da63ed48bfeeed5861fcc700f88869
+          ref: 2b80c4bab4caf8612051120335ac51a1f7673f50
           path: candidate
           persist-credentials: false
           sparse-checkout: |
