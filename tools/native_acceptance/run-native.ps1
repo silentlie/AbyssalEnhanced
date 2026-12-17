@@ -67,20 +67,44 @@ function Bounds {
     return $visible
 }
 function Shot($name,[switch]$Probe) {
-    $r = Bounds
-    $b = [Drawing.Bitmap]::new($r.Width,$r.Height)
-    $g = [Drawing.Graphics]::FromImage($b)
-    try {
-        $g.CopyFromScreen($r.Left,$r.Top,0,0,$b.Size)
-        if ([ALEWin]::GetForegroundWindow() -ne $script:gameProcess.MainWindowHandle) { throw 'Game lost focus during capture' }
-        $colours = [Collections.Generic.HashSet[int]]::new()
-        for ($x=0;$x -lt $b.Width;$x+=17) { for ($y=0;$y -lt $b.Height;$y+=17) { [void]$colours.Add($b.GetPixel($x,$y).ToArgb()) } }
-        $b.Save((Join-Path $out "$name.png"),[Drawing.Imaging.ImageFormat]::Png)
-        Record-Visual $name $b $Licence
-        if ($colours.Count -lt 8 -and !$Probe) { throw "Screenshot $name is blank or low diversity" }
-        Write-Host "Capture $name $($r.Width)x$($r.Height) colours=$($colours.Count)"
-        if ($Probe) { return $colours.Count }
-    } finally { $g.Dispose(); $b.Dispose() }
+    # Require two consecutive diverse captures, not merely one lucky frame.
+    # Preserve the first rejected frame and final failed frame for diagnosis.
+    $deadline=(Get-Date).AddSeconds(20)
+    $attempt=0; $streak=0; $lastCount=0; $lastSize=''
+    $history=[System.Collections.Generic.List[object]]::new()
+    do {
+        $attempt++
+        $r=Bounds
+        $b=[Drawing.Bitmap]::new($r.Width,$r.Height)
+        $g=[Drawing.Graphics]::FromImage($b)
+        try {
+            $g.CopyFromScreen($r.Left,$r.Top,0,0,$b.Size)
+            if ([ALEWin]::GetForegroundWindow() -ne $script:gameProcess.MainWindowHandle) { throw 'Game lost focus during capture' }
+            $colours=[Collections.Generic.HashSet[int]]::new()
+            for($x=0;$x -lt $b.Width;$x+=17){for($y=0;$y -lt $b.Height;$y+=17){[void]$colours.Add($b.GetPixel($x,$y).ToArgb())}}
+            $lastCount=$colours.Count
+            $size="$($r.Width)x$($r.Height)"
+            if($lastCount -ge 8){$streak=if($size -eq $lastSize){$streak+1}else{1}}else{$streak=0}
+            $lastSize=$size
+            $history.Add([ordered]@{attempt=$attempt;colours=$lastCount;size=$size;streak=$streak})
+            if($lastCount -lt 8 -and ! (Test-Path -LiteralPath (Join-Path $out "$name-rejected.png"))){
+                $b.Save((Join-Path $out "$name-rejected.png"),[Drawing.Imaging.ImageFormat]::Png)
+            }
+            if($streak -ge 2 -or (Get-Date) -ge $deadline){
+                $b.Save((Join-Path $out "$name.png"),[Drawing.Imaging.ImageFormat]::Png)
+                $history.ToArray() | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out "capture-$name.json")
+                Write-Host "Capture $name $size colours=$lastCount attempts=$attempt consecutive=$streak"
+                if($streak -lt 2){
+                    if($Probe){return 0}
+                    throw "Screenshot $name did not reach two diverse frames before timeout"
+                }
+                Record-Visual $name $b $Licence
+                if($Probe){return $lastCount}
+                return
+            }
+        } finally {$g.Dispose();$b.Dispose()}
+        Start-Sleep -Milliseconds 750
+    } while($true)
 }
 function Click([double]$x,[double]$y) {
     $r = Bounds
