@@ -3,7 +3,7 @@ param([ValidateSet(1,2,3)][int]$Licence=1)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $candidate = Join-Path $root 'candidate'
-$expectedCandidate = '2b80c4bab4caf8612051120335ac51a1f7673f50'
+$expectedCandidate = '50b0816f7ce54abca4882a93ab08034ff4ad9360'
 $out = Join-Path $env:RUNNER_TEMP "ale-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $env:ALE_NATIVE_CI_OUT = $out
@@ -181,23 +181,23 @@ function Save-ComboState([string]$key,[string]$stage) {
     $entry | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out "probe-combo-$key-$stage.json")
     Write-Host "Combo $key $stage $($entry | ConvertTo-Json -Compress -Depth 6)"
 }
-function Choose-Filter([string]$filterName) {
+function Choose-Filter([string]$filterName,[string]$capturePrefix='') {
     $filter=(Read-State).ui.filters.PSObject.Properties[$filterName].Value
     if ($null -eq $filter.next) { throw "No alternative $filterName option" }
     $expected=$filter.next
     Click-Target ('filter_'+$filterName) -Combo:([bool]$filter.combo)
     if ($filter.combo) {
         Wait-State "Open dropdown $filterName" {param($state,$key) $state.ui.filters.PSObject.Properties[$key].Value.open -eq $true} 10 @($filterName) | Out-Null
-        Save-ComboState $filterName 'open'
-        Shot "combo-$filterName-open"
+        Save-ComboState $filterName ($capturePrefix+'open')
+        Shot "combo-$capturePrefix$filterName-open"
         # Calibrated from actual 1280x800 family popup in run 49983915153:
         # widget bottom anchor y=244; popup begins y=241; second row centre y=270.
         # Other ComboBoxString controls share the native item style; validate by index/value.
         $r=Bounds
-        if($r.Width -ne 1280 -or $r.Height -ne 800){throw 'Popup calibration requires 1280x800 client'}
+        if(!(($r.Width -eq 1280 -and $r.Height -eq 800) -or ($r.Width -eq 960 -and $r.Height -eq 540))){throw 'Popup calibration requires a tested client size'}
         $t=Target ('filter_'+$filterName)
         $x=$r.Left+[int]($r.Width*($t.x+$t.w/2))
-        $y=$r.Top+[int]($r.Height*($t.y+$t.h))+26
+        $y=$r.Top+[int]($r.Height*($t.y+$t.h))+[int][Math]::Round(26*$r.Height/800)
         if($y -ge $r.Bottom -or $x -ge $r.Right){throw 'Popup target outside game client'}
         Write-Host "Combo $filterName calibrated second option screen=($x,$y)"
         if(![ALEWin]::SetCursorPos($x,$y)){throw 'Cannot position popup cursor'}
@@ -205,14 +205,14 @@ function Choose-Filter([string]$filterName) {
         [ALEWin]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
         try{Start-Sleep -Milliseconds 450}finally{[ALEWin]::mouse_event(4,0,0,0,[UIntPtr]::Zero)}
         Start-Sleep -Milliseconds 1000
-        Save-ComboState $filterName 'mouse'
+        Save-ComboState $filterName ($capturePrefix+'mouse')
         Wait-State "Native combo index $filterName" {param($state,$key,$want)
             $f=$state.ui.filters.PSObject.Properties[$key].Value
             $f.index -eq 1 -and $f.open -eq $false -and $f.value -eq $want
         } 15 @($filterName,$expected) | Out-Null
     }
     Wait-State "Change dropdown $filterName" {param($state,$key,$want) $state.ui.filters.PSObject.Properties[$key].Value.value -eq $want} 30 @($filterName,$expected) | Out-Null
-    Shot "filter-$filterName"
+    Shot "filter-$capturePrefix$filterName"
     Click-Target 'reset'
     Wait-State "Reset dropdown $filterName" {param($state,$key,$old) $state.ui.filters.PSObject.Properties[$key].Value.value -eq $old} 30 @($filterName,$filter.value) | Out-Null
 }
@@ -456,6 +456,36 @@ public static class ALEWin {
         Start-Sleep -Milliseconds 900
         Shot "compact-$compactPage"
     }
+    # Compact interaction acceptance, not just navigation screenshots.
+    Click-Target 'reset'
+    Wait-State 'Compact catalogue reset' {param($s,$total) $s.ui.query -eq '' -and !$s.ui.available -and $s.ui.count -eq $total} 30 @($allCount) | Out-Null
+    Click-Target 'available'
+    Wait-State 'Compact licence filter matches direct scenario' {param($s,$expected) $s.ui.available -and $s.ui.count -eq $expected} 30 @($expectedAvailable) | Out-Null
+    Shot 'compact-licence-filter'
+    Click-Target 'reset'
+    Wait-State 'Compact all gems restored' {param($s,$total) !$s.ui.available -and $s.ui.count -eq $total} 30 @($allCount) | Out-Null
+    foreach($key in @('family','rank','colour','sort')){Choose-Filter $key 'compact-'}
+    Search-Gem 'Citrine'
+    Shot 'compact-search'
+    Click-Target 'compare'
+    Wait-State 'Compact comparison report' {param($s) $s.ui.detail -match 'Amethyst' -and $s.ui.detail -match 'Citrine'} | Out-Null
+    Shot 'compact-comparison'
+    foreach($entry in @(@('commissions','Read quest records'),@('inventory','Read inventory'),@('faceting','Read facet data'),@('automation','Build plan'))){
+        $pageName=$entry[0]; $action=$entry[1]
+        Click-Target ('nav_'+$pageName)
+        Wait-State "Compact live page $pageName" {param($s,$name) $s.ui.page -eq $name} 30 @($pageName) | Out-Null
+        Read-Ledger $action ('compact-'+$pageName)
+    }
+    Click-Target 'nav_extraction'
+    Wait-State 'Compact live page extraction' {param($s) $s.ui.page -eq 'extraction'} | Out-Null
+    Click-Target 'view_Use selected gem'
+    Click-Target 'view_Use pinned gem'
+    Click-Target 'view_Compare'
+    Wait-State 'Compact extraction comparison' {param($s) $s.ui.pageReports[0] -match 'Amethyst' -and $s.ui.pageReports[0] -match 'Citrine'} | Out-Null
+    Shot 'read-compact-extraction'
+    Click-Target 'nav_catalogue'
+    Wait-State 'Compact final catalogue navigation' {param($s) $s.ui.page -eq 'catalogue'} | Out-Null
+    Pass 'Compact interactive acceptance'
     Set-Resolution 202 'resbase' 1280 800
     Pause-State 1 $true
     Shot '05-paused'

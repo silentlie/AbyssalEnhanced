@@ -27,7 +27,7 @@ jobs:
       - name: Checkout pinned phase 1 visual candidate
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 2b80c4bab4caf8612051120335ac51a1f7673f50
+          ref: 50b0816f7ce54abca4882a93ab08034ff4ad9360
           path: candidate
           persist-credentials: false
           sparse-checkout: |
@@ -51,6 +51,11 @@ jobs:
         run: |
           pwsh -NoProfile -STA -File tools/native_acceptance/run-native.ps1 -Licence ([int]$env:ALE_FIXTURE_LICENCE)
           exit $LASTEXITCODE
+      - name: Validate final visual evidence
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools/native_acceptance/check-visual-evidence.ps1
+          exit $LASTEXITCODE
       - name: Upload only game client captures and test evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -60,6 +65,7 @@ jobs:
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/*.png
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/result.json
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/runtime-summary.json
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/acceptance-evidence.json
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/visual-report.json
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/stages.txt
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/state.json
