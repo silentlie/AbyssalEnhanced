@@ -76,6 +76,7 @@ function M.build(s)
         end
         local label=W.text(s,page.label,Theme.iconLight,16)
         W.place(s,label,0.050,y+0.005,0.145,y+0.067)
+        pcall(function() label:SetVisibility(3) end) -- HitTestInvisible: clicks reach the full-width button.
         s.navLabels[id]=label; s.navNames[id]=page.label; s.navButtons[id]=btn
     end
     W.place(s,W.text(s,'F1 / F8',Theme.accent,16),0.034,0.925,0.139,0.96)
