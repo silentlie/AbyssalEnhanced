@@ -142,6 +142,9 @@ function M.scan()
         candidates=C.array(),
         widgets=C.array(),
         widgetGroups={},
+        widgetTreeNodes=C.array(),
+        widgetTrees=C.array(),
+        widgetTreeNodeCounts={},
         errors=C.array(),
         limits={
             widgetProperties=PROPERTY_LIMIT,
@@ -156,6 +159,7 @@ function M.scan()
         }
     }
     local seen={}
+    local widgetTrees={}
     local candidateOverflow=0
     local ok,err=pcall(function()
         ForEachUObject(function(obj)
@@ -164,7 +168,75 @@ function M.scan()
             if type(fullName)~='string' or seen[fullName] then return end
             seen[fullName]=true
             local kind,path=parse(fullName)
-            if not kind or not inGamePackage(path) or not tracked[kind] then return end
+            if not kind or type(path)~='string' then return end
+
+            -- WidgetTree children are UObject instances whose outer path contains
+            -- ':WidgetTree.<MemberName>'. Record composition without constructing them.
+            local owner,member=path:match('^(.-):WidgetTree%.(.+)
+            if kind=='WidgetBlueprintGeneratedClass' then
+                local item
+                local good,e=pcall(function() item=inspectWidget(obj,path) end)
+                if good and item then
+                    report.widgets[#report.widgets+1]=item
+                    report.widgetGroups[item.group]=(report.widgetGroups[item.group] or 0)+1
+                else
+                    report.errors[#report.errors+1]={path=path,stage='widget metadata',error=tostring(e)}
+                end
+            elseif relevant(path) then
+                report.candidateCounts[kind]=(report.candidateCounts[kind] or 0)+1
+                if #report.candidates<CANDIDATE_LIMIT then
+                    report.candidates[#report.candidates+1]={
+                        kind=kind,name=assetName(path),path=path,group=group(path)
+                    }
+                else
+                    candidateOverflow=candidateOverflow+1
+                end
+            end
+        end)
+    end)
+    if not ok then report.scanError=tostring(err) end
+
+    for _,tree in pairs(widgetTrees) do
+        table.sort(tree.nodes,function(a,b) return a.name<b.name end)
+        report.widgetTrees[#report.widgetTrees+1]=tree
+    end
+    table.sort(report.widgetTrees,function(a,b) return a.owner<b.owner end)
+    table.sort(report.widgetTreeNodes,function(a,b)
+        if a.owner~=b.owner then return a.owner<b.owner end
+        return a.name<b.name
+    end)
+    table.sort(report.widgets,function(a,b) return a.path<b.path end)
+    table.sort(report.candidates,function(a,b)
+        if a.kind~=b.kind then return a.kind<b.kind end
+        return a.path<b.path
+    end)
+    report.summary={
+        widgetBlueprints=#report.widgets,
+        widgetTreeOwners=#report.widgetTrees,
+        widgetTreeNodes=#report.widgetTreeNodes,
+        widgetTreeNodeTypes=report.widgetTreeNodeCounts,
+        candidateAssets=#report.candidates,
+        candidateAssetsOmitted=candidateOverflow,
+        objectTypes=report.counts,
+        candidateTypes=report.candidateCounts,
+        widgetGroups=report.widgetGroups
+    }
+    report.possiblyTruncated=candidateOverflow>0
+    return report
+end
+
+return M
+)
+            if owner and inGamePackage(owner) then
+                local node={type=kind,name=member,owner=owner,path=path}
+                report.widgetTreeNodes[#report.widgetTreeNodes+1]=node
+                report.widgetTreeNodeCounts[kind]=(report.widgetTreeNodeCounts[kind] or 0)+1
+                local tree=widgetTrees[owner]
+                if not tree then tree={owner=owner,nodes=C.array()};widgetTrees[owner]=tree end
+                tree.nodes[#tree.nodes+1]=node
+                return
+            end
+            if not inGamePackage(path) or not tracked[kind] then return end
 
             report.counts[kind]=(report.counts[kind] or 0)+1
             if kind=='WidgetBlueprintGeneratedClass' then
