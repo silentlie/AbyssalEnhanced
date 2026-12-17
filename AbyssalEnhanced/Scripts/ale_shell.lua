@@ -3,7 +3,7 @@ local W=require('ale_widgets')
 local Theme=require('ale_theme')
 local M={}
 M.pages={
-    {id='catalogue',label='Catalogue',title='Gemstone Catalogue',icon='ornament'},
+    {id='catalogue',label='Catalogue',title='Gemstone Catalogue',icon='nobleGem'},
     {id='commissions',label='Commissions',title='Commission journal',icon='journal'},
     {id='inventory',label='Inventory',title='Inventory & merchant ledger',icon='ornamentB'},
     {id='extraction',label='Extraction',title='Extraction workshop',icon='whetstone'},
@@ -42,13 +42,14 @@ function M.build(s)
     s.pages={}; s.navLabels={}; s.navNames={}; s.navButtons={}
     W.panel(s,0.009,0.085,0.16,0.973,Theme.brass)
     W.panel(s,0.013,0.09,0.156,0.967,Theme.sidebar)
-    W.art(s,'ornament',0.040,0.76,0.129,0.91,0.45)
+    W.art(s,'ornament',0.040,0.76,0.129,0.91,0.38,{tint=Theme.iconGold})
     W.panel(s,0.34,0.093,0.80,0.166,Theme.brass)
     W.panel(s,0.345,0.098,0.795,0.161,Theme.sidebar)
-    W.art(s,'ribbon',0.345,0.10,0.795,0.158,0.80,{margin={Left=0.035,Right=0.035,Top=0.20,Bottom=0.20}})
+    W.art(s,'ribbon',0.345,0.10,0.795,0.158,0.86,{margin={Left=0.035,Right=0.035,Top=0.20,Bottom=0.20},tint=Theme.iconGold})
+    W.art(s,'nobleGem',0.385,0.108,0.415,0.153,0.92,{tint=Theme.iconGold})
     s.pageTitle=W.text(s,'Gemstone Catalogue',Theme.accent,26)
     pcall(function() s.pageTitle:SetJustification(1) end)
-    W.place(s,s.pageTitle,0.35,0.103,0.79,0.16)
+    W.place(s,s.pageTitle,0.415,0.103,0.79,0.16)
     for i,page in ipairs(M.pages) do
         local id=page.id
         local y=0.164+(i-1)*0.082
@@ -56,7 +57,7 @@ function M.build(s)
         local btn,label=W.button(s,page.label,function() M.show(s,id) end)
         W.place(s,btn,0.019,y,0.151,y+0.072)
         -- Keep the full button hit target; actual asset icons are hit-test invisible.
-        W.art(s,'tabFrame',0.019,y,0.151,y+0.072,0.70,{margin={Left=0.09,Right=0.09,Top=0.25,Bottom=0.25}})
+        W.art(s,'tabFrame',0.019,y,0.151,y+0.072,0.78,{margin={Left=0.09,Right=0.09,Top=0.25,Bottom=0.25},tint=Theme.iconGold})
         -- Reserve the icon gutter within the existing full-width hit target.
         -- Use only already-discovered original assets; no artwork is required to click.
         if page.icon then
@@ -66,7 +67,7 @@ function M.build(s)
                 style.PressedPadding={Left=24,Top=2,Right=4,Bottom=2}
                 btn:SetStyle(style)
             end)
-            if padded then W.art(s,page.icon,0.020,y+0.014,0.044,y+0.058,0.90) end
+            if padded then W.art(s,page.icon,0.020,y+0.014,0.044,y+0.058,0.96,{tint=Theme.iconGold}) end
         end
         s.navLabels[id]=label; s.navNames[id]=page.label; s.navButtons[id]=btn
     end

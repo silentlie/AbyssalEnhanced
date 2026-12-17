@@ -6,7 +6,8 @@ end
 local M={
     panel=rgb('1C1816'), brass=rgb('B68C4E'), parchment=rgb('E4CDA7'),
     paperRow=rgb('D7BA8C'), detail=rgb('302522'), text=rgb('F0DFC1'),
-    accent=rgb('F2D08D'), button=rgb('403127'), selected=rgb('512A63'),
+    accent=rgb('F2D08D'), iconGold=rgb('D9B574'), iconLight=rgb('F5E2B6'),
+    button=rgb('403127'), selected=rgb('512A63'),
     ink=rgb('29211E'), menuText=rgb('F0DFC1'), muted=rgb('5C4938'), white=rgb('FFFFFF'), pressedTint=rgb('E7E1D9'),
     outline=rgb('9D7948'), highlight=rgb('F2D69C'),
     field=rgb('EEE0C6'), fieldHover=rgb('F5E8CE'), fieldPressed=rgb('D8BD94'),

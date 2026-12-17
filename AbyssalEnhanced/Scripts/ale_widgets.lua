@@ -14,8 +14,14 @@ local function text(s,value,colour,size)
     local w=create(s,'TextBlock')
     w:SetText(FText(value))
     w:SetColorAndOpacity(Theme.slate(colour or (s.mount and Theme.ink or Theme.text)))
+    local fontKey=(size or 18)>=22 and 'heading' or 'body'
+    local font,path=Resources.resolveFont(s,fontKey)
+    s.fontBindings=s.fontBindings or {}
+    s.fontBindings[fontKey]={ok=font~=nil,path=path}
     pcall(function()
-        local f=w.Font; f.Size=size or 18
+        local f=w.Font
+        if font then f.FontObject=font end
+        f.Size=size or 18
         if size and size>=20 then pcall(function() f.LetterSpacing=25 end) end
         w:SetFont(f)
     end)
@@ -56,6 +62,29 @@ local function dressButton(w)
         w:SetStyle(style)
     end)
 end
+local function textureButtonStyle(s,w,key)
+    local o,path=Resources.resolve(s,key)
+    s.resourceBindings=s.resourceBindings or {}
+    if not o then s.resourceBindings[key]={ok=false,path=path};return false end
+    local ok,e=pcall(function()
+        local style=w.WidgetStyle
+        local function apply(name,tint)
+            local brush=style[name]
+            brush.ResourceObject=o
+            brush.DrawAs=1 -- Box: preserve the original Codex selection frame.
+            brush.Margin={Left=0.10,Right=0.10,Top=0.20,Bottom=0.20}
+            brush.TintColor=Theme.slate(tint)
+            style[name]=brush
+        end
+        apply('Normal',Theme.paperRow)
+        apply('Hovered',Theme.fieldHover)
+        apply('Pressed',Theme.selected)
+        w:SetStyle(style)
+        assert(C.scalar(C.get(C.get(w.WidgetStyle,'Normal'),'ResourceObject'))=='Texture2D '..path,'Button brush resource mismatch')
+    end)
+    s.resourceBindings[key]={ok=ok,path=path,drawAs=1,error=not ok and tostring(e) or nil}
+    return ok
+end
 local function button(s,label,action,group)
     local w=create(s,'Button')
     local t=text(s,label,group and Theme.ink or Theme.text); w:SetContent(t)
@@ -64,6 +93,7 @@ local function button(s,label,action,group)
     if group then pcall(function() t.Slot:SetHorizontalAlignment(0); t:SetJustification(0) end) end
     dressButton(w)
     pcall(function() w:SetBackgroundColor(group and Theme.paperRow or Theme.button) end)
+    if group then textureButtonStyle(s,w,'selected') end
     pcall(function() w:SetToolTipText(FText(label)) end)
     local item={widget=w,label=t,action=action,pressed=false,page=s.mount}
     local list=group or s.controls; list[#list+1]=item
@@ -138,20 +168,27 @@ local function columns(s,values,colour,swatch)
     end
     local marker=text(s,swatch and '' or '*',colour,15); marker:SetAutoWrapText(false); add(marker,1)
     if swatch then
-        local b=create(s,'Border'); b:SetBrushColor(swatch)
+        local gemTexture,path=Resources.resolve(s,'nobleGem')
         local ok,gem=pcall(function()
+            assert(gemTexture,'Native gemstone icon unavailable')
+            local image=create(s,'Image')
+            image:SetBrushFromTexture(gemTexture,false)
+            assert(C.scalar(C.get(C.get(image,'Brush'),'ResourceObject'))=='Texture2D '..path,'Gem icon brush mismatch')
+            image:SetColorAndOpacity(swatch)
             local size=create(s,'SizeBox')
-            size:SetWidthOverride(14); size:SetHeightOverride(14)
-            b:SetRenderTransformAngle(45); size:SetContent(b)
+            size:SetWidthOverride(19); size:SetHeightOverride(19)
+            size:SetContent(image)
             return size
         end)
+        s.resourceBindings=s.resourceBindings or {}
+        s.resourceBindings.nobleGem={ok=ok,path=path,role='table-and-hero-gem-icon',error=not ok and tostring(gem) or nil}
         if ok then
             add(gem,2)
-            -- Center a fixed-size diamond within the flexible swatch column.
             pcall(function() gem.Slot:SetHorizontalAlignment(2); gem.Slot:SetVerticalAlignment(2) end)
         else
-            pcall(function() b:SetRenderTransformAngle(0) end)
-            add(b,2)
+            local fallback=create(s,'Border'); fallback:SetBrushColor(swatch)
+            pcall(function() fallback:SetRenderTransformAngle(45) end)
+            add(fallback,2)
         end
     else add(text(s,'',colour,16),2) end
     for i,value in ipairs(values) do

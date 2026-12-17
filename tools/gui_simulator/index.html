@@ -13,7 +13,8 @@ header strong{color:#e6c88f} header small{color:#b7afa2}
 #canvas{position:relative;width:100%;height:calc(100vh - 80px);min-height:560px;background:radial-gradient(ellipse at center,#504940,#26221d 80%);overflow:hidden}
 .widget{font-size:14px;min-width:0;min-height:0}
 .anchored{position:absolute}
-.text{white-space:pre-wrap;overflow:hidden;line-height:1.27;padding:2px}
+.text{white-space:pre-wrap;overflow:hidden;line-height:1.27;padding:2px;font-family:Georgia,'Times New Roman',serif}
+.gem-icon{display:grid;place-items:center;color:#e0bd76;font:700 18px/1 Georgia,serif;text-shadow:0 1px 2px #2c1c12;overflow:visible!important}
 button,select,input{font:inherit;color:inherit;border:1px solid #665744;border-radius:3px}
 button{cursor:pointer;background:#483b2c;color:#f4eadd;padding:5px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 button:hover{outline:1px solid #d6b47d;background:#5f4b32}
@@ -83,6 +84,10 @@ function make(w){
     el.setAttribute('aria-label',w.hint||'Text input');
     el.oninput=()=>{const edit={value:el.value};edits.set(w.id,edit);pending.set(w.id,edit);clearTimeout(typingTimer);typingTimer=setTimeout(flush,220)};
     el.onchange=flush;el.onkeydown=e=>{if(e.key==='Enter')flush()};
+  }else if(w.kind==='Image'){
+    el=document.createElement('div');el.classList.add('gem-icon');
+    const p=w.texturePath||'';el.textContent=p.includes('T_Icon_NobleCrystal')?'◇':p.includes('T_Icon_Crystal')?'✧':'✦';
+    el.setAttribute('aria-label',p.split('/').pop()||'Original game texture');
   }else if(w.kind==='ComboBoxString'){
     el=document.createElement('select');el.setAttribute('aria-label',w.options[0]||'Filter');
     for(const v of w.options){const o=document.createElement('option');o.textContent=v;el.append(o)}
@@ -118,7 +123,14 @@ function make(w){
   if(w.visibility===3||w.visibility===4)el.style.pointerEvents='none';
   if(w.angle)el.style.transform='rotate('+w.angle+'deg)';
   if(w.letterSpacing)el.style.letterSpacing=(w.letterSpacing/1000)+'em';
-  if(w.kind==='TextBlock')el.style.fontSize=Math.max(11,(w.font||18)*.85)+'px';
+  if(w.kind==='TextBlock'){
+    el.style.fontSize=Math.max(11,(w.font||18)*.85)+'px';
+    if(w.fontPath)el.style.fontFamily='Georgia,\'Times New Roman\',serif';
+  }
+  if(w.kind==='Button'&&w.brush?.ResourcePath?.includes('T_Codex_ItemSelected_Background')){
+    el.style.borderColor='#b68c4e';el.style.backgroundImage='linear-gradient(90deg,rgba(93,52,90,.30),rgba(93,52,90,.08))';
+  }
+  if(w.opacity!==undefined)el.style.opacity=w.opacity;
   if(w.justify===1)el.style.textAlign='center';
   else if(w.justify===2)el.style.textAlign='right';
   if(w.align===0)el.style.textAlign='left';

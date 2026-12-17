@@ -22,6 +22,12 @@ end
 local function detailMode(s,mode)
     for key,pair in pairs(s.detailButtons or {}) do Widgets.selected(pair[1],pair[2],key==mode,false) end
 end
+local function gemPreviewColour(s,colour)
+    local base={R=math.max(0,colour.R*0.48),G=math.max(0,colour.G*0.48),B=math.max(0,colour.B*0.48),A=1}
+    pcall(function() s.swatch:SetBrushColor(base) end)
+    if s.gemBase then pcall(function() s.gemBase:SetColorAndOpacity(base) end) end
+    if s.gemSymbol then pcall(function() s.gemSymbol:SetColorAndOpacity(colour) end) end
+end
 local function details(s)
     detailMode(s,'details')
     local r=chosen(s)
@@ -30,9 +36,8 @@ local function details(s)
     set(s.heroMeta,r and (C.family(r)..' | Rank '..P.number(r.GemRank)) or 'Choose a gemstone from the catalogue')
     if r and r.Color and type(r.Color.R)=='number' and type(r.Color.G)=='number' and type(r.Color.B)=='number' then
         local colour={R=r.Color.R,G=r.Color.G,B=r.Color.B,A=1}
-        s.swatch:SetBrushColor(colour)
-        if s.gemSymbol then pcall(function() s.gemSymbol:SetColorAndOpacity(colour); s.swatch:SetBrushColor({R=0.03,G=0.025,B=0.02,A=1}) end) end
-    else s.swatch:SetBrushColor({R=0.2,G=0.2,B=0.2,A=1}); if s.gemSymbol then pcall(function() s.gemSymbol:SetColorAndOpacity(Theme.muted) end) end end
+        gemPreviewColour(s,colour)
+    else gemPreviewColour(s,{R=0.2,G=0.2,B=0.2,A=1}) end
 end
 local function updateStatus(s)
     local pinned=s.compareId and Plan.find(s.model.rows,s.compareId)
@@ -182,10 +187,13 @@ function M.open(rows,mods,licence,getSources)
         Shell.mount(s,'catalogue')
         Widgets.panel(s,0.167,0.174,0.665,0.967,Theme.brass)
         Widgets.panel(s,0.172,0.18,0.660,0.961,Theme.parchment)
+        -- The square Codex spread fits this near-square catalogue workspace; keep it subtle beneath content.
+        Widgets.art(s,'paper',0.172,0.18,0.660,0.961,0.34,{tint=Theme.white})
         -- The Codex background is an illustration of a book, not a tiling paper texture.
         Widgets.panel(s,0.672,0.174,0.984,0.967,Theme.brass)
         Widgets.panel(s,0.677,0.18,0.979,0.961,Theme.sidebar)
-        place(s,text(s,'Search & Filters',Theme.paperHeading,20),0.183,0.190,0.43,0.239)
+        Widgets.art(s,'crystal',0.183,0.192,0.207,0.236,0.72,{tint=Theme.iconGold})
+        place(s,text(s,'Search & Filters',Theme.paperHeading,20),0.210,0.190,0.43,0.239)
         place(s,text(s,'Reference index | Read-only',Theme.paperMuted,15),0.43,0.195,0.650,0.239)
         s.input=create(s,'EditableTextBox'); s.input:SetText(FText(s.model.query))
         s.input:SetHintText(FText('Search gemstone name'))
@@ -234,13 +242,14 @@ function M.open(rows,mods,licence,getSources)
         Widgets.panel(s,0.689,0.195,0.765,0.305,Theme.brass)
         Widgets.panel(s,0.694,0.200,0.760,0.300,Theme.detail)
         s.swatch=create(s,'Border'); place(s,s.swatch,0.705,0.213,0.749,0.287)
-        s.gemSymbol=Widgets.art(s,'sphere',0.705,0.213,0.749,0.287,1)
-        Widgets.art(s,'medallion',0.690,0.195,0.765,0.305,0.65)
+        s.gemBase=Widgets.art(s,'sphere',0.705,0.213,0.749,0.287,0.94)
+        s.gemSymbol=Widgets.art(s,'nobleGem',0.709,0.217,0.745,0.283,0.98,{tint=Theme.iconGold})
+        Widgets.art(s,'medallion',0.690,0.195,0.765,0.305,0.76,{tint=Theme.iconGold})
         s.heroName=text(s,'Select a gemstone',Theme.accent,24)
         place(s,s.heroName,0.772,0.195,0.969,0.254)
         s.heroMeta=text(s,'',Theme.text,16)
         place(s,s.heroMeta,0.772,0.254,0.969,0.311)
-        Widgets.tooltip(s.heroMeta,'Colour symbol is approximate, not a rendered mineral portrait.')
+        Widgets.tooltip(s.heroMeta,'Original in-game faceted crystal icon, tinted by mineral display colour; not a live 3D render.')
         local detailButton,detailLabel=button(s,'Details',function() details(s) end); place(s,detailButton,0.688,0.320,0.775,0.378)
         local sourceButton,sourceLabel=button(s,'My licence',function() sources(s,false) end); place(s,sourceButton,0.775,0.320,0.869,0.378)
         local allButton,allLabel=button(s,'All sources',function() sources(s,true) end); place(s,allButton,0.869,0.320,0.969,0.378)
