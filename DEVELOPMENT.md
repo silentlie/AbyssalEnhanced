@@ -34,11 +34,11 @@ Follow [ARCHITECTURE.md](ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md). F1 appli
 
 In a stable workshop session, open the in-game console and run:
 
-\`\`\`
+```
 ale_ui_audit
-\`\`\`
+```
 
-The command writes a timestamped \`runtime-ui-audit-*.json\` report to the mod's \`output\` directory. It inventories currently loaded game-package assets and records reflected properties/functions for loaded WidgetBlueprintGeneratedClass objects and loaded `WidgetTree` child names/types. It does not load or instantiate assets, invoke game functions, modify widgets, or export proprietary asset bytes.
+The command writes a timestamped `runtime-ui-audit-*.json` report to the mod's `output` directory. It inventories currently loaded game-package assets and records reflected properties/functions for loaded WidgetBlueprintGeneratedClass objects and loaded `WidgetTree` child names/types. It does not load or instantiate assets, invoke game functions, modify widgets, or export proprietary asset bytes.
 
 The scan traverses loaded Unreal objects and may hitch. Run it manually, never at startup or on a repeating timer. It is not a complete cooked-asset registry and reflected metadata does not prove a widget's visual tree, runtime dependencies, bindings, or standalone safety. Review [the native resource audit](docs/native-resource-audit.md) before attempting controlled widget previews.
 
