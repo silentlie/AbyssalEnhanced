@@ -54,7 +54,7 @@ function M.ciSnapshot()
     report.canvasVisibility=probe(function() return s.canvas:GetVisibility() end)
     report.desired=probe(function() return vec(s.canvas:GetDesiredSize()) end)
     local root=nonzero(report.canvas) and report.canvas or report.root
-    local function add(name,w)
+    local function add(name,w,isCombo)
         local g=geometry(w,slate)
         local slot=slotRect(w)
         local r=relative(g,root)
@@ -65,14 +65,21 @@ function M.ciSnapshot()
         end
         r.source=source; r.geometry=g; r.slot=slot
         r.hovered=probe(function() return w:IsHovered() end)
-        if name~='input' then r.pressed=probe(function() return w:IsPressed() end) end
+        if name~='input' and not isCombo then r.pressed=probe(function() return w:IsPressed() end) end
         report.targets[name]=r
     end
     for name,w in pairs(s.ciTargets or {}) do if s.page=='catalogue' or name=='close' then add(name,w) end end
     if s.page=='catalogue' then
         for _,f in ipairs(s.filters) do
             report.filters[f.key]={value=s.model[f.key],next=f.values[2],combo=f.combo~=nil}
-            if f.ciWidget then add('filter_'..f.key,f.ciWidget) end
+            local entry=report.filters[f.key]
+            if f.combo then
+                entry.open=probe(function() return f.combo:IsOpen() end)
+                entry.index=probe(function() return f.combo:GetSelectedIndex() end)
+                entry.option=probe(function() return C.scalar(f.combo:GetSelectedOption()) end)
+                entry.focus=probe(function() return f.combo:HasKeyboardFocus() end)
+            end
+            if f.ciWidget then add('filter_'..f.key,f.ciWidget,f.combo~=nil) end
         end
     end
     for name,w in pairs((s.ciPageTargets or {})[s.page] or {}) do add('view_'..name,w) end
