@@ -59,7 +59,7 @@ local function dressButton(w)
         style.Pressed=rounded(style.Pressed,4,Theme.highlight,Theme.pressedTint)
         style.NormalPadding={Left=5,Top=2,Right=5,Bottom=2}
         style.PressedPadding={Left=5,Top=2,Right=5,Bottom=2}
-        w:SetStyle(style)
+        w:SetWidgetStyle(style)
     end)
 end
 local function textureButtonStyle(s,w,key)
