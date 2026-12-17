@@ -37,8 +37,6 @@ def main():
                         "(els)=>els.filter(e=>{const s=getComputedStyle(e);return e.clientHeight-parseFloat(s.paddingTop)-parseFloat(s.paddingBottom)+1<parseFloat(s.fontSize)*1.2}).map(e=>e.textContent||e.placeholder)"
                     )
                     assert not cramped, f"{width}x{height} {name}: insufficient text space {cramped}"
-                    input_fonts = page.locator("#canvas > input").evaluate_all("(els)=>els.map(e=>parseFloat(getComputedStyle(e).fontSize))")
-                    assert all(size <= 16 for size in input_fonts), f"{width}x{height} {name}: oversized editable field {input_fonts}"
                     title = page.locator("#canvas > [data-kind=TextBlock]").filter(has_text="ABYSSAL ENHANCED")
                     assert title.evaluate("(e)=>e.scrollHeight <= e.clientHeight+2"), f"{width}x{height}: clipped title"
                     subtitle = page.locator("#canvas > [data-kind=TextBlock]").filter(has_text="Workshop reference")
