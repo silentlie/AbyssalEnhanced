@@ -21,7 +21,7 @@ Refinement:
 - Keep unselected catalogue rows as flat parchment with dark ink; apply the original Codex selected-row frame only to the active row.
 - Preserve each full-width navigation hit target and game texture, but draw its readable label above the frame and keep an accessible button name.
 - Remove the square swatch fill so the real tinted sphere and native faceted icon form the layered preview.
-- Set the editable search field's reflected font to the verified body font at 16 units, with existing foreground fallbacks.
+- Set every editable field's reflected font to the verified body font at 16 units, with existing foreground fallbacks.
 - Keep all data, filters, seven pages, comparison pin, and read-only gameplay behavior unchanged.
 
 Acceptance: offline Lua regression, browser interactions/screenshots, and the dedicated UE5.7.4 native runner at exactly 1280x800 and 960x540. The sphere/icon combination is an illustrated native-asset preview, not a live 3D render. Review new game captures before merging.

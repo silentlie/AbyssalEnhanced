@@ -164,8 +164,10 @@ fields[1].value='no match'; for i=1,10 do timer() end
 click('Reset'); assert(fields[1].value=='')
 assert(#combos==6); assert(combos[1].ItemStyle.TextColor.SpecifiedColor.R==require('ale_theme').menuText.R)
 assert(fields[1].WidgetStyle.FocusedForegroundColor.SpecifiedColor.R==require('ale_theme').ink.R)
-assert(fields[1].WidgetStyle.Font.Size==16)
-assert(fields[1].WidgetStyle.Font.FontObject.ObjectPath:find('AveriaSerif',1,true))
+for _,field in ipairs(fields) do
+    assert(field.WidgetStyle.Font.Size==16,'Every editable field must use the compact native font')
+    assert(field.WidgetStyle.Font.FontObject.ObjectPath:find('AveriaSerif',1,true))
+end
 assert(combos[1].WidgetStyle.ComboButtonStyle.ButtonStyle.Normal.TintColor.SpecifiedColor.R==require('ale_theme').field.R)
 combos[1]:SetSelectedIndex(1); timer()
 click('Search')

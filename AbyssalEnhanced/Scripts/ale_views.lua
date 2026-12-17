@@ -14,7 +14,7 @@ local M={}
 local function title(s,t,x,y,r,b) return V.place(s,V.text(s,t,Theme.ink,20),x,y,r,b) end
 local function input(s,hint,x,y,r,b)
     local w=V.create(s,'EditableTextBox'); w:SetText(FText('')); w:SetHintText(FText(hint))
-    V.inputStyle(w); return V.place(s,w,x,y,r,b)
+    V.inputStyle(w,s); return V.place(s,w,x,y,r,b)
 end
 local function value(w)
     return (C.scalar(w:GetText()) or ''):match('^%s*(.-)%s*$')
