@@ -94,7 +94,7 @@ local function serial(w)
         local child=serial(c); if child then children[#children+1]=child end
     end
     return {id=w.id,kind=w.kind,text=w.value,hint=w.hint,anchors=w.anchors,offsets=w.offsets,
-        tooltip=w.tooltip,font=w.Font.Size,letterSpacing=w.Font.LetterSpacing,colour=w.colour,background=w.background,wrap=w.wrap,align=w.align,fill=w.fill,padding=w.padding,overflow=w.overflow,
+        tooltip=w.tooltip,font=w.Font.Size,letterSpacing=w.Font.LetterSpacing,colour=w.colour,background=w.background,wrap=w.wrap,align=w.align,justify=w.justify,fill=w.fill,padding=w.padding,overflow=w.overflow,
         visibility=w.visibility,widthOverride=w.widthOverride,heightOverride=w.heightOverride,angle=w.angle,
         brush=w.kind=='Button' and w.WidgetStyle.Normal or (w.kind=='Border' and w.Background or (w.kind=='ComboBoxString' and w.WidgetStyle.ComboButtonStyle.ButtonStyle.Normal or nil)),
         options=w.options,index=w.index,children=children,scrollReset=w.scrollReset}

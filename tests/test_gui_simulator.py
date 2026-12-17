@@ -38,7 +38,7 @@ def main():
         text(sim, "12 results")
         assert sim.state["active"] and sim.state["timerActive"]
         assert any(n.get("anchors") for n in nodes(sim))
-        assert any(n["kind"] == "HorizontalBox" and len(n["children"]) == 6 and n.get("anchors") for n in nodes(sim))
+        assert any(n["kind"] == "HorizontalBox" and len(n["children"]) == 8 and n.get("anchors") for n in nodes(sim))
         text(sim, "Hardness:")
         assert any(n.get("brush",{}).get("DrawAs")==4 for n in nodes(sim) if isinstance(n.get("brush"),dict))
         assert any(n["kind"]=="SizeBox" and n.get("widthOverride")==14 for n in nodes(sim))
@@ -47,6 +47,7 @@ def main():
         before = [n["id"] for n in nodes(sim) if n["kind"]=="Button" and "Amethyst |" in label(n)]
         click(sim, "Pin compare")
         text(sim, "Pinned: Amethyst")
+        assert any(n["kind"]=="Button" and label(n).startswith("* |") and "Amethyst" in label(n) for n in nodes(sim)), "Pinned row indicator missing"
         assert before == [n["id"] for n in nodes(sim) if n["kind"]=="Button" and "Amethyst |" in label(n)]
         click(sim, "Reset")
         ruby = next(n for n in nodes(sim) if n["kind"] == "Button" and label(n).startswith("Ruby |"))

@@ -55,7 +55,8 @@ function M.build(s)
         W.art(s,'tabFrame',0.018,y-0.004,0.151,y+0.077,0.40)
         local btn,label=W.button(s,page.label,function() M.show(s,id) end)
         W.place(s,btn,0.019,y,0.151,y+0.072)
-        -- Keep the button's full hit target; decorative icons sit outside the text area.
+        -- Keep the full button hit target; actual asset icons are hit-test invisible.
+        if page.icon then W.art(s,page.icon,0.022,y+0.009,0.047,y+0.062,0.90) end
         s.navLabels[id]=label; s.navNames[id]=page.label; s.navButtons[id]=btn
     end
     W.place(s,W.text(s,'F1 / F8',Theme.accent,16),0.034,0.925,0.139,0.96)
