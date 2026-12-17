@@ -43,7 +43,7 @@ function M.ciSnapshot()
         detail=type(s.detail)=='table' and (s.detail.ciText or ''):sub(1,1200) or '',
         cursor=C.scalar(C.get(s.pc,'bShowMouseCursor')),targets={},
         first=s.filtered[1] and s.filtered[1].id or '',descending=s.model.descending,
-        filters={},pageReports=C.array(),pageRowCount=#((s.pageRows or {})[s.page] or {}),
+        resourceBindings=s.resourceBindings or {},filters={},pageReports=C.array(),pageRowCount=#((s.pageRows or {})[s.page] or {}),
         preferences={rememberFilters=Config.get().rememberFilters,defaultLicenceOnly=Config.get().defaultLicenceOnly}}
     local slate=StaticFindObject('/Script/UMG.Default__SlateBlueprintLibrary')
     report.root=geometry(s.root,slate)
@@ -93,7 +93,7 @@ function M.ciSnapshot()
         report.tableLayout=layout
         if row.cells then for _,w in ipairs(row.cells) do layout.cells[#layout.cells+1]=geometry(w,slate) end end
         if s.ciHeader then
-            for i=1,5 do layout.header[#layout.header+1]=probe(function() return geometry(s.ciHeader:GetChildAt(i),slate) end) end
+            for i=0,7 do layout.header[#layout.header+1]=probe(function() return geometry(s.ciHeader:GetChildAt(i),slate) end) end
         end
     end
     return report

@@ -3,7 +3,7 @@ param([ValidateSet(1,2,3)][int]$Licence=1)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $candidate = Join-Path $root 'candidate'
-$expectedCandidate = '50b0816f7ce54abca4882a93ab08034ff4ad9360'
+$expectedCandidate = '952a23f64fd12b18d897914e976e95d3143fd429'
 $out = Join-Path $env:RUNNER_TEMP "ale-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $env:ALE_NATIVE_CI_OUT = $out
@@ -283,15 +283,15 @@ try {
     $adapter = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'interactive-observer.lua') -Raw
     $code = $code -replace 'return M\s*$',($adapter+$nl+'return M'+$nl)
     $markers = [ordered]@{
-        'place(s,close,0.78,0.08,0.92,0.13)'='s.ciTargets.close=close'
-        'place(s,s.input,0.08,0.255,0.41,0.305)'='s.ciTargets.input=s.input'
-        'place(s,apply,0.41,0.255,0.51,0.305)'='s.ciTargets.search=apply'
-        'place(s,avail,0.81,0.255,0.92,0.305)'='s.ciTargets.available=avail'
-        'place(s,resetButton,0.42,0.31,0.51,0.36)'='s.ciTargets.reset=resetButton'
-        'place(s,pin,0.67,0.31,0.79,0.36)'='s.ciTargets.pin=pin'
-        'place(s,compare,0.79,0.31,0.92,0.36)'='s.ciTargets.compare=compare'
-        'place(s,header,0.088,0.47,0.502,0.51)'='s.ciHeader=header'
-        'place(s,direction,0.53,0.31,0.67,0.36)'='s.ciTargets.direction=direction'
+        'place(s,close,0.855,0.014,0.982,0.071)'='s.ciTargets.close=close'
+        'place(s,s.input,0.183,0.244,0.462,0.301)'='s.ciTargets.input=s.input'
+        'place(s,apply,0.462,0.244,0.556,0.301)'='s.ciTargets.search=apply'
+        'place(s,avail,0.183,0.369,0.304,0.426)'='s.ciTargets.available=avail'
+        'place(s,resetButton,0.556,0.244,0.650,0.301)'='s.ciTargets.reset=resetButton'
+        'place(s,pin,0.690,0.890,0.826,0.949)'='s.ciTargets.pin=pin'
+        'place(s,compare,0.826,0.890,0.966,0.949)'='s.ciTargets.compare=compare'
+        'place(s,header,0.188,0.539,0.644,0.584)'='s.ciHeader=header'
+        'place(s,direction,0.304,0.369,0.438,0.426)'='s.ciTargets.direction=direction'
     }
     foreach ($m in $markers.Keys) {
         if (!$code.Contains($m)) { throw "Candidate marker missing: $m" }
@@ -396,6 +396,13 @@ public static class ALEWin {
     $off=Probe-Viewport 'render-off'
     if ($off -lt 8) { throw 'Native UI capture lacks pixel diversity; inspect probe before interaction' }
     Target 'reset' | Out-Null
+    $design=Read-State
+    if($design.ui.targets.nav_catalogue.x+$design.ui.targets.nav_catalogue.w -ge $design.ui.targets.input.x){throw 'Sidebar overlaps catalogue workspace'}
+    if(!$design.ui.tableLayout.structured){throw 'New catalogue structured row unavailable'}
+    if(@($design.ui.tableLayout.cells).Count -ne 6){throw 'New catalogue requires six data columns plus pin and swatch'}
+    Pass 'Sidebar and expanded structured table geometry'
+    $design.ui.resourceBindings | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out 'design-resources.json')
+    Write-Host ('Native redesign resource bindings: '+($design.ui.resourceBindings | ConvertTo-Json -Depth 6 -Compress))
     Shot '02-catalogue'
     $layout=(Read-State).ui.tableLayout
     if ($layout) {
