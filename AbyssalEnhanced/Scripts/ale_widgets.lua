@@ -95,7 +95,7 @@ end
 
 -- Optional art lives behind interactive content or in a dedicated decorative area.
 -- Failed lookup or binding leaves the ordinary coloured panel visible.
-local function art(s,key,x,y,r,b,opacity)
+local function art(s,key,x,y,r,b,opacity,options)
     local o,path=Resources.resolve(s,key)
     s.resourceBindings=s.resourceBindings or {}
     if not o then s.resourceBindings[key]={ok=false,path=path};return nil end
@@ -104,12 +104,22 @@ local function art(s,key,x,y,r,b,opacity)
         w=create(s,'Image')
         w:SetBrushFromTexture(o,false)
         assert(C.scalar(C.get(C.get(w,'Brush'),'ResourceObject'))=='Texture2D '..path,'Brush resource mismatch')
+        -- Slate's Box brush preserves the four corner regions; no stretch-only frame.
+        -- If reflected styling is absent, omit that optional frame and keep the base panel.
+        if options and options.margin then
+            local brush=w.Brush
+            brush.DrawAs=1
+            brush.Margin=options.margin
+            w:SetBrush(brush)
+            assert(w.Brush.DrawAs==1,'Nine-slice Box mode unavailable')
+        end
+        if options and options.tint then w:SetColorAndOpacity(options.tint) end
         w:SetRenderOpacity(opacity or 1)
         w:SetVisibility(3)
         s.decor=s.decor or {};s.decor[w]=true
         place(s,w,x,y,r,b)
     end)
-    s.resourceBindings[key]={ok=ok,path=path,error=not ok and tostring(e) or nil}
+    s.resourceBindings[key]={ok=ok,path=path,nineSlice=ok and options~=nil and options.margin~=nil or false,error=not ok and tostring(e) or nil}
     if not ok then if C.valid(w) then pcall(function() w:RemoveFromParent() end) end;return nil end
     return w
 end
@@ -174,8 +184,8 @@ local function report(s,scroll,light)
         local gap=0
         local technical=false
         local function reportText(value,colour,size)
-            local w=text(s,value,colour,size)
-            pcall(function() w:SetLineHeightPercentage(1.10) end)
+            local w=text(s,value,colour,light and math.min(size or 18,19) or size)
+            pcall(function() w:SetLineHeightPercentage(light and 1.03 or 1.10) end)
             return w
         end
         local function flush()
@@ -192,7 +202,7 @@ local function report(s,scroll,light)
                 local c=reportText(entry,i==1 and labelColour or bodyColour,19)
                 local slot=row:AddChildToHorizontalBox(c)
                 assert(C.valid(slot),'No property slot')
-                slot:SetSize({SizeRule=1,Value=i==1 and 0.54 or 0.46})
+                slot:SetSize({SizeRule=1,Value=i==1 and (light and 0.62 or 0.54) or (light and 0.38 or 0.46)})
                 slot:SetPadding({Left=0,Top=1,Right=6,Bottom=1})
             end
             add(row,gap,0); gap=0
@@ -200,7 +210,7 @@ local function report(s,scroll,light)
         for line in (value..'\n'):gmatch('(.-)\n') do
             if first then
                 local heading=#line<=72
-                add(reportText(line,heading and headingColour or bodyColour,heading and 23 or 19),8,5)
+                add(reportText(line,heading and headingColour or bodyColour,heading and 23 or 19),light and 3 or 8,light and 2 or 5)
                 first=false
             elseif line=='' then
                 flush(); properties=false; gap=6

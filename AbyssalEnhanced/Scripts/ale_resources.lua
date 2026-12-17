@@ -2,6 +2,9 @@
 local C=require('ale_core')
 local M={}
 local paths={
+    sphere='/Game/AGCMC/OreAndGem/Adornment/Widgets/T_JustSphere.T_JustSphere',
+    facet='/Game/AGCMC/OreAndGem/Adornment/Widgets/T_Hexagon512_Gradient.T_Hexagon512_Gradient',
+    inventory='/Game/AGCMC/OreAndGem/Adornment/Widgets/MaterialChoices/T_Choice_Antique.T_Choice_Antique',
     paper='/Game/AGCMC/CharacterAndItem/Codex/Assets/T_Codex_Background_Colorize20_2.T_Codex_Background_Colorize20_2',
     tabFrame='/Game/AGCMC/CharacterAndItem/Codex/Assets/T_Codex_SideTab_Frame.T_Codex_SideTab_Frame',
     selected='/Game/AGCMC/CharacterAndItem/Codex/Assets/T_Codex_ItemSelected_Background.T_Codex_ItemSelected_Background',

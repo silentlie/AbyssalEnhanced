@@ -119,7 +119,8 @@ function make(w){
   if(w.angle)el.style.transform='rotate('+w.angle+'deg)';
   if(w.letterSpacing)el.style.letterSpacing=(w.letterSpacing/1000)+'em';
   if(w.kind==='TextBlock')el.style.fontSize=Math.max(11,(w.font||18)*.85)+'px';
-  if(w.justify===2)el.style.textAlign='center';
+  if(w.justify===1)el.style.textAlign='center';
+  else if(w.justify===2)el.style.textAlign='right';
   if(w.align===0)el.style.textAlign='left';
   return el;
 }

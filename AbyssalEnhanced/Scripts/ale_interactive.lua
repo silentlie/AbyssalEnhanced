@@ -29,8 +29,10 @@ local function details(s)
     set(s.heroName,r and C.name(r) or 'No mineral selected')
     set(s.heroMeta,r and (C.family(r)..' | Rank '..P.number(r.GemRank)) or 'Choose a gemstone from the catalogue')
     if r and r.Color and type(r.Color.R)=='number' and type(r.Color.G)=='number' and type(r.Color.B)=='number' then
-        s.swatch:SetBrushColor({R=r.Color.R,G=r.Color.G,B=r.Color.B,A=1})
-    else s.swatch:SetBrushColor({R=0.2,G=0.2,B=0.2,A=1}) end
+        local colour={R=r.Color.R,G=r.Color.G,B=r.Color.B,A=1}
+        s.swatch:SetBrushColor(colour)
+        if s.gemSymbol then pcall(function() s.gemSymbol:SetColorAndOpacity(colour); s.swatch:SetBrushColor({R=0.03,G=0.025,B=0.02,A=1}) end) end
+    else s.swatch:SetBrushColor({R=0.2,G=0.2,B=0.2,A=1}); if s.gemSymbol then pcall(function() s.gemSymbol:SetColorAndOpacity(Theme.muted) end) end end
 end
 local function updateStatus(s)
     local pinned=s.compareId and Plan.find(s.model.rows,s.compareId)
@@ -180,7 +182,7 @@ function M.open(rows,mods,licence,getSources)
         Shell.mount(s,'catalogue')
         Widgets.panel(s,0.167,0.174,0.665,0.967,Theme.brass)
         Widgets.panel(s,0.172,0.18,0.660,0.961,Theme.parchment)
-        Widgets.art(s,'paper',0.175,0.183,0.657,0.958,0.14)
+        -- The Codex background is an illustration of a book, not a tiling paper texture.
         Widgets.panel(s,0.672,0.174,0.984,0.967,Theme.brass)
         Widgets.panel(s,0.677,0.18,0.979,0.961,Theme.sidebar)
         place(s,text(s,'Search & Filters',Theme.paperHeading,20),0.183,0.190,0.43,0.239)
@@ -232,18 +234,20 @@ function M.open(rows,mods,licence,getSources)
         Widgets.panel(s,0.689,0.195,0.765,0.305,Theme.brass)
         Widgets.panel(s,0.694,0.200,0.760,0.300,Theme.detail)
         s.swatch=create(s,'Border'); place(s,s.swatch,0.705,0.213,0.749,0.287)
+        s.gemSymbol=Widgets.art(s,'sphere',0.705,0.213,0.749,0.287,1)
         Widgets.art(s,'medallion',0.690,0.195,0.765,0.305,0.65)
         s.heroName=text(s,'Select a gemstone',Theme.accent,24)
         place(s,s.heroName,0.772,0.195,0.969,0.254)
         s.heroMeta=text(s,'',Theme.text,16)
         place(s,s.heroMeta,0.772,0.254,0.969,0.311)
+        Widgets.tooltip(s.heroMeta,'Colour symbol is approximate, not a rendered mineral portrait.')
         local detailButton,detailLabel=button(s,'Details',function() details(s) end); place(s,detailButton,0.688,0.320,0.775,0.378)
         local sourceButton,sourceLabel=button(s,'My licence',function() sources(s,false) end); place(s,sourceButton,0.775,0.320,0.869,0.378)
         local allButton,allLabel=button(s,'All sources',function() sources(s,true) end); place(s,allButton,0.869,0.320,0.969,0.378)
         s.detailButtons={details={detailButton,detailLabel},licence={sourceButton,sourceLabel},all={allButton,allLabel},comparison={compare,compareLabel}}
         Widgets.panel(s,0.685,0.384,0.971,0.884,Theme.brass)
         Widgets.panel(s,0.690,0.390,0.966,0.878,Theme.parchment)
-        Widgets.art(s,'paper',0.693,0.393,0.963,0.875,0.12)
+        -- Keep the report surface flat pending reviewed paper swatches.
         local scroll=create(s,'ScrollBox'); place(s,scroll,0.690,0.390,0.966,0.878)
         s.detail=Widgets.report(s,scroll,true)
         Views.build(s)
