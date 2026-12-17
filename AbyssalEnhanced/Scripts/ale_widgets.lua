@@ -1,6 +1,7 @@
 -- Reusable native widgets for ALE views. No game access at require time.
 local C=require('ale_core')
 local Theme=require('ale_theme')
+local Resources=require('ale_resources')
 local function find(name)
     local o=StaticFindObject('/Script/UMG.'..name)
     assert(C.valid(o),'Missing UMG '..name); return o
@@ -22,6 +23,12 @@ local function text(s,value,colour,size)
     return w
 end
 local function place(s,w,x,y,r,b)
+    -- Older page layouts keep their relative coordinates inside the new workspace.
+    -- Catalogue and shell use the new coordinates directly.
+    if s.mount and s.mount~='catalogue' then
+        x,r=0.18+(x-0.08)*0.93,0.18+(r-0.08)*0.93
+        y,b=0.177+(y-0.20)*1.01,0.177+(b-0.20)*1.01
+    end
     local slot=s.canvas:AddChildToCanvas(w)
     assert(C.valid(slot),'No canvas slot')
     slot:SetAnchors({Minimum={X=x,Y=y},Maximum={X=r,Y=b}})
@@ -86,18 +93,40 @@ local function panel(s,x,y,r,b,colour)
     return w
 end
 
+-- Optional art lives behind interactive content or in a dedicated decorative area.
+-- Failed lookup or binding leaves the ordinary coloured panel visible.
+local function art(s,key,x,y,r,b,opacity)
+    local o,path=Resources.resolve(s,key)
+    s.resourceBindings=s.resourceBindings or {}
+    if not o then s.resourceBindings[key]={ok=false,path=path};return nil end
+    local w
+    local ok,e=pcall(function()
+        w=create(s,'Image')
+        w:SetBrushFromTexture(o,false)
+        assert(C.scalar(C.get(C.get(w,'Brush'),'ResourceObject'))=='Texture2D '..path,'Brush resource mismatch')
+        w:SetRenderOpacity(opacity or 1)
+        w:SetVisibility(3)
+        s.decor=s.decor or {};s.decor[w]=true
+        place(s,w,x,y,r,b)
+    end)
+    s.resourceBindings[key]={ok=ok,path=path,error=not ok and tostring(e) or nil}
+    if not ok then if C.valid(w) then pcall(function() w:RemoveFromParent() end) end;return nil end
+    return w
+end
+
 -- Header and row share fill weights. HorizontalBoxSlot:SetSize is in the UHT dump.
 -- If native construction/marshalling is unsupported, callers keep the plain row.
 local function columns(s,values,colour,swatch)
     local box=create(s,'HorizontalBox')
     local cells={}
-    local weights={0.055,0.365,0.25,0.10,0.115,0.115}
+    local weights={0.05,0.06,0.29,0.22,0.075,0.065,0.065,0.175}
     local function add(widget,i)
         local slot=box:AddChildToHorizontalBox(widget)
         assert(C.valid(slot),'No horizontal slot')
         slot:SetSize({SizeRule=1,Value=weights[i]})
         slot:SetPadding({Left=3,Top=1,Right=3,Bottom=1})
     end
+    local marker=text(s,swatch and '' or '*',colour,15); marker:SetAutoWrapText(false); add(marker,1)
     if swatch then
         local b=create(s,'Border'); b:SetBrushColor(swatch)
         local ok,gem=pcall(function()
@@ -107,24 +136,28 @@ local function columns(s,values,colour,swatch)
             return size
         end)
         if ok then
-            add(gem,1)
+            add(gem,2)
             -- Center a fixed-size diamond within the flexible swatch column.
             pcall(function() gem.Slot:SetHorizontalAlignment(2); gem.Slot:SetVerticalAlignment(2) end)
         else
             pcall(function() b:SetRenderTransformAngle(0) end)
-            add(b,1)
+            add(b,2)
         end
-    else add(text(s,'',colour,16),1) end
+    else add(text(s,'',colour,16),2) end
     for i,value in ipairs(values) do
         local c=text(s,value,colour,16); c:SetAutoWrapText(false)
         pcall(function() c:SetTextOverflowPolicy(1) end)
-        add(c,i+1); cells[#cells+1]=c
+        add(c,i+2); cells[#cells+1]=c
     end
-    return box,cells
+    return box,cells,marker
 end
 -- Preserve every line of the report, with an explicit first-line title and section hierarchy.
 -- The proxy exposes the same SetText interface as a native text block.
-local function report(s,scroll)
+local function report(s,scroll,light)
+    local bodyColour=light and Theme.paperInk or Theme.text
+    local headingColour=light and Theme.paperHeading or Theme.accent
+    local labelColour=light and Theme.paperMuted or Theme.reportLabel
+    local technicalColour=light and Theme.paperMuted or Theme.technical
     -- ScrollBoxSlot padding keeps text clear of panel borders and the scrollbar.
     -- Keep every source line; optional native setters never prevent report rendering.
     local function add(w,top,bottom)
@@ -147,7 +180,7 @@ local function report(s,scroll)
         end
         local function flush()
             if #body>0 then
-                add(reportText(table.concat(body,'\n'),technical and Theme.technical or Theme.text,technical and 16 or 19),gap,3)
+                add(reportText(table.concat(body,'\n'),technical and technicalColour or bodyColour,technical and 16 or 19),gap,3)
                 body={}; gap=0
             end
         end
@@ -156,7 +189,7 @@ local function report(s,scroll)
         local function pair(key,val)
             local row=create(s,'HorizontalBox')
             for i,entry in ipairs({key..':',val}) do
-                local c=reportText(entry,i==1 and Theme.reportLabel or Theme.text,19)
+                local c=reportText(entry,i==1 and labelColour or bodyColour,19)
                 local slot=row:AddChildToHorizontalBox(c)
                 assert(C.valid(slot),'No property slot')
                 slot:SetSize({SizeRule=1,Value=i==1 and 0.54 or 0.46})
@@ -167,12 +200,12 @@ local function report(s,scroll)
         for line in (value..'\n'):gmatch('(.-)\n') do
             if first then
                 local heading=#line<=72
-                add(reportText(line,heading and Theme.accent or Theme.text,heading and 23 or 19),8,5)
+                add(reportText(line,heading and headingColour or bodyColour,heading and 23 or 19),8,5)
                 first=false
             elseif line=='' then
                 flush(); properties=false; gap=6
             elseif line:match('^[A-Z][A-Z _]+$') then
-                flush(); add(reportText(line,Theme.accent,20),math.max(gap,9),4)
+                flush(); add(reportText(line,headingColour,20),math.max(gap,9),4)
                 technical=line=='ASSET REFERENCE'
                 properties=line=='PROPERTIES'; gap=0
             elseif properties and line:match('^[^:]+: .+$') then
@@ -186,7 +219,7 @@ local function report(s,scroll)
     return {aleReport=true,SetText=function(_,value)
         assert(type(value)=='string','Report requires a Lua string')
         local ok=pcall(populate,value)
-        if not ok then scroll:ClearChildren(); add(text(s,value,Theme.text),8,4) end
+        if not ok then scroll:ClearChildren(); add(text(s,value,bodyColour),8,4) end
         pcall(function() scroll:ScrollToStart() end)
     end}
 end
@@ -263,4 +296,4 @@ local function inputStyle(w)
     if not ok then ok=pcall(function() w:SetForegroundColor(Theme.ink) end) end
     return ok
 end
-return {find=find,create=create,text=text,place=place,button=button,set=set,scan=scan,inputStyle=inputStyle,comboStyle=comboStyle,selected=selected,panel=panel,columns=columns,report=report,choice=choice,tooltip=tooltip}
+return {find=find,create=create,text=text,place=place,button=button,set=set,scan=scan,inputStyle=inputStyle,comboStyle=comboStyle,selected=selected,panel=panel,art=art,columns=columns,report=report,choice=choice,tooltip=tooltip}

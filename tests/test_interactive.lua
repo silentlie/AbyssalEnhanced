@@ -122,6 +122,11 @@ for _,b in ipairs(buttons) do
     end
 end
 assert(columnRows>0,'Expected at least one structured catalogue row')
+-- Missing native assets must not prevent construction. Sidebar stays left of workspace.
+local nav,search
+for _,b in ipairs(buttons) do if b.content and b.content.value=='> Catalogue' then nav=b end end
+assert(nav and nav.Slot.anchors.Maximum.X<0.17)
+assert(fields[1].Slot.anchors.Minimum.X>0.17)
 fields[1].value='no match'; for i=1,10 do timer() end
 click('Reset'); assert(fields[1].value=='')
 assert(#combos==6); assert(combos[1].ItemStyle.TextColor.SpecifiedColor.R==require('ale_theme').menuText.R)

@@ -1,0 +1,7 @@
+# Codex sidebar redesign
+
+Target: the two supplied dark-fantasy catalogue references, retaining the existing seven-page game-native mod and read-only logic. Baseline 50b0816 (iteration 11). Use persistent vertical navigation, dark shell, brass title plaque, parchment work area, expanded catalogue table with colour and pin indicator, separate inspector hero, light report, and bottom Pin compare / Compare actions. Remap existing six non-catalogue pages into the shared workspace, preserving their functionality.
+
+Native art: reference-only allowlist from run 50014139566; validate exact Texture2D identity, bind to isolated UMG Image, never redistribute game assets. Codex paper uses low opacity, tab frame/ribbon and ornament add subtle decoration. The frame is a decorative resource, not a claim of a gem portrait. The game scan found no usable visible-gem DataTable texture references; use real approximate colour swatches rather than invented art. Keep existing readable font until native font coverage is proven. No fake checkboxes, multi-select, fabricated stats, or unimplemented Tools filter: the references' star is the existing single comparison pin; the existing licence filter, sort and source actions remain. 
+
+Acceptance: exact candidate Lua/browser/native at 1280x800 and 960x540; validate sidebar separation, eight table children, resource fallbacks, pin and compare, navigation, actual resource-binding metadata and screenshot review. Artwork rendering and compact text clipping still need native review. Do not merge merely on passing automated tests.

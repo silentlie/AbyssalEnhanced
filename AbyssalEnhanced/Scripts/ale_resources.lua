@@ -1,0 +1,31 @@
+-- Runtime references only. No proprietary textures are distributed with ALE.
+local C=require('ale_core')
+local M={}
+local paths={
+    paper='/Game/AGCMC/CharacterAndItem/Codex/Assets/T_Codex_Background_Colorize20_2.T_Codex_Background_Colorize20_2',
+    tabFrame='/Game/AGCMC/CharacterAndItem/Codex/Assets/T_Codex_SideTab_Frame.T_Codex_SideTab_Frame',
+    selected='/Game/AGCMC/CharacterAndItem/Codex/Assets/T_Codex_ItemSelected_Background.T_Codex_ItemSelected_Background',
+    ribbon='/Game/AGCMC/WorkPawns/DisplayCabinetNew/UI/Art/T_AttractionRibbonFrame.T_AttractionRibbonFrame',
+    medallion='/Game/AGCMC/OreAndGem/Adornment/Widgets/T_CompMaterial_Frame.T_CompMaterial_Frame',
+    ornament='/Game/AGCMC/OreAndGem/Adornment/Assets/Textures/Icons/T_Icon_Ornament_A.T_Icon_Ornament_A',
+    journal='/Game/AGCMC/CharacterAndItem/ItemSystem/Textures/T_ItemIcon_FoldedPaper.T_ItemIcon_FoldedPaper',
+    tool='/Game/AGCMC/OreAndGem/Workbench/Tool/Sandpaper/T_ItemIcon_Sandpaper.T_ItemIcon_Sandpaper'
+}
+-- The fixed allowlist was observed in actual run 50014139566.
+-- Revalidate on each use: a game update or garbage collection must not crash the UI.
+function M.resolve(s,key)
+    local path=paths[key]
+    if not path then return nil end
+    s.resourceCache=s.resourceCache or {}
+    local function valid(o)
+        return C.valid(o) and C.scalar(o)=='Texture2D '..path
+    end
+    local o=s.resourceCache[key]
+    if valid(o) then return o,path end
+    o=C.try(StaticFindObject,path)
+    if not valid(o) and type(LoadAsset)=='function' then o=C.try(LoadAsset,path) end
+    if not valid(o) then return nil,path end
+    s.resourceCache[key]=o
+    return o,path
+end
+return M

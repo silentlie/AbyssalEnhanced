@@ -118,7 +118,8 @@ function make(w){
   if(w.visibility===3||w.visibility===4)el.style.pointerEvents='none';
   if(w.angle)el.style.transform='rotate('+w.angle+'deg)';
   if(w.letterSpacing)el.style.letterSpacing=(w.letterSpacing/1000)+'em';
-  if(w.kind==='TextBlock')el.style.fontSize=Math.max(12,(w.font||18)*.85)+'px';
+  if(w.kind==='TextBlock')el.style.fontSize=Math.max(11,(w.font||18)*.85)+'px';
+  if(w.justify===2)el.style.textAlign='center';
   if(w.align===0)el.style.textAlign='left';
   return el;
 }
