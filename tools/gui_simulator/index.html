@@ -22,7 +22,7 @@ input,select{background:#eee0c6;padding:5px 8px;color:#29211e}
 #canvas > button,#canvas > input,#canvas > select{padding-block:2px;line-height:1.2}
 input::placeholder{color:#66513d} select option{background:#302522;color:#f0dfc1}
 .scroll{overflow:auto;display:flex;flex-direction:column;gap:3px;background:transparent;padding:8px;scrollbar-color:#b68c4e #49352a}
-.scroll>.widget{flex:0 0 auto;width:100%}.scroll>button{min-height:30px;text-align:left;padding:3px 6px}
+.scroll>.widget{flex:0 0 auto;width:auto;max-width:100%}.scroll>button{min-height:30px;text-align:left;padding:3px 6px}
 .scroll>.text{overflow:visible}
 .hbox{display:flex;align-items:stretch;width:100%;min-width:0}
 .anchored.hbox{width:auto}
@@ -135,7 +135,7 @@ function render(state){
 }
 document.querySelector('#open').onclick=()=>act({action:'open'});
 document.querySelector('#close').onclick=()=>act({action:'close'});
-fetch('/state',{headers}).then(r=>r.json()).then(render).catch(e=>error.textContent=String(e));
+chain=fetch('/state',{headers}).then(r=>r.json()).then(render).catch(e=>error.textContent=String(e));
 </script>
 </body>
 </html>

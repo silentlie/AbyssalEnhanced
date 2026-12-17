@@ -125,48 +125,61 @@ end
 -- Preserve every line of the report, with an explicit first-line title and section hierarchy.
 -- The proxy exposes the same SetText interface as a native text block.
 local function report(s,scroll)
+    -- ScrollBoxSlot padding keeps text clear of panel borders and the scrollbar.
+    -- Keep every source line; optional native setters never prevent report rendering.
+    local function add(w,top,bottom)
+        local slot=scroll:AddChild(w)
+        pcall(function()
+            if not C.valid(slot) then slot=w.Slot end
+            slot:SetPadding({Left=10,Top=top or 0,Right=12,Bottom=bottom or 0})
+            slot:SetHorizontalAlignment(0)
+        end)
+    end
     local function populate(value)
         scroll:ClearChildren()
         local body={}
+        local gap=0
         local function flush()
-            if #body>0 then scroll:AddChild(text(s,table.concat(body,'\n'),Theme.text)); body={} end
+            if #body>0 then
+                add(text(s,table.concat(body,'\n'),Theme.text),gap,2)
+                body={}; gap=0
+            end
         end
         local first=true
         local properties=false
-        local afterBlank=false
         local function pair(key,val)
             local row=create(s,'HorizontalBox')
             for i,entry in ipairs({key..':',val}) do
                 local c=text(s,entry,Theme.text,18)
                 local slot=row:AddChildToHorizontalBox(c)
                 assert(C.valid(slot),'No property slot')
-                slot:SetSize({SizeRule=1,Value=i==1 and 0.60 or 0.40})
-                slot:SetPadding({Left=2,Top=2,Right=2,Bottom=2})
+                slot:SetSize({SizeRule=1,Value=i==1 and 0.56 or 0.44})
+                slot:SetPadding({Left=0,Top=1,Right=6,Bottom=1})
             end
-            scroll:AddChild(row)
+            add(row,gap,0); gap=0
         end
         for line in (value..'\n'):gmatch('(.-)\n') do
             if first then
-                scroll:AddChild(text(s,line,Theme.accent,23)); first=false
+                local heading=#line<=72
+                add(text(s,line,heading and Theme.accent or Theme.text,heading and 23 or 18),8,4)
+                first=false
             elseif line=='' then
-                flush(); properties=false; afterBlank=true
+                flush(); properties=false; gap=6
             elseif line:match('^[A-Z][A-Z _]+$') then
-                flush(); scroll:AddChild(text(s,line,Theme.accent,20))
-                properties=line=='PROPERTIES'; afterBlank=false
+                flush(); add(text(s,line,Theme.accent,20),math.max(gap,7),3)
+                properties=line=='PROPERTIES'; gap=0
             elseif properties and line:match('^[^:]+: .+$') then
                 flush()
                 local key,val=line:match('^([^:]+): (.+)$')
                 pair(key,val)
-            elseif afterBlank and #line<=100 then
-                flush(); scroll:AddChild(text(s,line,Theme.accent,19)); afterBlank=false
-            else body[#body+1]=line; afterBlank=false end
+            else body[#body+1]=line end
         end
         flush()
     end
     return {aleReport=true,SetText=function(_,value)
         assert(type(value)=='string','Report requires a Lua string')
         local ok=pcall(populate,value)
-        if not ok then scroll:ClearChildren(); scroll:AddChild(text(s,value,Theme.text)) end
+        if not ok then scroll:ClearChildren(); add(text(s,value,Theme.text),8,4) end
         pcall(function() scroll:ScrollToStart() end)
     end}
 end

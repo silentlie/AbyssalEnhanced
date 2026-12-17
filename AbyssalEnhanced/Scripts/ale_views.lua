@@ -60,11 +60,11 @@ local function requests(s)
     Shell.mount(s,'commissions')
     title(s,'Commission journal',0.08,0.20,0.51,0.25)
     title(s,'Manual candidate search',0.53,0.20,0.92,0.25)
-    local status=V.place(s,V.text(s,'Read quest records to begin',Theme.muted,16),0.08,0.375,0.51,0.415)
-    local left=area(s,0.08,0.60,0.51,0.90)
+    local status=V.place(s,V.text(s,'Read quest records to begin',Theme.muted,16),0.08,0.375,0.51,0.425)
+    local left=area(s,0.08,0.65,0.51,0.90)
     local right=area(s,0.53,0.49,0.92,0.90)
-    local ledger=Collection.new(s,'commissions',master(s,'commissions',0.08,0.42,0.51,0.55),left,status)
-    title(s,'SELECTED REQUEST',0.08,0.555,0.51,0.595)
+    local ledger=Collection.new(s,'commissions',master(s,'commissions',0.08,0.43,0.51,0.60),left,status)
+    title(s,'SELECTED REQUEST',0.08,0.605,0.51,0.645)
     local snap
     local function show(mode)
         if not snap then output(left,'Read quest records first.'); return end
@@ -133,7 +133,7 @@ local function requests(s)
     local guidance=V.place(s,V.text(s,'Approximate colours; native probe in Settings.',Theme.muted,16),0.53,0.435,0.92,0.49)
     V.tooltip(guidance,'Native probe: ale_native_colour RECORD CONDITION confirm (save first).')
     output(left,'Select a journal or offer record to inspect its conditions.')
-    output(right,'Enter known requirements. Weight, quality and facet conditions are not evaluated.')
+    output(right,'Find candidates\n\nEnter known requirements. Weight, quality and facet conditions are not evaluated.')
 end
 local function inventory(s)
     Shell.mount(s,'inventory')
@@ -171,7 +171,7 @@ local function inventory(s)
                 end
                 if #(r.details or {})>0 then lines[#lines+1]=''; lines[#lines+1]='ITEM METADATA' end
                 for _,d in ipairs(r.details or {}) do lines[#lines+1]=tostring(d.key)..': '..(d.value==nil and '?' or tostring(d.value)) end
-                lines[#lines+1]=''; lines[#lines+1]='Asset: '..tostring(r.asset or '?')
+                lines[#lines+1]=''; lines[#lines+1]=''; lines[#lines+1]='ASSET REFERENCE'; lines[#lines+1]=tostring(r.asset or '?')
                 rows[#rows+1]={label=caption..(r.count~=nil and ('  x'..P.number(r.count)) or ('  L'..P.number(r.OpenLicenseLevel))),body=table.concat(lines,'\n')}
             end
         end
@@ -271,7 +271,7 @@ local function faceting(s)
                     a[#a+1]='Shape enum: '..P.number(d.FacetShape)
                     a[#a+1]='Price addend: '..P.number(d.SellPriceAddendFactor)
                 else a[#a+1]='Not found in captured inventory (not proof of locked method)' end
-                a[#a+1]=''; a[#a+1]='Asset: '..tostring(r.asset)
+                a[#a+1]=''; a[#a+1]='ASSET REFERENCE'; a[#a+1]=tostring(r.asset)
                 rows[#rows+1]={label=name..(o and '  |  Owned' or ''),body=table.concat(a,'\n')}
             end
         end

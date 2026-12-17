@@ -40,7 +40,7 @@ local function widget(kind)
     function w:SetSelectedIndex(i) assert(self.options[i+1]~=nil); self.index=i end
     function w:GetSelectedIndex() return self.index end
     function w:SetVisibility(v) self.visibility=v end
-    function w:AddChild(c) self.children[#self.children+1]=c end
+    function w:AddChild(c) self.children[#self.children+1]=c; local slot={IsValid=function() return true end}; function slot:SetPadding(v) c.padding=v end; function slot:SetHorizontalAlignment(v) c.align=v end; c.Slot=slot; return slot end
     function w:AddChildToHorizontalBox(c)
         self:AddChild(c)
         local slot={IsValid=function() return true end}

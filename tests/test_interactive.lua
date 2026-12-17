@@ -51,7 +51,7 @@ local function obj(name)
         function s:IsValid() return true end
         return s
     end
-    function w:AddChild(c) self.children[#self.children+1]=c end
+    function w:AddChild(c) self.children[#self.children+1]=c; local s=slot(); function s:IsValid() return true end; c.Slot=s; return s end
     function w:ClearChildren() self.children={} end
     function w:IsPressed() return self.down==true end
     function w:IsHovered() return self.hover==true end
@@ -86,6 +86,15 @@ assert(captured=='report body')
 W.set({SetText=function(_,v) captured=v end},'native text')
 assert(captured.wrapped=='native text')
 FText=originalFText
+-- Reports retain content with inset slots, distinct section spacing and wrapped property values.
+local scroll=obj('ScrollBox')
+local reportProxy=W.report({tree=obj('WidgetTree')},scroll)
+reportProxy:SetText('Example\n\nPROPERTIES\nHardness: 4\n\nDESCRIPTION\nA mineral description.')
+assert(#scroll.children==5,'Report must preserve title, section labels, property and description')
+assert(scroll.children[1].Slot.padding.Left==10 and scroll.children[1].Slot.padding.Top==8)
+assert(scroll.children[2].Slot.padding.Top>=6)
+assert(scroll.children[3].children[2].value=='4')
+assert(scroll.children[5].value=='A mineral description.')
 package.preload.UEHelpers=function() return {GetPlayerController=function() return pc end} end
 function LoopInGameThreadWithDelay(_,fn) timer=fn; return 1 end
 function CancelDelayedAction() timer=nil; return true end
