@@ -28,3 +28,18 @@ Add a regression test for each confirmed defect before modifying behaviour.
 ## Architecture
 
 Follow [ARCHITECTURE.md](ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md). F1 application acceptance: navigate all tabs; ensure hidden pages cannot receive clicks, preserve search/filter/selection on return and reopen, reset, save preferences, restart and verify preferences, close and verify movement, repeat after map transition. Optional ModMenu settings must not be required for F1. F8 remains independent. Test UI components with synthetic mocks and actual game separately. The CI merge policy is procedural unless repository rulesets are enabled.
+
+
+## Native resource and widget audit
+
+In a stable workshop session, open the in-game console and run:
+
+\`\`\`
+ale_ui_audit
+\`\`\`
+
+The command writes a timestamped \`runtime-ui-audit-*.json\` report to the mod's \`output\` directory. It inventories currently loaded game-package assets and records reflected properties/functions for loaded WidgetBlueprintGeneratedClass objects. It does not load or instantiate assets, invoke game functions, modify widgets, or export proprietary asset bytes.
+
+The scan traverses loaded Unreal objects and may hitch. Run it manually, never at startup or on a repeating timer. It is not a complete cooked-asset registry and reflected metadata does not prove a widget's visual tree, runtime dependencies, bindings, or standalone safety. Review [the native resource audit](docs/native-resource-audit.md) before attempting controlled widget previews.
+
+The synthetic regression suite covers report grouping, asset filtering, widget property/function metadata and command registration. Native UE4SS compatibility and in-game performance still require a real game run.
