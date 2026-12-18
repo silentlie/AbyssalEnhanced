@@ -127,6 +127,21 @@ if ciOut and ciOut~='' then
                         file:write(C.json({error=tostring(e)})); file:close()
                         note('COMMAND_ERROR '..line..' '..tostring(e))
                     end
+                elseif sequence and (verb=='previewscan' or verb=='previewopen' or verb=='previewclose') then
+                    assert(type(licence)=='number','Item preview probe requires workshop')
+                    lastCommand=line
+                    local name=verb=='previewscan' and 'ui-preview-baseline.json' or
+                        (verb=='previewopen' and 'ui-preview-probe.json' or 'ui-preview-close.json')
+                    local ok,report=pcall(function()
+                        local trace=require('ale_ci_preview_trace')
+                        if verb=='previewscan' then return trace.scan()
+                        elseif verb=='previewopen' then return trace.open(pc)
+                        else return {closed=trace.close()} end
+                    end)
+                    if not ok then report={error=tostring(report)} end
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
                 elseif sequence and verb=='resourceprobe' then
                     assert(type(licence)=='number','Resource probe requires workshop')
                     local ok,report=pcall(function() return require('ale_ci_resource_probe').run(pc) end)

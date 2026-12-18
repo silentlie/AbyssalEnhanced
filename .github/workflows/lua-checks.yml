@@ -21,3 +21,6 @@ jobs:
 
       - name: GUI simulator transport regression
         run: python3 tests/test_gui_simulator.py
+
+      - name: CI-only preview trace regression
+        run: LUA_PATH='tools/native_acceptance/?.lua;AbyssalEnhanced/Scripts/?.lua;;' lua5.4 tools/native_acceptance/test-preview-trace.lua

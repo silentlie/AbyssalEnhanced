@@ -281,6 +281,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $candidate 'AbyssalEnhanced\Scripts') -Destination $scripts -Recurse
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'resource-probe.lua') -Destination (Join-Path $scripts 'ale_ci_resource_probe.lua')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'resource-survey.lua') -Destination (Join-Path $scripts 'ale_ci_resource_survey.lua')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ale_ci_preview_trace.lua') -Destination $scripts
     $main = Join-Path $scripts 'main.lua'
     $interactive = Join-Path $scripts 'ale_interactive.lua'
     $widgets = Join-Path $scripts 'ale_widgets.lua'
@@ -619,6 +620,38 @@ public static class ALEWin {
     Shot '06-fallback'
     Key 119
     Wait-State 'F8 fallback closed' {param($s) !$s.overlay} | Out-Null
+    # After all existing acceptance checks, inspect the shared preview system before
+    # and after the game's normal Inventory shortcut (I, visible on the native HUD).
+    # Do not invoke a game selection or spawn any actors; original fixture is recovered.
+    $cmd='701 previewscan'
+    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Wait-State 'Item preview baseline discovery' {param($s,$expected) $s.command -eq $expected} 180 @($cmd) | Out-Null
+    $baseline=Get-Content -LiteralPath (Join-Path $out 'ui-preview-baseline.json') -Raw | ConvertFrom-Json -Depth 100
+    if($baseline.error -or $baseline.metadataOnly -ne $true -or $baseline.visited -le 0 -or !$baseline.assets.target){throw "Preview baseline invalid: $($baseline.error)"}
+    Key 73
+    Start-Sleep -Seconds 4
+    Shot 'preview-native-inventory'
+    try {
+        $cmd='702 previewopen'
+        Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+        Wait-State 'Item preview material binding experiment' {param($s,$expected) $s.command -eq $expected} 180 @($cmd) | Out-Null
+        $preview=Get-Content -LiteralPath (Join-Path $out 'ui-preview-probe.json') -Raw | ConvertFrom-Json -Depth 100
+        Write-Host ("Preview trace: baseline producers=$(@($baseline.producers).Count), active producers=$(@($preview.producers).Count), baseline consumers=$(@($baseline.consumers).Count), active consumers=$(@($preview.consumers).Count)")
+        Write-Host ('Preview brush samples: '+($preview.samples | ConvertTo-Json -Depth 6 -Compress))
+        if($preview.error -or $preview.previewAttached -ne $true){throw "Temporary preview not attached: $($preview.error)"}
+        Start-Sleep -Seconds 4
+        Shot 'preview-binding-experiment'
+        $bound=@($preview.samples | Where-Object {$_.key -in @('plain','codex') -and $_.bound -eq $true -and $_.resource -eq $_.expected})
+        if($bound.Count -eq 0){throw 'Neither native item-show material could bind to a new UMG image'}
+        Pass 'Mod-owned UMG item-preview material reference verified'
+    } finally {
+        $cmd='703 previewclose'
+        Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+        Wait-State 'Close temporary preview' {param($s,$expected) $s.command -eq $expected} 30 @($cmd) | Out-Null
+        $closed=Get-Content -LiteralPath (Join-Path $out 'ui-preview-close.json') -Raw | ConvertFrom-Json
+        if($closed.closed -ne $true){throw "Temporary preview cleanup failed: $($closed.error)"}
+        Pass 'Temporary item-preview UI removed'
+    }
 } catch {
     Write-Warning $_.Exception.Message
     if ($script:gameProcess) { try { Shot 'failure' } catch { Write-Warning "Failure screenshot unavailable: $_" } }
