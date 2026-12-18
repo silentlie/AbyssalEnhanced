@@ -163,6 +163,7 @@ commands.ale_ui_audit=function(_,o)
     local d=require('ale_ui_audit').scan()
     local path=R.write('runtime-ui-audit',d)
     emit('Native UI audit: '..#d.widgets..' widget blueprints | '..#d.candidates..' related assets | '..d.visited..' visited objects | '..path..' (metadata only; no widgets instantiated)',o)
+    return path
 end
 commands.ale_native_colour=function(a,o)
     assert(a[3]=='confirm','Experimental native struct call: ale_native_colour <record> <condition> confirm. Save first. Not full request matching.')
