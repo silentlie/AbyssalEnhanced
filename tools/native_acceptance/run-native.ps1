@@ -3,7 +3,7 @@ param([ValidateSet(1,2,3)][int]$Licence=1)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $candidate = Join-Path $root 'candidate'
-$expectedCandidate = '8d5b55a5ff3a0c9fda1fe50d79b5c4fbafc21ae5'
+$expectedCandidate = 'e74d94d340394138dc434eb38500f76a444909d0'
 $out = Join-Path $env:RUNNER_TEMP "ale-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $env:ALE_NATIVE_CI_OUT = $out
@@ -376,6 +376,34 @@ public static class ALEWin {
     # Calibrated against 1280x800 title capture from run 49808887341.
     Click 0.271 0.454
     Wait-State 'Expected workshop licence and world rendering disabled' {param($state,$expectedLicence) $state.licence -eq $expectedLicence -and $state.worldRendering -eq $false} 150 @($Licence) | Out-Null
+    # Invoke the production ale_ui_audit command once in the stable, real workshop.
+    # Do this before probes that could load or construct UI resources.
+    $auditPath=Join-Path $out 'ui-native-audit.json'
+    $auditErrorPath=Join-Path $out 'ui-native-audit-error.json'
+    if((Test-Path -LiteralPath $auditPath) -or (Test-Path -LiteralPath $auditErrorPath)){throw 'Stale audit evidence in run directory'}
+    $cmd='300 uiaudit'
+    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Wait-State 'Production native UI audit command' {param($s,$expected) $s.command -eq $expected} 180 @($cmd) | Out-Null
+    if(Test-Path -LiteralPath $auditErrorPath){
+        $failure=Get-Content -LiteralPath $auditErrorPath -Raw | ConvertFrom-Json
+        throw "Production UI audit failed: $($failure.error)"
+    }
+    $audit=Get-Content -LiteralPath $auditPath -Raw | ConvertFrom-Json -Depth 100
+    if($audit.schema -ne 1 -or $audit.source -ne 'UE4SS loaded-object scan; metadata only' -or $audit.metadataOnly -ne $true -or $audit.mutations -ne 0 -or $audit.widgetInstantiation -ne 0 -or $audit.scanError){
+        throw "Native UI audit did not satisfy metadata-only invariants: $($audit.scanError)"
+    }
+    $widgetCount=@($audit.widgets).Count
+    $assetCount=@($audit.candidates).Count
+    $nodeCount=@($audit.widgetTreeNodes).Count
+    $reflected=@($audit.widgets | Where-Object {$_.propertyCount -gt 0 -or $_.functionCount -gt 0}).Count
+    if($audit.visited -le 0 -or $widgetCount -le 0 -or $assetCount -le 0 -or $nodeCount -le 0 -or $reflected -le 0){
+        throw 'Native UI audit returned insufficient runtime widget/asset/tree/reflection evidence'
+    }
+    if($audit.summary.widgetBlueprints -ne $widgetCount -or $audit.summary.candidateAssets -ne $assetCount -or $audit.summary.widgetTreeNodes -ne $nodeCount){
+        throw 'Native UI audit report counts disagree with its records'
+    }
+    Write-Host "Native UI audit: visited=$($audit.visited) widgets=$widgetCount assets=$assetCount tree-nodes=$nodeCount reflected-widgets=$reflected errors=$(@($audit.errors).Count)"
+    Pass 'Fresh native metadata report validated (no asset loads, widget construction or mutations by audit)'
     # Research uses direct native readers, independently of the GUI.
     $cmd='301 snapshot'
     Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii

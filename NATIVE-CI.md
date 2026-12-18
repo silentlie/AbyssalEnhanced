@@ -4,7 +4,7 @@
 
 Hosted Lua and Chromium checks remain independent gates. The native workflow runs a locally installed authorised game copy (UE 5.7.4, UE4SS 4.0.0, DX11 WARP) on the isolated standard-user Windows console. The active harness is tools/native_acceptance; earlier numbered directories are historical experiments, not active entry points.
 
-The workflow checks out a pinned production candidate (currently PR 11 commit 3898e1f) and checks its SHA before staging. CI observers modify only staged copies. No game binaries or save files are uploaded. Run trusted experimental-branch code only; no pull-request trigger. Updating candidate SHA requires changing both the checkout ref and the expected SHA in the harness. Do not expose the persistent runner to untrusted PRs.
+The workflow checks out a pinned production candidate (currently PR 14 commit e74d94d3) and checks its SHA before staging. CI observers modify only staged copies. No game binaries or save files are uploaded. Run trusted experimental-branch code only; no pull-request trigger. Updating candidate SHA requires changing both the checkout ref and the expected SHA in the harness. Do not expose the persistent runner to untrusted PRs.
 
 ## Local fixtures
 
@@ -23,6 +23,8 @@ Fixture directories (each contains a complete legitimate SaveGames directory):
 Licence 1 is the existing baseline; only this fixture can be bootstrapped from the dedicated CI profile. Prepare 2 and 3 by playing or copying appropriate authorised test saves to these folders with the game closed. No invented or silently edited licence values. The observer must confirm the actual in-game licence matches the requested fixture before testing. The push trigger selects licence 1. The workflow dispatch input can select another licence once its fixture exists and the workflow is available for dispatch on the default branch. Missing fixtures fail before touching the original saves.
 
 ## Coverage
+
+- Once the genuine workshop fixture is ready, send the explicit `300 uiaudit` command to the staged CI observer. It invokes the production `ale_ui_audit` console handler once on the game thread before other resource probes, copies the fresh JSON to `ui-native-audit.json`, and validates schema, read-only invariants, nonempty native object/widget/asset/tree and reflection evidence, and summary counts. Failures are uploaded as `ui-native-audit-error.json` where available. The audit itself does not load assets or construct widgets; normal acceptance probes remain separate. Artifact `result.json` records the exact pinned candidate and fixture licence. This reuses the existing isolated WARP runner and recovery mechanism; no new runner or provisioning is required.
 
 - Verify standard-user console, WARP runtime, live UE4SS heartbeat, workshop save and world suppression.
 - Catalogue: F1 open, Reset, licence-only and all-gems toggle, family/rank/colour/sort selection, sort direction, empty search, valid searches, pin/compare. Actual button hover and press are required; combo boxes are operated with real input and verified by model state.

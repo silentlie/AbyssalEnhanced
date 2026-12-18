@@ -24,10 +24,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Checkout latest native-safe refinement candidate
+      - name: Checkout pinned Phase 1 native audit candidate
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 8d5b55a5ff3a0c9fda1fe50d79b5c4fbafc21ae5
+          ref: e74d94d340394138dc434eb38500f76a444909d0
           path: candidate
           persist-credentials: false
           sparse-checkout: |

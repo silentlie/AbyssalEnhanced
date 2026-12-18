@@ -97,6 +97,36 @@ if ciOut and ciOut~='' then
                     local file=assert(io.open(ciOut..'/runtime-summary.json','wb'))
                     file:write(C.json(report));file:close()
                     lastCommand=line;note('COMMAND_OK '..line)
+                elseif sequence and verb=='uiaudit' then
+                    assert(type(licence)=='number','Native UI audit requires workshop')
+                    -- One invocation per explicit CI command, never at startup or on a timer.
+                    -- Use the actual production console handler and copy its new JSON result.
+                    lastCommand=line
+                    local ok,e=pcall(function()
+                        assert(type(commands.ale_ui_audit)=='function','Production ale_ui_audit command unavailable')
+                        local path=commands.ale_ui_audit({},nil)
+                        assert(type(path)=='string' and path:match('runtime%-ui%-audit%-%d+%-%d+%-%d+%.json$'),
+                            'Production audit did not return a newly written report path')
+                        local source=assert(io.open(path,'rb'))
+                        local report=assert(source:read('*a')); source:close()
+                        assert(#report>0,'Production audit report is empty')
+                        local tmp=ciOut..'/ui-native-audit.json.tmp'
+                        local dest=ciOut..'/ui-native-audit.json'
+                        local file=assert(io.open(tmp,'wb'))
+                        local wrote,err=file:write(report)
+                        local closed,closeErr=file:close()
+                        assert(wrote and closed,err or closeErr or 'Cannot copy native audit')
+                        assert(os.rename(tmp,dest))
+                        -- Remove only this run's newly created mod-output file after evidence is copied.
+                        local removed,removeErr=os.remove(path)
+                        if not removed then note('AUDIT_OUTPUT_RETAINED '..tostring(removeErr)) end
+                    end)
+                    if ok then note('COMMAND_OK '..line)
+                    else
+                        local file=assert(io.open(ciOut..'/ui-native-audit-error.json','wb'))
+                        file:write(C.json({error=tostring(e)})); file:close()
+                        note('COMMAND_ERROR '..line..' '..tostring(e))
+                    end
                 elseif sequence and verb=='resourceprobe' then
                     assert(type(licence)=='number','Resource probe requires workshop')
                     local ok,report=pcall(function() return require('ale_ci_resource_probe').run(pc) end)
