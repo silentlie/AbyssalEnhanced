@@ -313,6 +313,16 @@ The scan may hitch because `ForEachUObject` traverses the loaded object set. Run
 
 **Known limitation:** the scan captures loaded `:WidgetTree.<MemberName>` children, but this is not a complete visual-tree export. It does not prove layout geometry, slot padding/alignment, brush state appearance, animation bindings, delegate wiring, runtime dependencies or safe standalone construction. Unloaded widgets are absent. Those require a separate native inspection/controlled preview after the metadata results have been reviewed.
 
+## Real-game CI evidence (18 December 2026)
+
+The existing Windows Proxmox WARP runner executed the production command at licence 1 in [run 50280409368](https://github.com/silentlie/AbyssalEnhanced/actions/runs/50280409368), candidate `ba5c231810b456882183da057054c085d3197134`. The [native evidence artifact](https://github.com/silentlie/AbyssalEnhanced/actions/runs/50280409368/artifacts/17219082686) contains the fresh `ui-native-audit.json`.
+
+- 110,511 visited objects; 252 widget blueprint classes; 250 widget-tree owners; 9,833 tree entries (including slots); 1,938 selected assets; no candidates omitted.
+- 3,829 property records and 3,411 function records, with 9,456 parameter records. No scan/property/function enumeration errors; two widget property lists, two function lists and 91 function parameter lists reached their configured caps.
+- All 3,829 property records carried a native full name whose prefix identified their property kind, but the optional `GetClass` type field was absent on this real UE4SS build. Record the prefix as an explicitly sourced fallback; it does not identify the concrete referenced UObject or struct class.
+- Confirmed loaded `RT_ShowItem`, Codex `Image_CodexItem_ItemShow` / `Image_CodexItem_Texture`, and Inventory `Image_ItemShow`. The audit cannot prove a live data binding between these objects or safe widget instantiation.
+- 335 gameplay acceptance milestones passed and 78 screenshots were captured; recovery was complete. The separate final image integrity step initially failed because its expected candidate SHA was stale, not because the production audit failed.
+
 ## Phase 1 exit criteria
 
 - [x] Record the loaded resource counts and focused UI candidate counts.
@@ -322,7 +332,7 @@ The scan may hitch because `ForEachUObject` traverses the loaded object set. Run
 - [x] Extend the runtime audit to capture loaded WidgetTree child types/names by owning blueprint.
 - [x] Identify concrete mismatches in the current ALE resource usage.
 - [x] Add a repeatable read-only runtime audit command and synthetic regression tests.
-- [ ] Run `ale_ui_audit` in the current game installation and inspect the generated JSON for widget properties/functions and package coverage.
+- [x] Run `ale_ui_audit` in the current game installation and inspect the generated JSON for widget properties/functions and package coverage.
 - [ ] Inspect the `RT_ShowItem` producer/consumer path and prove whether it can display a cut mesh in a mod-owned preview.
 - [ ] Safely preview the best leaf widgets in-game, one at a time, without modifying their defaults or gameplay state.
 

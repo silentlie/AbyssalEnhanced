@@ -6,14 +6,14 @@ local function named(name)
 end
 local parent=named('Class /Script/UMG.UserWidget')
 local propertyClass=named('Class /Script/CoreUObject.ObjectProperty')
-local function property(name)
-    return {GetFullName=function() return 'ObjectProperty '..name end,
-        GetClass=function() return propertyClass end}
+local function property(name,fieldClass)
+    return {GetFullName=function() return (fieldClass and 'StructProperty ' or 'ObjectProperty ')..name end,
+        GetClass=function() return fieldClass and {} or propertyClass end}
 end
 local function fn(name)
     return {GetFullName=function() return 'Function '..name end,
         GetFunctionFlags=function() return 64 end,
-        ForEachProperty=function(_,cb) cb(property(name..':Target')) end}
+        ForEachProperty=function(_,cb) cb(property(name..':Target',true)) end}
 end
 local function widget(path,props,functions)
     return {
@@ -25,7 +25,7 @@ local function widget(path,props,functions)
 end
 local objects={
     widget('/Game/AGCMC/OreAndGem/Adornment/Widgets/WBP_CompMaterialButton.WBP_CompMaterialButton_C',
-        {property('WBP_CompMaterialButton:Icon'),property('WBP_CompMaterialButton:Label')},
+        {property('WBP_CompMaterialButton:Icon'),property('WBP_CompMaterialButton:Label',true)},
         {fn('WBP_CompMaterialButton:OnClicked')}),
     widget('/Game/AGCMC/OreAndGem/FacetTable/WBP_Faceting.WBP_Faceting_C',{},{}),
     named('Texture2D /Game/AGCMC/CharacterAndItem/Codex/Assets/T_Codex_ItemSelected_Background.T_Codex_ItemSelected_Background'),
@@ -50,8 +50,13 @@ assert(d.widgets[1].name=='WBP_CompMaterialButton')
 assert(d.widgets[1].super=='Class /Script/UMG.UserWidget')
 assert(d.widgets[1].propertyCount==2 and #d.widgets[1].properties==2)
 assert(d.widgets[1].properties[1].type=='Class /Script/CoreUObject.ObjectProperty')
+assert(d.widgets[1].properties[1].typeSource=='GetClass')
+assert(d.widgets[1].properties[2].type=='StructProperty')
+assert(d.widgets[1].properties[2].typeSource=='fullNamePrefix')
 assert(d.widgets[1].functionCount==1 and #d.widgets[1].functions==1)
 assert(d.widgets[1].functions[1].parameterCount==1)
+assert(d.widgets[1].functions[1].parameters[1].type=='StructProperty')
+assert(d.widgets[1].functions[1].parameters[1].typeSource=='fullNamePrefix')
 assert(d.widgets[1].functions[1].flags==64)
 assert(d.candidateCounts.Texture2D==1 and d.candidateCounts.StaticMesh==1)
 assert(#d.candidates==2)

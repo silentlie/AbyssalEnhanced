@@ -64,7 +64,18 @@ local function propertyInfo(p)
         local c=p:GetClass()
         if C.valid(c) then return c:GetFullName() end
     end)
-    if kind then info.type=kind end
+    if type(kind)=='string' and kind~='' then
+        info.type=kind
+        info.typeSource='GetClass'
+    else
+        -- UE4SS FProperty:GetClass can return a field class rather than a UObject.
+        -- The native full name still exposes the property-kind token; keep its provenance.
+        local prefix=parse(info.name)
+        if prefix and prefix:match('Property$') then
+            info.type=prefix
+            info.typeSource='fullNamePrefix'
+        end
+    end
     return info
 end
 local function inspectWidget(obj,path)
