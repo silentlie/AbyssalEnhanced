@@ -3,7 +3,8 @@ param([ValidateSet(1,2,3)][int]$Licence=1)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $candidate = Join-Path $root 'candidate'
-$expectedCandidate = 'ba5c231810b456882183da057054c085d3197134'
+$expectedCandidate = $env:ALE_EXPECTED_CANDIDATE
+if ($expectedCandidate -notmatch '^[0-9a-fA-F]{40}$') { throw 'Require an explicit pinned ALE_EXPECTED_CANDIDATE SHA' }
 $out = Join-Path $env:RUNNER_TEMP "ale-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $env:ALE_NATIVE_CI_OUT = $out
@@ -402,6 +403,14 @@ public static class ALEWin {
     if($audit.summary.widgetBlueprints -ne $widgetCount -or $audit.summary.candidateAssets -ne $assetCount -or $audit.summary.widgetTreeNodes -ne $nodeCount){
         throw 'Native UI audit report counts disagree with its records'
     }
+    $properties=@($audit.widgets | ForEach-Object {$_.properties})
+    $parameters=@($audit.widgets | ForEach-Object {$_.functions} | ForEach-Object {$_.parameters})
+    $missingTypes=@(($properties+$parameters) | Where-Object {-not $_.type -or $_.typeSource -notin @('GetClass','fullNamePrefix')}).Count
+    if($properties.Count -le 0 -or $parameters.Count -le 0 -or $missingTypes -gt 0){
+        throw "Native audit property-kind evidence incomplete: properties=$($properties.Count) parameters=$($parameters.Count) missing types=$missingTypes"
+    }
+    Write-Host "Native audit property kinds: properties=$($properties.Count) parameters=$($parameters.Count) missing=$missingTypes"
+    Pass 'Native reflected property and parameter kinds recorded'
     Write-Host "Native UI audit: visited=$($audit.visited) widgets=$widgetCount assets=$assetCount tree-nodes=$nodeCount reflected-widgets=$reflected errors=$(@($audit.errors).Count)"
     Pass 'Fresh native metadata report validated (no asset loads, widget construction or mutations by audit)'
     # Research uses direct native readers, independently of the GUI.
