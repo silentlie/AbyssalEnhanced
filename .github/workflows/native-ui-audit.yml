@@ -1,0 +1,64 @@
+name: Native UI audit
+on:
+  push:
+    branches: [main, feat/native-resource-audit]
+  pull_request:
+    paths:
+      - '.github/workflows/native-ui-audit.yml'
+      - 'tools/native_ci/**'
+      - 'tests/native/**'
+      - 'AbyssalEnhanced/Scripts/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  harness:
+    name: Native audit harness (offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Lua
+        run: sudo apt-get update && sudo apt-get install -y lua5.4
+      - name: Test harness and production audit
+        env:
+          LUA_PATH: 'AbyssalEnhanced/Scripts/?.lua;;'
+        run: |
+          python3 -m unittest discover -s tests/native -p 'test_*.py' -v
+          luac5.4 -p tools/native_ci/ale_ci_native.lua
+          lua5.4 tests/native/test_ci_native.lua
+          lua5.4 tests/test_ui_audit.lua
+
+  native:
+    name: Native UE4SS runtime audit
+    needs: harness
+    # Never execute fork/PR code on the native machine. Enable only after
+    # provisioning the labelled, isolated runner and dedicated test fixture.
+    if: >-
+      vars.ALE_NATIVE_RUNNER_ENABLED == 'true' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/native-resource-audit')
+    runs-on: [self-hosted, Windows, X64, ale-native]
+    environment: native-audit
+    timeout-minutes: 12
+    concurrency:
+      group: ale-native-runtime
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run real game audit
+        run: python tools/native_ci/run_audit.py
+      - name: Upload run-specific audit evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-ui-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: native-audit-artifacts/${{ github.run_id }}-${{ github.run_attempt }}/
+          if-no-files-found: warn
+          retention-days: 7
