@@ -3,7 +3,7 @@ param([ValidateSet(1,2,3)][int]$Licence=1)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $candidate = Join-Path $root 'candidate'
-$expectedCandidate = 'e74d94d340394138dc434eb38500f76a444909d0'
+$expectedCandidate = 'ba5c231810b456882183da057054c085d3197134'
 $out = Join-Path $env:RUNNER_TEMP "ale-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $env:ALE_NATIVE_CI_OUT = $out

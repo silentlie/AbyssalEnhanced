@@ -4,7 +4,7 @@
 
 Hosted Lua and Chromium checks remain independent gates. The native workflow runs a locally installed authorised game copy (UE 5.7.4, UE4SS 4.0.0, DX11 WARP) on the isolated standard-user Windows console. The active harness is tools/native_acceptance; earlier numbered directories are historical experiments, not active entry points.
 
-The workflow checks out a pinned production candidate (currently PR 14 commit e74d94d3) and checks its SHA before staging. CI observers modify only staged copies. No game binaries or save files are uploaded. Run trusted experimental-branch code only; no pull-request trigger. Updating candidate SHA requires changing both the checkout ref and the expected SHA in the harness. Do not expose the persistent runner to untrusted PRs.
+The workflow checks out a pinned production candidate (currently PR 14 commit ba5c2318) and checks its SHA before staging. CI observers modify only staged copies. No game binaries or save files are uploaded. Run trusted experimental-branch code only; no pull-request trigger. Updating candidate SHA requires changing both the checkout ref and the expected SHA in the harness. Do not expose the persistent runner to untrusted PRs.
 
 ## Local fixtures
 

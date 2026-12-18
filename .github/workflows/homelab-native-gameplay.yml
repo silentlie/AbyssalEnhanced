@@ -27,7 +27,7 @@ jobs:
       - name: Checkout pinned Phase 1 native audit candidate
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: e74d94d340394138dc434eb38500f76a444909d0
+          ref: ba5c231810b456882183da057054c085d3197134
           path: candidate
           persist-credentials: false
           sparse-checkout: |
