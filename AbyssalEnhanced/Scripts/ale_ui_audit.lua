@@ -152,11 +152,11 @@ function M.scan()
             functionParameters=PARAMETER_LIMIT,
             candidateAssets=CANDIDATE_LIMIT
         },
-        limitations={
+        limitations=C.array({
             'Only objects currently loaded in this game session are visible; this is not a complete cooked-asset registry.',
             'Widget metadata does not expose the full visual tree, animation graph, bindings, or runtime dependencies.',
             'No widget blueprint is instantiated and no game function is invoked.'
-        }
+        })
     }
     local seen={}
     local widgetTrees={}

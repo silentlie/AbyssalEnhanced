@@ -1,4 +1,5 @@
 local Audit=require('ale_ui_audit')
+local C=require('ale_core')
 
 local function named(name)
     return {IsValid=function() return true end,GetFullName=function() return name end}
@@ -56,4 +57,8 @@ assert(d.candidateCounts.Texture2D==1 and d.candidateCounts.StaticMesh==1)
 assert(#d.candidates==2)
 assert(d.candidates[1].group=='Codex' or d.candidates[2].group=='Codex')
 assert(not d.scanError)
+-- Exercise actual JSON serialization, not only the in-memory report or mocked R.write.
+local encoded=C.json(d)
+assert(encoded:find('"limitations":["Only objects currently loaded',1,true),'limitations must serialize as a JSON array')
+assert(encoded:find('"widgetBlueprints":2',1,true),'summary missing from serialized report')
 print('Native UI asset and widget metadata audit tests passed')
