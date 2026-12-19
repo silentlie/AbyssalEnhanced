@@ -44,11 +44,16 @@ local function loadAsset(path)
 end
 
 -- Resolve the world that owns the capture context. An explicit context wins;
--- otherwise fall back to the UE4SS world handle. Never invents a context.
+-- otherwise fall back to the UE4SS world handle, resolving UEHelpers as a
+-- global or a requireable module. Never invents a context.
 local function resolveContext(options)
     if options.worldContext and valid(options.worldContext) then return options.worldContext end
-    if type(UEHelpers) == 'table' and type(UEHelpers.GetWorld) == 'function' then
-        local ok, w = pcall(UEHelpers.GetWorld)
+    local helpers = UEHelpers
+    if type(helpers) ~= 'table' and type(require) == 'function' then
+        helpers = C.try(require, 'UEHelpers')
+    end
+    if type(helpers) == 'table' and type(helpers.GetWorld) == 'function' then
+        local ok, w = pcall(helpers.GetWorld)
         if ok and valid(w) then return w end
     end
     return nil
