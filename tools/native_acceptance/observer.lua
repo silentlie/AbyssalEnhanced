@@ -286,15 +286,32 @@ if ciOut and ciOut~='' then
                             local o=StaticFindObject('/Script/Engine.Default__KismetRenderingLibrary')
                             return C.valid(o) and 'valid' or nil end)
                         probe('ueHelpersGlobal',function() return type(UEHelpers) end)
+                        -- The preview host resolves the world through the require'd
+                        -- UEHelpers module (the global UEHelpers is nil in this
+                        -- engine), so probe that same path; a bare UEHelpers.GetWorld()
+                        -- only errors and hides the real capability.
+                        local function probeWorld()
+                            local helpers=UEHelpers
+                            if type(helpers)~='table' and type(require)=='function' then
+                                local ok,h=pcall(require,'UEHelpers')
+                                if ok and type(h)=='table' then helpers=h end
+                            end
+                            if type(helpers)=='table' and type(helpers.GetWorld)=='function' then
+                                local ok,w=pcall(helpers.GetWorld)
+                                if ok and C.valid(w) then return w end
+                            end
+                            return nil
+                        end
                         probe('ueHelpersGetWorld',function()
-                            local w=UEHelpers.GetWorld()
+                            local w=probeWorld()
                             return C.valid(w) and 'valid' or nil end)
                         probe('pcGetWorld',function()
                             local w=pc:GetWorld()
                             return C.valid(w) and 'valid' or nil end)
                         probe('worldSpawnActor',function()
-                            local w=UEHelpers.GetWorld()
-                            return (C.valid(w) and type(w.SpawnActor)=='function') and 'available' or nil end)
+                            local w=probeWorld()
+                            if not C.valid(w) then return 'noWorld' end
+                            return 'SpawnActorType='..type(w.SpawnActor) end)
                         probe('hostCreatePreview',function()
                             local Host=require('ale_preview_host')
                             local H=Host.new()
