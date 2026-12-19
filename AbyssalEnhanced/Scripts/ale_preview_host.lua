@@ -195,7 +195,6 @@ function M.new(options)
             local camera = cmd.camera
             if type(camera) == 'table' then
                 local pos = toVector(camera.position)
-                local aim = toVector(camera.target)
                 if pos and hasMethod(slot.captureActor, 'SetActorLocation') then
                     local lok, lerr = try(function()
                         slot.captureActor:SetActorLocation(pos)
@@ -203,22 +202,38 @@ function M.new(options)
                     end)
                     if not lok then slot.placementError = 'SetActorLocation: ' .. tostring(lerr) end
                 end
-                if aim and hasMethod(comp, 'SetActorEyesViewPoint') then
-                    local eok, eerr = try(function()
-                        comp:SetActorEyesViewPoint(aim, aim)
-                        return true
-                    end)
-                    if not eok then slot.placementError = 'SetActorEyesViewPoint: ' .. tostring(eerr) end
-                end
+                -- No eyes-viewpoint aim: SceneCaptureComponent2D has no such method
+                -- (it is a PlayerController member; UE4SS surfaces it as a
+                -- non-callable TrivialObject), so aim relies on actor placement.
             end
             -- Re-tint this slot's dedicated render target with the specimen's display
             -- colour so the render is specimen-specific. The clear colour is a property
             -- of the target we own; the game's shared target is never referenced.
-            if type(rt.SetClearColor) == 'function' then
-                rt:SetClearColor(colour)
-            elseif type(rt.ClearColor) == 'table' then
-                rt.ClearColor = colour
+            -- UE4SS surfaces the setter and the property as userdata (never a plain
+            -- Lua function/table), so type()-gates would silently skip both: attempt
+            -- the call first, then the property assignment. Tinting is mandatory -
+            -- an untinted render is not specimen-distinguishable - so degrade with
+            -- the exact reason instead of producing identical pixels.
+            local tinted, tintErr = false, nil
+            if hasMethod(rt, 'SetClearColor') then
+                local tok, terr = try(function()
+                    rt:SetClearColor(colour)
+                    return true
+                end)
+                if tok then tinted = true else tintErr = terr end
             end
+            if not tinted then
+                local pock, perr = try(function()
+                    rt.ClearColor = colour
+                    return true
+                end)
+                if pock then
+                    tinted = true
+                else
+                    tintErr = (tintErr and (tostring(tintErr) .. '; ') or '') .. tostring(perr)
+                end
+            end
+            if not tinted then return nil, 'specimen tint unavailable: ' .. tostring(tintErr) end
             if hasMethod(comp, 'CaptureScene') then
                 comp:CaptureScene()
             else

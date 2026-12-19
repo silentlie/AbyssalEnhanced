@@ -135,6 +135,49 @@ assert(h4.render3d({ slot = 'slot-c', camera = { position = {x=0,y=0,z=4}, targe
 assert(h4.slots['slot-c'].placementError and h4.slots['slot-c'].placementError:find('loc boom'),
        'placement failure not recorded: ' .. tostring(h4.slots['slot-c'].placementError))
 
+-- 6d. Tint fallback: when the setter is absent, the property assignment tints.
+local libNoSetter = stub('KismetRenderingLibraryNoSetter', {
+    CreateRenderTarget2D = function(_, ctx, w, h, fmt, clear, srgb)
+        return stub('TextureRenderTarget2D', { SizeX = w, SizeY = h, ClearColor = clear })
+    end
+})
+StaticFindObject = function(path)
+    if path:find('KismetRenderingLibrary', 1, true) then return libNoSetter end
+    if path:find('SceneCaptureComponent2D', 1, true) then return captureClass end
+    return nil
+end
+local h5 = Host.new()
+assert(h5.create_preview('slot-d') == true, 'fallback-slot creation failed')
+local rt5 = h5.slots['slot-d'].renderTarget
+assert(rt5.SetClearColor == nil, 'stub unexpectedly has a setter')
+assert(h5.render3d({ slot = 'slot-d', specimen = { gem = 'Opal', color = { R = 0.2, G = 0.9, B = 0.4 } } }) == true,
+       'property-assignment tint failed')
+assert(rt5.ClearColor.R == 0.2 and rt5.ClearColor.G == 0.9, 'fallback tint not applied')
+
+-- 6e. Tint absence degrades honestly: no setter and a read-only target.
+local rtNoTint = stub('TextureRenderTarget2DReadOnly', { SizeX = 256, SizeY = 256 })
+setmetatable(rtNoTint, { __newindex = function() error('read-only target') end })
+local libNoTint = stub('KismetRenderingLibraryNoTint', {
+    CreateRenderTarget2D = function() return rtNoTint end
+})
+StaticFindObject = function(path)
+    if path:find('KismetRenderingLibrary', 1, true) then return libNoTint end
+    if path:find('SceneCaptureComponent2D', 1, true) then return captureClass end
+    return nil
+end
+local h6 = Host.new()
+assert(h6.create_preview('slot-e') == true, 'untintable-slot creation failed')
+local ok6, reason6 = h6.render3d({ slot = 'slot-e', specimen = { gem = 'Onyx' } })
+assert(ok6 == nil and reason6:find('specimen tint unavailable'),
+       'tint absence not reported honestly: ' .. tostring(reason6))
+
+-- Restore the standard engine surface.
+StaticFindObject = function(path)
+    if path:find('KismetRenderingLibrary', 1, true) then return lib end
+    if path:find('SceneCaptureComponent2D', 1, true) then return captureClass end
+    return nil
+end
+
 -- 7. Release is idempotent and never leaks.
 h.release('slot-a')
 h.release('slot-a')
