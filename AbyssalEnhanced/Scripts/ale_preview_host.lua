@@ -33,6 +33,16 @@ local function try(fn)
     return nil, tostring(v)
 end
 
+-- UE4SS exposes UFunctions variously as Lua functions or as callable userdata
+-- depending on the binding, so a `type(x) == 'function'` gate is not reliable.
+-- Treat any non-nil member (function or userdata) as "present"; a missing member
+-- degrades to false instead of raising. Never invents a method.
+local function hasMethod(o, name)
+    if o == nil or o == false then return false end
+    local ok, m = pcall(function() return o[name] end)
+    return ok and m ~= nil
+end
+
 local function findObject(path)
     if type(StaticFindObject) ~= 'function' then return nil end
     return C.try(StaticFindObject, path)
@@ -108,7 +118,7 @@ function M.new(options)
     -- game-owned actor; the capture is a fresh SceneCapture2D we own.
     local function createCapture()
         local world = resolveContext(options)
-        if not valid(world) or type(world.SpawnActor) ~= 'function' then return nil, 'world unavailable for capture' end
+        if not valid(world) or not hasMethod(world, 'SpawnActor') then return nil, 'world unavailable for capture' end
         local actor, err = try(function()
             return world:SpawnActor(CAPTURE_ACTOR_CLASS, { X = 0, Y = 0, Z = 0 }, { Pitch = 0, Yaw = 0, Roll = 0 })
         end)
@@ -167,7 +177,7 @@ function M.new(options)
             -- Aim the dedicated camera at the slot target from the pipeline descriptor.
             local camera = cmd.camera
             if type(camera) == 'table' and type(camera.position) == 'table' and type(camera.target) == 'table' then
-                if type(slot.captureActor.SetActorLocation) == 'function' then
+                if hasMethod(slot.captureActor, 'SetActorLocation') then
                     slot.captureActor:SetActorLocation(camera.position)
                 end
                 if type(comp.SetActorEyesViewPoint) == 'function' then
@@ -182,7 +192,7 @@ function M.new(options)
             elseif type(rt.ClearColor) == 'table' then
                 rt.ClearColor = colour
             end
-            if type(comp.CaptureScene) == 'function' then
+            if hasMethod(comp, 'CaptureScene') then
                 comp:CaptureScene()
             else
                 return nil, 'scene capture unsupported'
@@ -201,7 +211,7 @@ function M.new(options)
         if not slot then return end
         H.slots[id] = nil
         local actor = slot.captureActor
-        if valid(actor) and type(actor.K2_DestroyActor) == 'function' then
+        if valid(actor) and hasMethod(actor, 'K2_DestroyActor') then
             try(function() actor:K2_DestroyActor() end)
         end
     end
