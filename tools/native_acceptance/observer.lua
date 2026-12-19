@@ -271,6 +271,38 @@ if ciOut and ciOut~='' then
                     -- (selection change); cleanup removes every resource. The harness
                     -- compares the two captures: they must differ (specimen-specific)
                     -- and be non-blank. Never binds the game's shared RT_ShowItem.
+                    -- Capability diagnostic: the pipeline degrades a failed slot to a
+                    -- generic reason, so probe the host chain directly and carry the
+                    -- exact degradation reason in the report.
+                    local function capabilityDiagnostic(pc)
+                        local rep={}
+                        local function probe(name,fn)
+                            local ok,v,e=pcall(fn)
+                            if not ok then rep[name]='error:'..tostring(v)
+                            elseif v~=nil then rep[name]='ok:'..tostring(v)
+                            else rep[name]='nil:'..tostring(e) end
+                        end
+                        probe('renderLibrary',function()
+                            local o=StaticFindObject('/Script/Engine.Default__KismetRenderingLibrary')
+                            return C.valid(o) and 'valid' or nil end)
+                        probe('ueHelpersGlobal',function() return type(UEHelpers) end)
+                        probe('ueHelpersGetWorld',function()
+                            local w=UEHelpers.GetWorld()
+                            return C.valid(w) and 'valid' or nil end)
+                        probe('pcGetWorld',function()
+                            local w=pc:GetWorld()
+                            return C.valid(w) and 'valid' or nil end)
+                        probe('worldSpawnActor',function()
+                            local w=UEHelpers.GetWorld()
+                            return (C.valid(w) and type(w.SpawnActor)=='function') and 'available' or nil end)
+                        probe('hostCreatePreview',function()
+                            local Host=require('ale_preview_host')
+                            local H=Host.new()
+                            local v,e=H.create_preview('ci-diag')
+                            if v~=nil then pcall(function() H.release('ci-diag') end); return 'created' end
+                            return nil,(e or 'unknown') end)
+                        return rep
+                    end
                     local name='ui-preview-'..sequence..'.json'
                     local n=tonumber(sequence)
                     local ok,report=pcall(function()
@@ -288,6 +320,7 @@ if ciOut and ciOut~='' then
                             -- Phase A: fresh pipeline; specimen A through native host.
                             -- reset() detaches the native host; default()'s ensureHost
                             -- re-attaches it, so re-fetch the instance after resetting.
+                            local diagnostic=capabilityDiagnostic(pc)
                             P.reset()
                             P=require('ale_preview').default()
                             assert(P.status().hostAttached,'native preview host unavailable')
@@ -295,9 +328,10 @@ if ciOut and ciOut~='' then
                             local a=minerals[1]
                             assert(P.claim('ci-shots','ci://preview-shots',{gem=nameOf(a),color=colourOf(a)})==true,'shot slot claim failed')
                             local cmd=P.render3d('ci-shots')
-                            local evidence={command=cmd.command,hostRendered=cmd.hostRendered,hostError=cmd.hostError,reason=cmd.reason}
+                            local evidence={command=cmd.command,hostRendered=cmd.hostRendered,hostError=cmd.hostError,
+                                reason=cmd.reason,detail=cmd.detail,state=cmd.state}
                             assert(cmd.command=='draw3d' and cmd.hostRendered==true,
-                                'native host did not render specimen A: '..tostring(evidence.hostError or evidence.reason or cmd.command))
+                                'native host did not render specimen A: '..tostring(evidence.hostError or evidence.detail or evidence.reason or cmd.command))
                             local target=P.nativeTarget('ci-shots')
                             assert(target,'slot has no dedicated native render target')
                             local label='specimen A: '..tostring(nameOf(a))
