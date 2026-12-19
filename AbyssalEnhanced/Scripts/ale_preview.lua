@@ -42,13 +42,27 @@ function M.new(limits)
         if v==nil then return nil,err or 'native preview creation failed' end
         return true
     end
-    function P.claim(id,source)
+    -- Dedicated, mod-owned camera and render target per slot. These are never
+    -- the game's shared preview resources (the RT_ShowItem lead stays unbound);
+    -- every slot owns its own camera and target, allocated once on first claim.
+    local function makeCamera()
+        return {owner='mod',position={x=0,y=0,z=limits.previewDistance or 4},
+                target={x=0,y=0,z=0},fov=limits.previewFov or 60,
+                near=limits.previewNear or 0.1,far=limits.previewFar or 1000}
+    end
+    local function makeRenderTarget()
+        return {owner='mod',width=limits.previewWidth or 256,height=limits.previewHeight or 256,format='RGBA8'}
+    end
+    function P.claim(id,source,specimen)
         if not token(id) then return nil,'bad_slot' end
         if type(source)~='string' or source=='' or #source>1024 then return nil,'bad_source' end
         local s=slots[id]
         if s then
             if s.state=='locked' then return nil,'locked' end
             s.source=source; s.reason=nil
+            -- Selection change: a re-claim swaps the specimen but keeps the
+            -- slot's dedicated camera and render target (never reallocated).
+            if specimen~=nil then s.specimen=specimen end
             if s.state=='unavailable' then
                 local ok=attemptNative(id,s)
                 if ok then s.state='ready' end
@@ -58,7 +72,8 @@ function M.new(limits)
             return true
         end
         if #order>=maxSlots then dropped=dropped+1; return nil,'budget' end
-        s={id=id,source=source,state='ready',reason=nil}
+        s={id=id,source=source,state='ready',reason=nil,specimen=specimen,
+           camera=makeCamera(),renderTarget=makeRenderTarget()}
         slots[id]=s; order[#order+1]=id
         if host then
             local ok,err=attemptNative(id,s)
@@ -115,6 +130,86 @@ function M.new(limits)
             if cmd.command=='draw' then rendered=rendered+1 end
         end
         return {commands=out,rendered=rendered,possiblyTruncated=#order>cap}
+    end
+    -- Dedicated camera / render-target accessors. A selection change keeps the
+    -- same dedicated resources; only a fresh claim allocates new ones.
+    function P.camera(id)
+        local s=slots[id]; return s and s.camera or nil
+    end
+    function P.renderTarget(id)
+        local s=slots[id]; return s and s.renderTarget or nil
+    end
+    function P.aim(id,target)
+        local s=slots[id]
+        if not s then return nil,'missing_slot' end
+        if type(target)~='table' or target.x==nil or target.y==nil or target.z==nil then return nil,'bad_target' end
+        s.camera.target={x=target.x,y=target.y,z=target.z}
+        return true
+    end
+    -- 3D render command: draws the slot's specimen through its dedicated camera
+    -- and render target. Never references the game's shared render target; a
+    -- missing or failing host capability degrades to a placeholder, never a guess.
+    function P.render3d(id,specimen)
+        local s=slots[id]
+        if not s then
+            return {slot=id,state='missing_slot',command='placeholder',reason='missing_slot',text=PLACEHOLDERS.missing_slot}
+        end
+        if s.state~='ready' then
+            return {slot=id,state=s.state,command='placeholder',reason=s.state,text=PLACEHOLDERS[s.state],detail=s.reason}
+        end
+        local cmd={slot=id,state='ready',command='draw3d',source=s.source,
+                   specimen=specimen or s.specimen,camera=s.camera,renderTarget=s.renderTarget}
+        if host and host.render3d then
+            local v,err=C.try(function() return host.render3d(cmd) end)
+            cmd.hostRendered=(v~=nil)
+            if v==nil then cmd.hostError=err or 'native 3D render failed' end
+        else
+            cmd.hostRendered=false
+            cmd.hostReason='capability missing'
+        end
+        return cmd
+    end
+    -- Connect the pipeline to genuine mineral discovery state. Scans the
+    -- discovery report's instances and assets, matches object names against
+    -- catalogue mineral names, and claims one slot per match carrying a
+    -- specimen. Honest counters: unmatched items are skipped, budget overflow
+    -- is dropped; nothing is invented and the input report is never mutated.
+    function P.connect(report,catalogue)
+        local names={}
+        for _,row in ipairs(catalogue or {}) do
+            if type(row)=='table' then
+                local n=row.MineralName or row.name or row.id
+                if type(n)=='string' and n~='' then names[n:lower()]=true end
+            end
+        end
+        local claimed=C.array(); local skipped=0; local dropped=0; local reasons=C.array()
+        local function consider(item,bucket)
+            if type(item)~='table' or type(item.name)~='string' then skipped=skipped+1; return end
+            local lower=item.name:lower()
+            local match
+            for name in pairs(names) do
+                if lower:find(name,1,true) then match=name; break end
+            end
+            if not match then skipped=skipped+1; return end
+            -- One slot per matched object; an occurrence suffix avoids collisions.
+            local base='gem-'..match:gsub('[^%w%-_]',''):sub(1,48)
+            local id=base; local n=1
+            while slots[id] do n=n+1; id=base..'-'..n end
+            local kind=item.name:match('^(%S+)')
+            local ok,err=P.claim(id,item.name,{gem=match,kind=kind,context=item.context,group=item.group,bucket=bucket})
+            if ok then claimed[#claimed+1]=id
+            elseif err=='budget' then dropped=dropped+1
+            else reasons[#reasons+1]={slot=id,reason=err} end
+        end
+        if type(report)=='table' then
+            for _,bucket in ipairs({'instances','assets'}) do
+                local list=report[bucket]
+                if type(list)=='table' then
+                    for _,item in ipairs(list) do consider(item,bucket) end
+                end
+            end
+        end
+        return {claimed=claimed,matched=#claimed,skipped=skipped,dropped=dropped,reasons=reasons}
     end
     function P.attach(h)
         host=h
