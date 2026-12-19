@@ -305,6 +305,10 @@ if ciOut and ciOut~='' then
                     end
                     local name='ui-preview-'..sequence..'.json'
                     local n=tonumber(sequence)
+                    -- Capability diagnostic runs OUTSIDE the work pcall so the
+                    -- exact degradation reason survives even when a phase assert
+                    -- fails; it is attached to every report for phase A.
+                    local diagnostic=(n==730) and capabilityDiagnostic(pc) or nil
                     local ok,report=pcall(function()
                         local P=require('ale_preview').default()
                         local cat=R.catalogue()
@@ -320,7 +324,6 @@ if ciOut and ciOut~='' then
                             -- Phase A: fresh pipeline; specimen A through native host.
                             -- reset() detaches the native host; default()'s ensureHost
                             -- re-attaches it, so re-fetch the instance after resetting.
-                            local diagnostic=capabilityDiagnostic(pc)
                             P.reset()
                             P=require('ale_preview').default()
                             assert(P.status().hostAttached,'native preview host unavailable')
@@ -339,7 +342,7 @@ if ciOut and ciOut~='' then
                             shotsTarget=target
                             local targetName=C.try(function() return target:GetFullName() end) or tostring(target)
                             return {schema=1,phase='a',specimen={gem=nameOf(a),color=colourOf(a)},
-                                hostRendered=true,display='panel',target=targetName}
+                                hostRendered=true,display='panel',target=targetName,diagnostic=diagnostic}
                         elseif n==731 then
                             -- Phase B: selection change; specimen B through the SAME
                             -- dedicated camera and render target.
@@ -367,7 +370,7 @@ if ciOut and ciOut~='' then
                             return {schema=1,phase='cleanup',slots=status.slots,hostAttached=status.hostAttached}
                         end
                     end)
-                    if not ok then report={error=tostring(report)} end
+                    if not ok then report={error=tostring(report),diagnostic=diagnostic} end
                     local file=assert(io.open(ciOut..'/'..name,'wb'))
                     file:write(C.json(report));file:close()
                     note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
