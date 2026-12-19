@@ -445,6 +445,25 @@ public static class ALEWin {
     if($scenarios.Count -ne 3 -or @($scenarios | Where-Object {!$_.modelAgreement -or !$_.monotonic -or $_.availableGems -gt $expectedGems}).Count){throw 'Licence scenario model invariants failed'}
     $expectedAvailable=[int]($scenarios | Where-Object {$_.licence -eq $Licence}).availableGems
     Pass 'Read-only licence scenario consistency and monotonic coverage'
+    # Mineral unlock restrictions validated against genuine game state: the
+    # production auditor checks the catalogue's licence-gated 'available' set
+    # against the real supply report and the real player licence. Fabricated
+    # unlocks fail the run; the available count must match the direct scenario.
+    $cmd='304 unlockaudit'
+    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Wait-State 'Mineral unlock audit' {param($s,$expected) $s.command -eq $expected} 150 @($cmd) | Out-Null
+    $unlock=Get-Content -LiteralPath (Join-Path $out 'ui-unlock-audit.json') -Raw | ConvertFrom-Json -Depth 100
+    if($unlock.error){throw "Unlock audit failed: $($unlock.error)"}
+    $ua=$unlock.audit
+    if($unlock.playerLicence -ne $Licence){throw "Unlock audit licence mismatch: player=$($unlock.playerLicence) expected=$Licence"}
+    if($ua.licence -ne $Licence){throw "Unlock audit ran at unexpected licence $($ua.licence)"}
+    if($ua.ok -ne $true){throw "Fabricated unlocks present: $(($ua.fabricated | ConvertTo-Json -Compress))"}
+    if($ua.counts.fabricated -ne 0){throw 'Unlock audit reports fabricated unlocks'}
+    if($ua.counts.available -ne $expectedAvailable){throw "Unlock audit available=$($ua.counts.available) differs from direct scenario $expectedAvailable"}
+    if($ua.counts.available -le 0){throw 'Unlock audit found no genuinely available minerals'}
+    Write-Host "Unlock audit: available=$($ua.counts.available) eligible=$($ua.counts.eligible) fabricated=$($ua.counts.fabricated) missing=$($ua.counts.missing)"
+    if($ua.counts.missing -gt 0){Write-Warning "Unlock audit advisory: $($ua.counts.missing) eligible minerals not marked available"}
+    Pass 'Mineral unlock restrictions validated against genuine game state'
     $cmd='302 resourceprobe'
     Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
     Wait-State 'Read-only native UI resource discovery' {param($s,$expected) $s.command -eq $expected} 150 @($cmd) | Out-Null
@@ -738,6 +757,50 @@ public static class ALEWin {
     if($prCleanup.slots -ne 0 -or $prCleanup.placeholder -ne 'missing_slot'){throw 'Cleanup did not remove preview slots'}
     Write-Host ('Production preview: discovery matched='+$previewRender.discovery.matched+' rendering='+$prRendering.command+' specimen='+$prRendering.specimen.gem+' cleanup='+$prCleanup.placeholder)
     Pass 'Production private preview pipeline validated: gemstone rendering, selection change, cleanup'
+    # Actual private 3D rendering, proven by screenshot comparison. Specimen A
+    # renders through the slot's dedicated native capture (SceneCapture2D + its
+    # own render target) and is displayed on a mod-owned UMG panel; specimen B
+    # re-renders through the SAME dedicated target; the two captures must differ
+    # (specimen-specific pixels) and be non-blank. The game's shared RT_ShowItem
+    # is never bound; the fixture is recovered at the end of the run.
+    $shotsA=Invoke-PreviewCommand 730 'previewshots'
+    if($shotsA.phase -ne 'a' -or $shotsA.hostRendered -ne $true){throw "Preview shot phase A incomplete: $($shotsA | ConvertTo-Json -Compress -Depth 6)"}
+    if(!$shotsA.target){throw 'Phase A did not expose a dedicated native render target'}
+    Write-Host "Preview shot A: specimen=$($shotsA.specimen.gem) target=$($shotsA.target)"
+    Start-Sleep -Seconds 5
+    Shot 'preview-native-a'
+    $shotsB=Invoke-PreviewCommand 731 'previewshots'
+    if($shotsB.phase -ne 'b' -or $shotsB.hostRendered -ne $true -or $shotsB.retained -ne $true){throw "Preview shot phase B incomplete: $($shotsB | ConvertTo-Json -Compress -Depth 6)"}
+    if($shotsB.specimen.gem -eq $shotsA.specimen.gem){throw 'Phase B rendered the same specimen as phase A'}
+    Write-Host "Preview shot B: specimen=$($shotsB.specimen.gem) retained=$($shotsB.retained)"
+    Start-Sleep -Seconds 5
+    Shot 'preview-native-b'
+    $shotsClose=Invoke-PreviewCommand 732 'previewshots'
+    if($shotsClose.phase -ne 'cleanup' -or $shotsClose.slots -ne 0){throw "Preview shot cleanup failed: $($shotsClose | ConvertTo-Json -Compress -Depth 6)"}
+    # Screenshot comparison: the two captures must differ inside the dedicated
+    # render-target image region (x 0.32-0.68, y 0.19-0.62 of the client),
+    # proving the render is specimen-specific rather than a static placeholder.
+    # Label text and panel chrome are excluded so only rendered pixels count.
+    $imgA=[Drawing.Bitmap]::new((Join-Path $out 'preview-native-a.png'))
+    $imgB=[Drawing.Bitmap]::new((Join-Path $out 'preview-native-b.png'))
+    try {
+        if($imgA.Width -ne 1280 -or $imgA.Height -ne 800 -or $imgB.Width -ne 1280 -or $imgB.Height -ne 800){throw 'Preview comparison captures must be 1280x800'}
+        $x0=[int]($imgA.Width*0.33);$x1=[int]($imgA.Width*0.67)
+        $y0=[int]($imgA.Height*0.20);$y1=[int]($imgA.Height*0.61)
+        $different=0;$sampled=0
+        for($x=$x0;$x -lt $x1;$x+=7){for($y=$y0;$y -lt $y1;$y+=7){
+            $sampled++
+            if($imgA.GetPixel($x,$y).ToArgb() -ne $imgB.GetPixel($x,$y).ToArgb()){$different++}
+        }}
+        $fraction=$different/$sampled
+        [ordered]@{candidate=$expectedCandidate;specimenA=$shotsA.specimen.gem;specimenB=$shotsB.specimen.gem;
+            targetA=$shotsA.target;targetB=$shotsB.target;region='image-only';
+            sampledPixels=$sampled;differentPixels=$different;
+            differenceFraction=[Math]::Round($fraction,4)} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'ui-preview-comparison.json')
+        Write-Host "Preview screenshot comparison (image region): $different/$sampled sampled pixels differ ($([Math]::Round($fraction*100,2))%)"
+        if($fraction -lt 0.005){throw 'Preview captures are pixel-identical in the render region; the private 3D render is not visibly specimen-specific'}
+        Pass 'Private 3D preview screenshot comparison verified'
+    } finally {$imgA.Dispose();$imgB.Dispose()}
 } catch {
     Write-Warning $_.Exception.Message
     if ($script:gameProcess) { try { Shot 'failure' } catch { Write-Warning "Failure screenshot unavailable: $_" } }

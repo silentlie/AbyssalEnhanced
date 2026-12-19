@@ -17,6 +17,42 @@ if ciOut and ciOut~='' then
     local lastPC,licence,level,lastCommand=nil,nil,nil,''
     local specimen=require('ale_ci_specimen')
     local frame,previous
+    -- Private preview shot state (previewshots verb): the temporary mod-owned
+    -- UMG panel displaying the slot's dedicated native render target, and the
+    -- target itself, so phase B proves the dedicated target survives selection.
+    local shotsRoot,shotsTarget=nil,nil
+    local function buildShotPanel(pc,target,label)
+        local V=require('ale_widgets')
+        local Theme=require('ale_theme')
+        local lib=V.find('Default__WidgetBlueprintLibrary')
+        local root=lib:Create(pc,V.find('UserWidget'),pc)
+        assert(C.valid(root),'Temporary preview root unavailable')
+        local s={root=root,tree=StaticConstructObject(V.find('WidgetTree'),root)}
+        assert(C.valid(s.tree),'Preview tree unavailable')
+        root.WidgetTree=s.tree
+        s.canvas=V.create(s,'CanvasPanel'); s.tree.RootWidget=s.canvas
+        V.panel(s,0.05,0.05,0.95,0.95,Theme.panel)
+        V.place(s,V.text(s,'Private 3D preview | dedicated native capture | CI evidence',Theme.accent,22),0.07,0.07,0.93,0.13)
+        local img=V.create(s,'Image')
+        -- Bind the slot's DEDICATED render target (never the game's shared
+        -- RT_ShowItem) to the image: production SetBrushFromTexture path first,
+        -- explicit Slate brush resource second. No other display path is used.
+        local display=nil
+        if pcall(function() img:SetBrushFromTexture(target) end) then display='SetBrushFromTexture' end
+        if not display and pcall(function()
+            local brush=img.Brush
+            brush.ResourceObject=target
+            brush.DrawAs=3 -- ESlateBrushDrawType.Image
+            img:SetBrush(brush)
+        end) then display='brush.ResourceObject' end
+        assert(display,'dedicated render target could not bind to a UMG image')
+        V.place(s,img,0.32,0.19,0.68,0.62)
+        V.place(s,V.text(s,label,Theme.text,16),0.07,0.66,0.93,0.73)
+        root:SetVisibility(3)
+        root:AddToViewport(1200)
+        assert(root:IsInViewport(),'Preview root not in viewport')
+        return root,display
+    end
     local gate=specimen.new(function(value) frame=value end)
     local tick=0
     local function pollCI()
@@ -130,6 +166,29 @@ if ciOut and ciOut~='' then
                         file:write(C.json({error=tostring(e)})); file:close()
                         note('COMMAND_ERROR '..line..' '..tostring(e))
                     end
+                elseif sequence and verb=='unlockaudit' then
+                    assert(type(licence)=='number','Unlock audit requires workshop')
+                    lastCommand=line
+                    -- Validate the catalogue's licence-gated 'available' set with
+                    -- the production auditor against GENUINE game state: the real
+                    -- supply report and the real player licence. Read-only; the
+                    -- honest fabricated/missing counters travel in the report.
+                    local name='ui-unlock-audit.json'
+                    local ok,report=pcall(function()
+                        local cat=R.catalogue()
+                        local rows=(cat and cat.minerals) or {}
+                        local sources=T.sources()
+                        local player=T.player()
+                        local Audit=require('ale_unlock_audit')
+                        local result=Audit.audit(rows,licence,sources)
+                        assert(type(result)=='table' and type(result.ok)=='boolean','Unlock audit returned an invalid result')
+                        assert(result.counts,'Unlock audit returned no counters')
+                        return {schema=1,licence=licence,playerLicence=player.licenseLevel,rows=#rows,audit=result}
+                    end)
+                    if not ok then report={error=tostring(report)} end
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
                 elseif sequence and (verb=='previewscan' or verb=='previewopen' or verb=='previewclose') then
                     assert(type(licence)=='number','Item preview probe requires workshop')
                     lastCommand=line
@@ -197,6 +256,82 @@ if ciOut and ciOut~='' then
                             rendering={slot='ci-render',command=cmd.command,camera=cmd.camera,renderTarget=cmd.renderTarget,specimen=cmd.specimen},
                             selectionChange={slot='ci-render',specimen=changed.specimen,cameraRetained=cameraRetained,targetRetained=targetRetained},
                             cleanup={slots=status.slots,placeholder=after.reason}}
+                    end)
+                    if not ok then report={error=tostring(report)} end
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
+                elseif sequence and verb=='previewshots' then
+                    assert(type(licence)=='number','Private preview shots require workshop')
+                    lastCommand=line
+                    -- Actual private 3D rendering, proven by screenshot comparison:
+                    -- phase A renders specimen A through the slot's dedicated native
+                    -- capture and displays the dedicated target on a mod-owned panel;
+                    -- phase B re-renders specimen B through the SAME dedicated target
+                    -- (selection change); cleanup removes every resource. The harness
+                    -- compares the two captures: they must differ (specimen-specific)
+                    -- and be non-blank. Never binds the game's shared RT_ShowItem.
+                    local name='ui-preview-'..sequence..'.json'
+                    local n=tonumber(sequence)
+                    local ok,report=pcall(function()
+                        local P=require('ale_preview').default()
+                        local cat=R.catalogue()
+                        local minerals=(cat and cat.minerals) or {}
+                        local function nameOf(row) return row.MineralName or row.name or row.id end
+                        local function colourOf(row)
+                            if type(row)=='table' and type(row.Color)=='table' and type(row.Color.R)=='number' then
+                                return {R=row.Color.R,G=row.Color.G,B=row.Color.B,A=1}
+                            end
+                            return {R=0.35,G=0.35,B=0.35,A=1}
+                        end
+                        if n==730 then
+                            -- Phase A: fresh pipeline; specimen A through native host.
+                            -- reset() detaches the native host; default()'s ensureHost
+                            -- re-attaches it, so re-fetch the instance after resetting.
+                            P.reset()
+                            P=require('ale_preview').default()
+                            assert(P.status().hostAttached,'native preview host unavailable')
+                            assert(#minerals>=2,'Private preview shots need at least two minerals')
+                            local a=minerals[1]
+                            assert(P.claim('ci-shots','ci://preview-shots',{gem=nameOf(a),color=colourOf(a)})==true,'shot slot claim failed')
+                            local cmd=P.render3d('ci-shots')
+                            local evidence={command=cmd.command,hostRendered=cmd.hostRendered,hostError=cmd.hostError,reason=cmd.reason}
+                            assert(cmd.command=='draw3d' and cmd.hostRendered==true,
+                                'native host did not render specimen A: '..tostring(evidence.hostError or evidence.reason or cmd.command))
+                            local target=P.nativeTarget('ci-shots')
+                            assert(target,'slot has no dedicated native render target')
+                            local label='specimen A: '..tostring(nameOf(a))
+                            shotsRoot=buildShotPanel(pc,target,label)
+                            shotsTarget=target
+                            local targetName=C.try(function() return target:GetFullName() end) or tostring(target)
+                            return {schema=1,phase='a',specimen={gem=nameOf(a),color=colourOf(a)},
+                                hostRendered=true,display='panel',target=targetName}
+                        elseif n==731 then
+                            -- Phase B: selection change; specimen B through the SAME
+                            -- dedicated camera and render target.
+                            local b=minerals[2]
+                            assert(P.claim('ci-shots','ci://preview-shots',{gem=nameOf(b),color=colourOf(b)})==true,'selection-change claim failed')
+                            local cmd=P.render3d('ci-shots',{gem=nameOf(b),color=colourOf(b)})
+                            local evidence={command=cmd.command,hostRendered=cmd.hostRendered,hostError=cmd.hostError,reason=cmd.reason}
+                            assert(cmd.command=='draw3d' and cmd.hostRendered==true,
+                                'native host did not re-render specimen B: '..tostring(evidence.hostError or evidence.reason or cmd.command))
+                            local target=P.nativeTarget('ci-shots')
+                            assert(target==shotsTarget,'selection change replaced the dedicated render target')
+                            local targetName=C.try(function() return target:GetFullName() end) or tostring(target)
+                            return {schema=1,phase='b',specimen={gem=nameOf(b),color=colourOf(b)},
+                                hostRendered=true,retained=true,target=targetName}
+                        else
+                            -- Cleanup: panel removed, every slot released.
+                            if shotsRoot and C.valid(shotsRoot) then
+                                shotsRoot:RemoveFromParent()
+                                assert(not shotsRoot:IsInViewport(),'preview panel remained attached')
+                            end
+                            shotsRoot,shotsTarget=nil,nil
+                            P.reset()
+                            local status=P.status()
+                            assert(status.slots==0,'cleanup left preview slots behind')
+                            return {schema=1,phase='cleanup',slots=status.slots,hostAttached=status.hostAttached}
+                        end
                     end)
                     if not ok then report={error=tostring(report)} end
                     local file=assert(io.open(ciOut..'/'..name,'wb'))
