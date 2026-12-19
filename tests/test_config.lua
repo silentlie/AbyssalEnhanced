@@ -6,7 +6,25 @@ local decoded=assert(Config.decode(C.json(p)))
 assert(decoded.rememberFilters and not decoded.defaultLicenceOnly)
 assert(not Config.decode('{"schema":2}'))
 assert(not Config.decode('{"defaultLicenceOnly":true,"rememberFilters":no,"schema":1}'))
-local path=os.tmpname()
+-- Pick a writable scratch path without os.tmpname()'s drive-root trap on
+-- Windows MinGW builds: prefer TMP/TEMP/TMPDIR, then os.tmpname(), then cwd.
+-- Probe with 'wb' to match Config.saveTo's own write mode.
+local function scratchPath()
+    local candidates={}
+    local dir=os.getenv('TMP') or os.getenv('TEMP') or os.getenv('TMPDIR')
+    if type(dir)=='string' and dir~='' then
+        if dir:sub(-1)~='/' and dir:sub(-1)~='\\' then dir=dir..'/' end
+        candidates[#candidates+1]=dir..'ae-config-test-'..tostring(os.time())..'.tmp'
+    end
+    candidates[#candidates+1]=os.tmpname()
+    candidates[#candidates+1]='ae-config-test-'..tostring(os.time())..'.tmp'
+    for _,path in ipairs(candidates) do
+        local f=io.open(path,'wb')
+        if f then f:close(); os.remove(path); return path end
+    end
+    error('Config test: no writable scratch path')
+end
+local path=scratchPath()
 os.remove(path)
 assert(Config.saveTo(path,p))
 p.defaultLicenceOnly=true
