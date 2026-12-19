@@ -40,7 +40,7 @@ local world = stub('World', {
                 captures[#captures + 1] = comp
                 return comp
             end,
-            SetActorLocation = function() end,
+            SetActorLocation = function(self, loc) self.lastLocation = loc end,
             K2_DestroyActor = function() end
         })
         return actor
@@ -71,6 +71,10 @@ local cmd = { slot = 'slot-a', camera = { position = {x=0,y=0,z=4}, target = {x=
 assert(h.render3d(cmd) == true, 'render3d failed')
 assert(captures[1].captured == 1, 'scene not captured')
 assert(targets[1].ClearColor.R == 0.5 and targets[1].ClearColor.G == 0.1, 'specimen colour not applied')
+-- Lowercase pipeline camera descriptors are normalised to the uppercase
+-- X/Y/Z FVector fields UE4SS expects before the native call.
+local placed = h.slots['slot-a'].captureActor.lastLocation
+assert(placed and placed.X == 0 and placed.Z == 4 and placed.x == nil, 'camera vector not normalised')
 
 -- 3. Specimen-specific: a second specimen produces a different clear colour.
 assert(h.create_preview('slot-b') == true, 'second slot failed')
@@ -105,6 +109,31 @@ bad.attach({ create_preview = function() return true end,
 bad.claim('b1', 'src', { gem = 'Garnet' })
 local rb = bad.render3d('b1')
 assert(rb.command == 'draw3d' and rb.hostRendered == false and rb.hostError:find('render boom'))
+
+-- 6b. Degradation reasons survive: a host returning (nil, reason) without
+-- raising surfaces the exact reason, never a generic fallback.
+local degrading = P.new({ maxSlots = 2 })
+degrading.attach({ create_preview = function() return true end,
+                   render3d = function() return nil, 'scene capture unsupported' end })
+degrading.claim('d1', 'src', { gem = 'Diamond' })
+local rd = degrading.render3d('d1')
+assert(rd.command == 'draw3d' and rd.hostRendered == false)
+assert(rd.hostError == 'scene capture unsupported', 'reason truncated: ' .. tostring(rd.hostError))
+-- Creation reasons propagate through the claim placeholder as well.
+local nocap = P.new({ maxSlots = 2 })
+nocap.attach({ create_preview = function() return nil, 'world context unavailable' end })
+nocap.claim('d2', 'src')
+local rd2 = nocap.render3d('d2')
+assert(rd2.command == 'placeholder' and rd2.reason == 'unavailable')
+assert(rd2.detail == 'world context unavailable', 'creation reason truncated: ' .. tostring(rd2.detail))
+-- 6c. Camera placement failures are recorded honestly and never abort the capture.
+local h4 = Host.new()
+assert(h4.create_preview('slot-c') == true)
+h4.slots['slot-c'].captureActor.SetActorLocation = function() error('loc boom') end
+assert(h4.render3d({ slot = 'slot-c', camera = { position = {x=0,y=0,z=4}, target = {x=0,y=0,z=0} },
+                    specimen = { gem = 'Emerald' } }) == true, 'placement failure must not abort the capture')
+assert(h4.slots['slot-c'].placementError and h4.slots['slot-c'].placementError:find('loc boom'),
+       'placement failure not recorded: ' .. tostring(h4.slots['slot-c'].placementError))
 
 -- 7. Release is idempotent and never leaks.
 h.release('slot-a')

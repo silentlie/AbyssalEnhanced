@@ -27,9 +27,11 @@ local function valid(o)
     return C.valid(o) == true
 end
 
+-- Preserves both return values: guarded native calls degrade as (nil, reason)
+-- pairs, and the reason must survive to the caller instead of a generic guess.
 local function try(fn)
-    local ok, v = pcall(fn)
-    if ok then return v end
+    local ok, v, e = pcall(fn)
+    if ok then return v, e end
     return nil, tostring(v)
 end
 
@@ -82,6 +84,14 @@ local function specimenColour(specimen)
         end
     end
     return { R = r, G = g, B = b, A = 1 }
+end
+
+-- UE4SS converts FVector parameters from tables using the engine's uppercase
+-- field names (X/Y/Z); the pipeline's camera descriptors use lowercase x/y/z.
+-- Normalise before any native call; missing components degrade to 0.
+local function toVector(t)
+    if type(t) ~= 'table' then return nil end
+    return { X = t.X or t.x or 0, Y = t.Y or t.y or 0, Z = t.Z or t.z or 0 }
 end
 
 function M.new(options)
@@ -176,15 +186,29 @@ function M.new(options)
         if not valid(comp) or not valid(rt) then return nil, 'native preview resources invalid' end
         slot.specimen = cmd.specimen or slot.specimen
         local colour = specimenColour(cmd.specimen or slot.specimen)
+        slot.placementError = nil
         local ok, err = try(function()
             -- Aim the dedicated camera at the slot target from the pipeline descriptor.
+            -- Placement is best-effort and honestly recorded on the slot; the capture
+            -- itself is mandatory. Descriptor vectors use lowercase x/y/z and are
+            -- normalised to UE4SS's uppercase X/Y/Z FVector form before the call.
             local camera = cmd.camera
-            if type(camera) == 'table' and type(camera.position) == 'table' and type(camera.target) == 'table' then
-                if hasMethod(slot.captureActor, 'SetActorLocation') then
-                    slot.captureActor:SetActorLocation(camera.position)
+            if type(camera) == 'table' then
+                local pos = toVector(camera.position)
+                local aim = toVector(camera.target)
+                if pos and hasMethod(slot.captureActor, 'SetActorLocation') then
+                    local lok, lerr = try(function()
+                        slot.captureActor:SetActorLocation(pos)
+                        return true
+                    end)
+                    if not lok then slot.placementError = 'SetActorLocation: ' .. tostring(lerr) end
                 end
-                if type(comp.SetActorEyesViewPoint) == 'function' then
-                    comp:SetActorEyesViewPoint(camera.target, camera.target)
+                if aim and hasMethod(comp, 'SetActorEyesViewPoint') then
+                    local eok, eerr = try(function()
+                        comp:SetActorEyesViewPoint(aim, aim)
+                        return true
+                    end)
+                    if not eok then slot.placementError = 'SetActorEyesViewPoint: ' .. tostring(eerr) end
                 end
             end
             -- Re-tint this slot's dedicated render target with the specimen's display
