@@ -331,12 +331,24 @@ local function scan(items,page)
 end
 -- Apply style to the mod-owned widget before the underlying Slate widget is built.
 -- Optional APIs are not allowed to break the established UI.
-local function inputStyle(w)
+local function inputStyle(w,s)
     local ok=pcall(function()
         local style=w.WidgetStyle
         style.ForegroundColor=Theme.slate(Theme.ink)
         style.FocusedForegroundColor=Theme.slate(Theme.ink)
         style.ReadOnlyForegroundColor=Theme.slate(Theme.ink)
+        -- EditableTextBox owns its font in the reflected style, not as a TextBlock property.
+        pcall(function()
+            local fontInfo=style.Font
+            local font=Resources.resolveFont(s,'body')
+            fontInfo.Size=16
+            if font then fontInfo.FontObject=font end
+            -- Use the reflected style mutator instead of assigning a nested struct field.
+            style:SetFont(fontInfo)
+        end)
+        pcall(function()
+            if style.HintColor~=nil then style.HintColor=Theme.slate(Theme.paperMuted) end
+        end)
         w:SetWidgetStyle(style)
     end)
     -- Older UE4SS/UMG builds may only expose the foreground property.

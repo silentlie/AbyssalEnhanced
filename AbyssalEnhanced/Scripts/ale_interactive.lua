@@ -24,7 +24,8 @@ local function detailMode(s,mode)
 end
 local function gemPreviewColour(s,colour)
     local base={R=math.max(0,colour.R*0.48),G=math.max(0,colour.G*0.48),B=math.max(0,colour.B*0.48),A=1}
-    pcall(function() s.swatch:SetBrushColor(base) end)
+    -- Tint the circular native sphere itself; a square Border swatch made the
+    -- preview look like a flat colour tile rather than a faceted specimen.
     if s.gemBase then pcall(function() s.gemBase:SetColorAndOpacity(base) end) end
     if s.gemSymbol then pcall(function() s.gemSymbol:SetColorAndOpacity(colour) end) end
 end
@@ -198,7 +199,7 @@ function M.open(rows,mods,licence,getSources)
         s.input=create(s,'EditableTextBox'); s.input:SetText(FText(s.model.query))
         s.input:SetHintText(FText('Search gemstone name'))
         -- Dark foreground on Unreal's existing light edit box; optional reflected style API.
-        if not Widgets.inputStyle(s.input) then log('Search contrast styling unavailable') end
+        if not Widgets.inputStyle(s.input,s) then log('Search contrast styling unavailable') end
         place(s,s.input,0.183,0.244,0.462,0.301)
         local apply=button(s,'Search',function()
             local q=C.scalar(s.input:GetText()); assert(type(q)=='string','Text conversion failed')
@@ -241,9 +242,8 @@ function M.open(rows,mods,licence,getSources)
         -- Inspector hero uses a real colour swatch, never an invented gem thumbnail.
         Widgets.panel(s,0.689,0.195,0.765,0.305,Theme.brass)
         Widgets.panel(s,0.694,0.200,0.760,0.300,Theme.detail)
-        s.swatch=create(s,'Border'); place(s,s.swatch,0.705,0.213,0.749,0.287)
-        s.gemBase=Widgets.art(s,'sphere',0.705,0.213,0.749,0.287,0.94)
-        s.gemSymbol=Widgets.art(s,'nobleGem',0.709,0.217,0.745,0.283,0.98,{tint=Theme.iconGold})
+        s.gemBase=Widgets.art(s,'sphere',0.705,0.213,0.749,0.287,1.0)
+        s.gemSymbol=Widgets.art(s,'nobleGem',0.713,0.222,0.741,0.278,0.98,{tint=Theme.iconGold})
         Widgets.art(s,'medallion',0.690,0.195,0.765,0.305,0.76,{tint=Theme.iconGold})
         s.heroName=text(s,'Select a gemstone',Theme.accent,24)
         place(s,s.heroName,0.772,0.195,0.969,0.254)

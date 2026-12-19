@@ -14,7 +14,7 @@ end
 local function widget(kind)
     nextId=nextId+1
     local w={id=nextId,kind=kind,children={},options=C.array(),visibility=0,Font={Size=24},Brush={},
-        WidgetStyle={Normal={},Hovered={},Pressed={},Disabled={},ComboButtonStyle={ButtonStyle={Normal={},Hovered={},Pressed={}}}},Background={},ItemStyle={},index=0,value='',IsValid=function() return true end}
+        WidgetStyle={Normal={},Hovered={},Pressed={},Disabled={},Font={Size=24},SetFont=function(self,v) self.Font=v end,ComboButtonStyle={ButtonStyle={Normal={},Hovered={},Pressed={}}}},Background={},ItemStyle={},index=0,value='',IsValid=function() return true end}
     function w:SetText(v) self.value=v end
     function w:GetText() return self.value end
     function w:SetHintText(v) self.hint=v end
@@ -110,8 +110,12 @@ local function serial(w)
     end
     local texture=w.Brush and w.Brush.ResourceObject
     local fontObject=w.Font and w.Font.FontObject
+    local inputFont=w.WidgetStyle and w.WidgetStyle.Font
+    local inputFontObject=inputFont and inputFont.FontObject
     return {id=w.id,kind=w.kind,text=w.value,hint=w.hint,anchors=w.anchors,offsets=w.offsets,
-        tooltip=w.tooltip,font=w.Font.Size,fontPath=type(fontObject)=='table' and fontObject.ObjectPath or nil,letterSpacing=w.Font.LetterSpacing,colour=w.colour,background=w.background,wrap=w.wrap,align=w.align,justify=w.justify,fill=w.fill,padding=w.padding,overflow=w.overflow,opacity=w.opacity,
+        tooltip=w.tooltip,font=w.Font.Size,fontPath=type(fontObject)=='table' and fontObject.ObjectPath or nil,
+        inputFontSize=inputFont and inputFont.Size,inputFontPath=type(inputFontObject)=='table' and inputFontObject.ObjectPath or nil,
+        letterSpacing=w.Font.LetterSpacing,colour=w.colour,background=w.background,wrap=w.wrap,align=w.align,justify=w.justify,fill=w.fill,padding=w.padding,overflow=w.overflow,opacity=w.opacity,
         visibility=w.visibility,widthOverride=w.widthOverride,heightOverride=w.heightOverride,angle=w.angle,texturePath=type(texture)=='table' and texture.ObjectPath or nil,
         brush=brush,options=w.options,index=w.index,children=children,scrollReset=w.scrollReset}
 end

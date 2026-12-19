@@ -19,7 +19,7 @@ def label(node):
     child = node["children"][0]
     if child["kind"] == "HorizontalBox":
         return " | ".join(c["text"] for c in child["children"] if c["kind"] == "TextBlock" and c["text"])
-    return child["text"]
+    return child.get("text") or node.get("tooltip", "")
 
 def click(sim, text):
     node = next(n for n in nodes(sim) if n["kind"] == "Button" and label(n) == text)

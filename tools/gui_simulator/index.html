@@ -77,11 +77,18 @@ function make(w){
     if(child?.kind==='HorizontalBox'){
       el.append(make(child));
       el.setAttribute('aria-label',child.children.filter(c=>c.kind==='TextBlock'&&c.text).map(c=>c.text).join(' | '));
-    }else{el.textContent=child?.text||'Button';if(child?.colour)el.style.color=cssColour(child.colour)}
+    }else{
+      el.textContent=child?.text||'';
+      if(!child?.text && w.tooltip)el.setAttribute('aria-label',w.tooltip);
+      else if(!child?.text)el.setAttribute('aria-label','Button');
+      if(child?.colour)el.style.color=cssColour(child.colour)
+    }
     el.onclick=()=>act({action:'click',id:w.id});
   }else if(w.kind==='EditableTextBox'){
     el=document.createElement('input');el.type='text';el.value=edits.get(w.id)?.value??w.text??'';el.placeholder=w.hint||'';
     el.setAttribute('aria-label',w.hint||'Text input');
+    if(w.inputFontSize)el.style.fontSize=Math.max(12,w.inputFontSize*.85)+'px';
+    if(w.inputFontPath)el.style.fontFamily="Georgia,'Times New Roman',serif";
     el.oninput=()=>{const edit={value:el.value};edits.set(w.id,edit);pending.set(w.id,edit);clearTimeout(typingTimer);typingTimer=setTimeout(flush,220)};
     el.onchange=flush;el.onkeydown=e=>{if(e.key==='Enter')flush()};
   }else if(w.kind==='Image'){

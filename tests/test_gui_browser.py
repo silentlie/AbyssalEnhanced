@@ -44,7 +44,7 @@ def main():
                     page.screenshot(path=str(out / f"{width}x{height}-{name}.png"))
                 see("ABYSSAL ENHANCED")
                 # Reset session state before each viewport.
-                if not button("> Catalogue").count():
+                if not button("Catalogue").count():
                     button("Catalogue").click()
                 button("Reset").click()
                 see("12 results")
@@ -63,6 +63,7 @@ def main():
                         };
                     }""")
                     field = page.get_by_role("textbox", name="Search gemstone name")
+                    assert float(field.evaluate("(e)=>parseFloat(getComputedStyle(e).fontSize)")) <= 16
                     field.fill("am"); field.press("Enter")
                     page.wait_for_function("window.editGates.length === 1")
                     field.fill("amethyst"); field.press("Enter")
@@ -80,7 +81,7 @@ def main():
                 header = page.locator("#canvas > [data-kind=HorizontalBox]")
                 expect(header).to_contain_text("Mineral")
                 expect(header).to_contain_text("Colour")
-                nb = button("> Catalogue").bounding_box()
+                nb = button("Catalogue").bounding_box()
                 assert nb and nb['x'] + nb['width'] < header.bounding_box()['x'], 'Sidebar overlaps workspace'
                 listing = page.locator(".scroll").first
                 hb, lb = header.bounding_box(), listing.bounding_box()

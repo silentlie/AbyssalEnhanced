@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory() as td:
     text='package.path='+lua(str(scripts/'?.lua')+';')+'..package.path\n'
     text+='dofile('+lua(str(root/'tests/test_core.lua'))+')\n'
     # Compile all modules, then mock the startup and console paths without Unreal.
-    text+='for _,f in ipairs({"main.lua","ale_ui.lua","ale_runtime.lua","ale_core.lua","ale_discovery.lua"}) do assert(loadfile('+lua(str(scripts)+'/')+'..f)) end\n'
+    text+='for _,f in ipairs({"main.lua","ale_ui.lua","ale_runtime.lua","ale_core.lua","ale_discovery.lua","ale_ui_audit.lua"}) do assert(loadfile('+lua(str(scripts)+'/')+'..f)) end\n'
     for name,path in [('minerals',mineral),('modifiers',modifier)]: text+='local '+name+'='+lua(json.loads(path.read_text(encoding='utf-8-sig'))[0]['Rows'])+'\n'
     text+='''
 local function dt(rows)
