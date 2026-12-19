@@ -60,6 +60,7 @@ ale_help                 Show commands
 ale_status               Show current read status
 ale_export               Refresh tables, write JSON snapshot
 ale_discover             Dump loaded game object/class metadata (may hitch)
+ale_ui_audit              Inventory loaded UI assets and widget metadata (read-only; may hitch)
 ale_sources              Export loaded merchant supply lines and ore references
 ale_player               Read workshop licence and quest array diagnostics
 ale_where <gem>          Find pool candidates within your current licence
@@ -158,6 +159,12 @@ commands.ale_requests=function(_,o) local d=require('ale_live').requests(); emit
 commands.ale_inventory=function(_,o) local d=require('ale_live').inventory(); emit('Inventory: '..R.write('runtime-inventory',d),o) end
 commands.ale_facets=function(_,o) local d=require('ale_live').facets(); emit('Facets: '..R.write('runtime-facets',d),o) end
 commands.ale_tools=function(_,o) local d=require('ale_live').tools(); emit('Tools: '..R.write('runtime-tools',d),o) end
+commands.ale_ui_audit=function(_,o)
+    local d=require('ale_ui_audit').scan()
+    local path=R.write('runtime-ui-audit',d)
+    emit('Native UI audit: '..#d.widgets..' widget blueprints | '..#d.candidates..' related assets | '..d.visited..' visited objects | '..path..' (metadata only; no widgets instantiated)',o)
+    return path
+end
 commands.ale_native_colour=function(a,o)
     assert(a[3]=='confirm','Experimental native struct call: ale_native_colour <record> <condition> confirm. Save first. Not full request matching.')
     local d=require('ale_live').nativeColour(tonumber(a[1]),tonumber(a[2]))
