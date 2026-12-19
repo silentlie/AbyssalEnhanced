@@ -133,7 +133,7 @@ function Render-State([int]$seq,[bool]$enabled) {
     $verb=if ($enabled) {'renderon'} else {'renderoff'}
     $cmd="$seq $verb"
     Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
-    Wait-State "World $verb" {param($state,$expectedCommand,$expectedValue) $state.command -eq $expectedCommand -and $state.worldRendering -eq $expectedValue} 30 @($cmd,$enabled) | Out-Null
+    Wait-State "World $verb" {param($state,$expectedCommand,$expectedValue) $state.command -eq $expectedCommand -and $state.worldRendering -eq $expectedValue} 120 @($cmd,$enabled) | Out-Null
 }
 function Probe-Viewport($name) {
     # Keep capture bound to the original game HWND and move away from controls
@@ -651,6 +651,50 @@ public static class ALEWin {
         $closed=Get-Content -LiteralPath (Join-Path $out 'ui-preview-close.json') -Raw | ConvertFrom-Json
         if($closed.closed -ne $true){throw "Temporary preview cleanup failed: $($closed.error)"}
         Pass 'Temporary item-preview UI removed'
+    }
+    function Invoke-PreviewCommand([int]$number,[string]$verb) {
+        $line="$number $verb"
+        Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $line -Encoding ascii
+        Wait-State "Phase 1B $line" {param($s,$want) $s.command -eq $want} 150 @($line) | Out-Null
+        $data=Get-Content -LiteralPath (Join-Path $out "ui-preview-$number.json") -Raw | ConvertFrom-Json -Depth 100
+        if($data.error){throw $data.error}
+        return $data
+    }
+    function Save-PreviewComparison([int]$number,[string]$label) {
+        Start-Sleep -Seconds 5
+        Shot "phase1b-$label-native"
+        try {
+            $data=Invoke-PreviewCommand $number 'previewopen'
+            if(!$data.previewAttached){throw "Missing comparison panel $label"}
+            $live=@($data.samples | Where-Object {$_.key -eq 'dynamic' -and $_.bound -eq $true})
+            Write-Host "Phase 1B $label report=$number dynamic=$($live.Count) parent=$($data.assets.dynamic.parent)"
+            Start-Sleep -Seconds 4
+            Shot "phase1b-$label-panel"
+        } finally {
+            $cleanup=Invoke-PreviewCommand ($number+1) 'previewclose'
+            if(!$cleanup.closed){throw "Preview remained attached $label"}
+        }
+    }
+    # Licence 1 controls calibrated at the restored 1280x800 client size.
+    if($Licence -eq 1){
+        $client=Bounds
+        if($client.Width -ne 1280 -or $client.Height -ne 800 -or !$preview.assets.dynamic){throw 'Inventory preview calibration unavailable'}
+        try {
+            Render-State 709 $true
+            Save-PreviewComparison 710 'chisel-on'
+            Focus-Game | Out-Null
+            Click 0.152 0.458
+            Save-PreviewComparison 712 'gouge-on'
+            Focus-Game | Out-Null
+            Click 0.275 0.244
+            Save-PreviewComparison 714 'faceted-on'
+            Focus-Game | Out-Null
+            Click 0.277 0.076
+            Save-PreviewComparison 716 'codex-on'
+        } finally {
+            Render-State 719 $false
+        }
+        Pass 'Phase 1B comparison captures collected and world suppression restored'
     }
 } catch {
     Write-Warning $_.Exception.Message

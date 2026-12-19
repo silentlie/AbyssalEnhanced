@@ -132,6 +132,7 @@ if ciOut and ciOut~='' then
                     lastCommand=line
                     local name=verb=='previewscan' and 'ui-preview-baseline.json' or
                         (verb=='previewopen' and 'ui-preview-probe.json' or 'ui-preview-close.json')
+                    if tonumber(sequence)>=710 then name='ui-preview-'..sequence..'.json' end
                     local ok,report=pcall(function()
                         local trace=require('ale_ci_preview_trace')
                         if verb=='previewscan' then return trace.scan()

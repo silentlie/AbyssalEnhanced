@@ -54,6 +54,14 @@ function M.scan(enumerate)
         if kind=='Image' and (name:match('[%.:]Image_ItemShow$') or
             name:match('[%.:]Image_CodexItem_ItemShow$') or name:match('[%.:]Image_CodexItem_Texture$')) then
             local brush=C.get(o,'Brush')
+            local resource=C.unwrap(C.get(brush,'ResourceObject'))
+            local path=full(resource)
+            if path and path:match('^MaterialInstanceDynamic ') and name:find('/Engine/Transient',1,true)
+                and C.try(function() return o:IsVisible() end)==true
+                and (name:find('WBP_CharacterPage_Inventory_',1,true) or name:find('WBP_CharacterPage_Codex_',1,true)) then
+                refs.dynamic=resource
+                report.assets.dynamic=materialInfo(resource,path)
+            end
             report.consumers[#report.consumers+1]={name=name,owner=owner(o),
                 brushResource=getName(brush,'ResourceObject'),
                 visibility=C.scalar(C.try(function() return o:GetVisibility() end)),
@@ -105,10 +113,10 @@ function M.open(pc)
         V.place(s,V.text(s,'Item preview feasibility | CI experiment',Theme.accent,24),0.07,0.07,0.93,0.13)
         V.place(s,V.text(s,'Reference only; game-owned producer and materials unchanged.',Theme.text,16),0.07,0.13,0.93,0.19)
         -- Each tile has an identical dark background; the unbound tile is a visual control.
-        for i,key in ipairs({'plain','codex','target','control'}) do
-            local x=0.075+(i-1)*0.215
-            V.panel(s,x,0.25,x+0.20,0.58,Theme.detail)
-            local sample={key=key,available=refs[key]~=nil,expected=candidates[key]}
+        for i,key in ipairs({'plain','codex','target','dynamic','control'}) do
+            local x=0.06+(i-1)*0.177
+            V.panel(s,x,0.25,x+0.17,0.58,Theme.detail)
+            local sample={key=key,available=refs[key]~=nil,expected=candidates[key] or full(refs[key])}
             if refs[key] then
                 local img
                 local success,failure=pcall(function()
@@ -124,8 +132,8 @@ function M.open(pc)
                         img:SetBrushFromMaterial(refs[key])
                     end
                     sample.resource=getName(C.get(img,'Brush'),'ResourceObject')
-                    assert(sample.resource==candidates[key],'Brush reference mismatch')
-                    V.place(s,img,x+0.008,0.26,x+0.192,0.57)
+                    assert(sample.resource==sample.expected,'Brush reference mismatch')
+                    V.place(s,img,x+0.008,0.29,x+0.162,0.54)
                 end)
                 sample.bound=success
                 if not success then
@@ -134,7 +142,7 @@ function M.open(pc)
                 end
             else sample.bound=false end
             report.samples[#report.samples+1]=sample
-            V.place(s,V.text(s,key..(sample.bound and ' | bound' or ' | not bound'),Theme.text,16),x,0.59,x+0.20,0.66)
+            V.place(s,V.text(s,key,Theme.text,16),x,0.59,x+0.17,0.66)
         end
         V.place(s,V.text(s,'Binding does not establish that the render target contains a current item.',Theme.text,16),0.07,0.75,0.93,0.86)
         root:SetVisibility(3)

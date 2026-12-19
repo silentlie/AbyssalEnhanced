@@ -35,4 +35,13 @@ assert(C.json(report):find('"producers":%['),'Report must be serializable')
 -- Missing resources are explicit, not a successful producer/consumer link.
 local empty=Trace.scan(function(cb) cb(wrong); cb(unrelated) end)
 assert(#empty.producers==0 and #empty.consumers==0 and empty.assets.target==nil)
+local mid=obj('MaterialInstanceDynamic /Engine/Transient.MID',{Parent=plain})
+local function image(visible)
+    return obj('Image /Engine/Transient.WBP_CharacterPage_Inventory_1.WidgetTree.Image_ItemShow',
+        {Brush={ResourceObject=mid},IsVisible=function() return visible end})
+end
+local live,links=Trace.scan(function(cb) cb(image(true)) end)
+assert(links.dynamic==mid and live.assets.dynamic.parent==plain:GetFullName())
+local hidden,unused=Trace.scan(function(cb) cb(image(false)) end)
+assert(not unused.dynamic and not hidden.assets.dynamic)
 print('PASS native preview trace exact links, absent resources, and read-only behavior')
