@@ -664,6 +664,17 @@ public static class ALEWin {
         if($data.error){throw $data.error}
         return $data
     }
+    function Select-PreviewControl([double]$x,[double]$y) {
+        $area=Bounds
+        [ALEWin]::SetCursorPos(($area.Left+[int]($area.Width*$x)),($area.Top+[int]($area.Height*$y))) | Out-Null
+        Start-Sleep -Milliseconds 2200
+        Focus-Game | Out-Null
+        [ALEWin]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+        try { Start-Sleep -Milliseconds 1600 }
+        finally { [ALEWin]::mouse_event(4,0,0,0,[UIntPtr]::Zero) }
+        Start-Sleep -Seconds 2
+        [ALEWin]::SetCursorPos(($area.Left+30),($area.Top+120)) | Out-Null
+    }
     function Save-PreviewComparison([int]$number,[string]$label) {
         Start-Sleep -Seconds 5
         Shot "phase1b-$label-native"
@@ -687,14 +698,19 @@ public static class ALEWin {
             Render-State 709 $true
             Save-PreviewComparison 710 'chisel-on'
             Focus-Game | Out-Null
-            Click 0.152 0.458
+            Select-PreviewControl 0.152 0.458
             Save-PreviewComparison 712 'gouge-on'
             Focus-Game | Out-Null
-            Click 0.275 0.244
+            Select-PreviewControl 0.275 0.244
             Save-PreviewComparison 714 'faceted-on'
             Focus-Game | Out-Null
-            Click 0.277 0.076
+            Select-PreviewControl 0.277 0.076
             Save-PreviewComparison 716 'codex-on'
+            # Mineral Codex left-side categories, calibrated from run 50427427958.
+            Select-PreviewControl 0.185 0.587
+            Save-PreviewComparison 720 'diamond-on'
+            Select-PreviewControl 0.185 0.541
+            Save-PreviewComparison 722 'crystal-on'
         } finally {
             Render-State 719 $false
         }
