@@ -139,6 +139,13 @@ function M.new(limits)
     function P.renderTarget(id)
         local s=slots[id]; return s and s.renderTarget or nil
     end
+    -- The slot's dedicated NATIVE render target (the UE object the host owns),
+    -- for binding to a UMG image. Nil when no native host is attached or the
+    -- slot has no native resources; the game's shared target is never returned.
+    function P.nativeTarget(id)
+        if not host or type(host.target)~='function' then return nil end
+        return host.target(id)
+    end
     function P.aim(id,target)
         local s=slots[id]
         if not s then return nil,'missing_slot' end
@@ -234,8 +241,19 @@ function M.new(limits)
 end
 
 local default=nil
+-- Attach the native render host to the default pipeline. The host owns its own
+-- dedicated capture resources and degrades honestly when a capability is
+-- missing, so attachment is safe; it is only wired when the engine surface is
+-- present (never in pure-Lua tests, which build their own pipelines).
+local function ensureHost(P)
+    if P.status().hostAttached then return end
+    if type(StaticFindObject)~='function' then return end
+    local ok,Host=pcall(require,'ale_preview_host')
+    if ok and Host then P.attach(Host.new()) end
+end
 function M.default()
     if not default then default=M.new() end
+    ensureHost(default)
     return default
 end
 return M
