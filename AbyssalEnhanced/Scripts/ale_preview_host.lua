@@ -94,8 +94,11 @@ function M.new(options)
         local ctx = resolveContext(options)
         if not ctx then return nil, 'world context unavailable' end
         local rt, err = try(function()
+            -- CreateRenderTarget2D(WorldContextObject, Width, Height, Format,
+            -- ClearColor, bAutoGenerateMipMaps, bSupportUAVs) -- 7 parameters; the
+            -- trailing two booleans are required by this engine's UFunction.
             return lib:CreateRenderTarget2D(ctx, H.width, H.height, TEXTURE_TARGET_FORMAT,
-                { R = 0, G = 0, B = 0, A = 1 }, false)
+                { R = 0, G = 0, B = 0, A = 1 }, false, false)
         end)
         if not valid(rt) then return nil, err or 'render target creation failed' end
         return rt
