@@ -286,6 +286,12 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'resource-probe.lua') -Destination (Join-Path $scripts 'ale_ci_resource_probe.lua')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'resource-survey.lua') -Destination (Join-Path $scripts 'ale_ci_resource_survey.lua')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ale_ci_preview_trace.lua') -Destination $scripts
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ale_ci_specimen.lua') -Destination $scripts
+    foreach($level in @(2,3)){
+        $folder="C:\UnrealCI\Fixtures\Workshop-L$level\SaveGames"
+        $available=[bool](Get-ChildItem -LiteralPath $folder -Filter '*.sav' -Recurse -File -ErrorAction SilentlyContinue)
+        Write-Host "Additional fixture L$level present=$available"
+    }
     $main = Join-Path $scripts 'main.lua'
     $interactive = Join-Path $scripts 'ale_interactive.lua'
     $widgets = Join-Path $scripts 'ale_widgets.lua'
@@ -542,12 +548,23 @@ public static class ALEWin {
     Shot 'search-empty'
     Click-Target 'reset'
     Wait-State 'Reset non-empty search' {param($state,$total) $state.ui.query -eq '' -and $state.ui.count -eq $total} 30 @($allCount) | Out-Null
+    function Test-SpecimenBinding([string]$mineral){
+        $sample=Wait-State "Catalogue specimen $mineral" {param($s,$id)
+            $s.ui.specimen.id -eq $id -and $null -ne $s.ui.specimen.binding
+        } 30 @($mineral)
+        $binding=$sample.ui.specimen.binding
+        Write-Host ("Specimen $mineral "+($binding | ConvertTo-Json -Compress))
+        if($binding.error -or $binding.id -ne $mineral -or $sample.ui.specimen.visible -ne $false){throw "Specimen binding or safety failure $mineral"}
+        Pass "Private component verified with display withheld $mineral"
+    }
     Search-Gem 'Amethyst'
+    Test-SpecimenBinding 'Amethyst'
     Shot 'gem-hero'
     Shot '03-search'
     Click-Target 'pin'
     Wait-State 'Pin selected gem' {param($s) $s.ui.pinned -ne '' -and $s.ui.pinned -eq $s.ui.selected} | Out-Null
     Search-Gem 'Citrine'
+    Test-SpecimenBinding 'Citrine'
     Click-Target 'compare'
     Wait-State 'Native comparison report' {param($s) $s.ui.pinned -ne $s.ui.selected -and $s.ui.detail -match 'Amethyst' -and $s.ui.detail -match 'Citrine'} | Out-Null
     Shot '04-comparison'
@@ -702,15 +719,9 @@ public static class ALEWin {
             Save-PreviewComparison 712 'gouge-on'
             Focus-Game | Out-Null
             Select-PreviewControl 0.275 0.244
-            Save-PreviewComparison 714 'faceted-on'
-            Focus-Game | Out-Null
-            Select-PreviewControl 0.277 0.076
-            Save-PreviewComparison 716 'codex-on'
-            # Mineral Codex left-side categories, calibrated from run 50427427958.
-            Select-PreviewControl 0.185 0.587
-            Save-PreviewComparison 720 'diamond-on'
-            Select-PreviewControl 0.185 0.541
-            Save-PreviewComparison 722 'crystal-on'
+            Start-Sleep -Seconds 4
+            Shot 'phase1c-faceted-native'
+            # No shared-target overlay for empty, unknown or locked selections.
         } finally {
             Render-State 719 $false
         }

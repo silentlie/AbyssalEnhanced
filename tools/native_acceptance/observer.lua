@@ -15,6 +15,9 @@ if ciOut and ciOut~='' then
     local helper=require('UEHelpers')
     local statics=StaticFindObject('/Script/Engine.Default__GameplayStatics')
     local lastPC,licence,level,lastCommand=nil,nil,nil,''
+    local specimen=require('ale_ci_specimen')
+    local frame,previous
+    local gate=specimen.new(function(value) frame=value end)
     local tick=0
     local function pollCI()
         tick=tick+1
@@ -195,6 +198,22 @@ if ciOut and ciOut~='' then
             end
         end
         local ui=interactive and interactive.ciSnapshot and interactive.ciSnapshot() or {active=false}
+        local selected=ui.active and ui.page=='catalogue' and ui.selected or ''
+        if selected~=previous then
+            previous=selected
+            -- No trusted discovery provider on this fixture. Never infer from a search.
+            gate:select(selected,nil)
+        end
+        ui.specimen={id=selected,visible=frame~=nil,reason='discovery-unverified'}
+        if selected=='Amethyst' or selected=='Citrine' then
+            if ui.query==selected and not specimen[selected] then
+                local ok,result=pcall(specimen.calibrate,selected)
+                specimen[selected]=ok and result or {error=tostring(result)}
+                local file=assert(io.open(ciOut..'/ui-specimen-'..selected..'.json','wb'))
+                file:write(C.json(specimen[selected]));file:close()
+            end
+            ui.specimen.binding=specimen[selected]
+        end
         state({tick=tick,level=level or '',licence=licence or -1,
             worldRendering=statics:GetEnableWorldRendering(pc),paused=statics:IsGamePaused(pc),
             overlay=UI.visible(),ui=ui,command=lastCommand})
