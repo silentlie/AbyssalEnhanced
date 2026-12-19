@@ -119,8 +119,11 @@ function M.new(options)
     local function createCapture()
         local world = resolveContext(options)
         if not valid(world) or not hasMethod(world, 'SpawnActor') then return nil, 'world unavailable for capture' end
+        -- SpawnActor expects a UClass; resolve the class path first (mirrors
+        -- attachCapture), falling back to the raw path if resolution fails.
+        local cls = findObject(CAPTURE_ACTOR_CLASS) or CAPTURE_ACTOR_CLASS
         local actor, err = try(function()
-            return world:SpawnActor(CAPTURE_ACTOR_CLASS, { X = 0, Y = 0, Z = 0 }, { Pitch = 0, Yaw = 0, Roll = 0 })
+            return world:SpawnActor(cls, { X = 0, Y = 0, Z = 0 }, { Pitch = 0, Yaw = 0, Roll = 0 })
         end)
         if not valid(actor) then return nil, err or 'capture actor spawn failed' end
         return actor
