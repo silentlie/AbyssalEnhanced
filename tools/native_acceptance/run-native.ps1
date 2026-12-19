@@ -763,6 +763,10 @@ public static class ALEWin {
     # re-renders through the SAME dedicated target; the two captures must differ
     # (specimen-specific pixels) and be non-blank. The game's shared RT_ShowItem
     # is never bound; the fixture is recovered at the end of the run.
+    # World rendering ON for the shots: the dedicated capture must actually
+    # render the scene; under world suppression the capture target stays flat
+    # and the pixel comparison cannot distinguish specimens. Restored after.
+    Render-State 733 $true
     $shotsA=Invoke-PreviewCommand 730 'previewshots'
     if($shotsA.phase -ne 'a' -or $shotsA.hostRendered -ne $true){throw "Preview shot phase A incomplete: $($shotsA | ConvertTo-Json -Compress -Depth 6)"}
     if(!$shotsA.target){throw 'Phase A did not expose a dedicated native render target'}
@@ -777,6 +781,7 @@ public static class ALEWin {
     Shot 'preview-native-b'
     $shotsClose=Invoke-PreviewCommand 732 'previewshots'
     if($shotsClose.phase -ne 'cleanup' -or $shotsClose.slots -ne 0){throw "Preview shot cleanup failed: $($shotsClose | ConvertTo-Json -Compress -Depth 6)"}
+    Render-State 734 $false
     # Screenshot comparison: the two captures must differ inside the dedicated
     # render-target image region (x 0.32-0.68, y 0.19-0.62 of the client),
     # proving the render is specimen-specific rather than a static placeholder.

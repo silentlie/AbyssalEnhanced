@@ -343,6 +343,42 @@ if ciOut and ciOut~='' then
                                 out.setClearColor=scok and type(sc) or 'indexError'
                                 local cck,cc=pcall(function() return rt and rt.ClearColor end)
                                 out.clearColorProp=cck and type(cc) or 'indexError'
+                                -- Binding read-back: did the TextureTarget property
+                                -- write in attachCapture actually take? A silent
+                                -- no-op would leave CaptureScene rendering to nothing.
+                                local bok,bc=pcall(function() return capt and capt.TextureTarget end)
+                                out.targetBound= bok and (bc~=nil and (C.valid(bc) and 'valid' or 'invalid') or 'nil') or 'indexError'
+                                if bok and bc~=nil and C.valid(bc) then
+                                    local n1=C.try(function() return bc:GetFullName() end)
+                                    local n2=C.try(function() return rt and rt:GetFullName() end)
+                                    out.targetMatchesRt= (n1~=nil and n1==n2) and 'same' or 'different'
+                                end
+                                -- Direct SetClearColor call: callable vs TrivialObject.
+                                local tok,terr=pcall(function() return rt:SetClearColor({R=1,G=0,B=0,A=1}) end)
+                                out.setClearColorCall= tok and 'ok' or ('error:'..tostring(terr))
+                                -- ClearColor read-back after render3d's tint attempt.
+                                local rok,rc=pcall(function() return rt.ClearColor end)
+                                out.clearColorRead= rok and (rc~=nil and type(rc) or 'nil') or 'error'
+                                if rok and rc~=nil then
+                                    local okR,rR=pcall(function() return rc.R end)
+                                    out.clearColorR= okR and tostring(rR) or 'unreadable'
+                                end
+                                -- Direct property write + read-back: does it stick?
+                                local wok=pcall(function() rt.ClearColor={R=0,G=1,B=0,A=1}; return true end)
+                                out.clearColorWrite= wok and 'ok' or 'error'
+                                local rok2,rc2=pcall(function() return rt.ClearColor end)
+                                out.clearColorAfterWrite= rok2 and (rc2~=nil and type(rc2) or 'nil') or 'error'
+                                if rok2 and rc2~=nil then
+                                    local okG,rG=pcall(function() return rc2.G end)
+                                    out.clearColorG= okG and tostring(rG) or 'unreadable'
+                                end
+                                -- Placement surface: which movement mechanisms exist?
+                                local aok,aa=pcall(function() return slot.captureActor and slot.captureActor.SetActorLocation end)
+                                out.setActorLocationType= aok and (aa~=nil and type(aa) or 'nil') or 'error'
+                                local rck,rc3=pcall(function() return slot.captureActor and slot.captureActor.RootComponent end)
+                                out.rootComponent= rck and (rc3~=nil and type(rc3) or 'nil') or 'error'
+                                local skok,sk=pcall(function() return capt and capt.K2_SetRelativeLocation end)
+                                out.setRelativeLocationType= skok and (sk~=nil and type(sk) or 'nil') or 'error'
                             end
                             local st=H.stats()
                             out.stats='created='..st.created..',rendered='..st.rendered..',degraded='..st.degraded
