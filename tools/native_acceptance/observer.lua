@@ -318,6 +318,37 @@ if ciOut and ciOut~='' then
                             local v,e=H.create_preview('ci-diag')
                             if v~=nil then pcall(function() H.release('ci-diag') end); return 'created' end
                             return nil,(e or 'unknown') end)
+                        -- Exercise the FULL host chain (create -> render3d) on a
+                        -- throwaway host and carry the exact degradation reason,
+                        -- placement state and tint capability, so a phase-A assert
+                        -- failure is never generic.
+                        probe('hostRender3d',function()
+                            local Host=require('ale_preview_host')
+                            local H=Host.new()
+                            local v,e=H.create_preview('ci-diag2')
+                            if v==nil then return nil,('create:'..tostring(e)) end
+                            local rv,re=H.render3d({slot='ci-diag2',
+                                camera={position={x=0,y=0,z=4},target={x=0,y=0,z=0}},
+                                specimen={gem='Cidiag',color={R=1,G=0,B=0}}})
+                            local out={}
+                            out.render=(rv~=nil) and 'ok' or ('fail:'..tostring(re))
+                            local slot=H.slots and H.slots['ci-diag2']
+                            if slot then
+                                out.placement=slot.placementError or 'none'
+                                local capt=slot.capture
+                                local cok,cm=pcall(function() return capt and capt.CaptureScene end)
+                                out.captureScene=cok and (cm~=nil and 'present' or 'absent') or 'indexError'
+                                local rt=slot.renderTarget
+                                local scok,sc=pcall(function() return rt and rt.SetClearColor end)
+                                out.setClearColor=scok and type(sc) or 'indexError'
+                                local cck,cc=pcall(function() return rt and rt.ClearColor end)
+                                out.clearColorProp=cck and type(cc) or 'indexError'
+                            end
+                            local st=H.stats()
+                            out.stats='created='..st.created..',rendered='..st.rendered..',degraded='..st.degraded
+                            pcall(function() H.release('ci-diag2') end)
+                            return C.json(out)
+                        end)
                         return rep
                     end
                     local name='ui-preview-'..sequence..'.json'
