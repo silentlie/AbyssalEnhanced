@@ -727,6 +727,17 @@ public static class ALEWin {
         }
         Pass 'Phase 1B comparison captures collected and world suppression restored'
     }
+    # Production private preview pipeline: dedicated camera and render target,
+    # gemstone rendering, selection change, cleanup. Mod-owned only; the game's
+    # shared preview resources are never bound or modified.
+    $previewRender=Invoke-PreviewCommand 720 'previewrender'
+    $prRendering=$previewRender.rendering; $prSelection=$previewRender.selectionChange; $prCleanup=$previewRender.cleanup
+    if(!$prRendering -or $prRendering.command -ne 'draw3d'){throw 'Production preview did not render a gemstone command'}
+    if($prRendering.camera.owner -ne 'mod' -or $prRendering.renderTarget.owner -ne 'mod'){throw 'Preview camera/render target is not mod-owned'}
+    if(!$prSelection.cameraRetained -or !$prSelection.targetRetained){throw 'Selection change did not retain dedicated preview resources'}
+    if($prCleanup.slots -ne 0 -or $prCleanup.placeholder -ne 'missing_slot'){throw 'Cleanup did not remove preview slots'}
+    Write-Host ('Production preview: discovery matched='+$previewRender.discovery.matched+' rendering='+$prRendering.command+' specimen='+$prRendering.specimen.gem+' cleanup='+$prCleanup.placeholder)
+    Pass 'Production private preview pipeline validated: gemstone rendering, selection change, cleanup'
 } catch {
     Write-Warning $_.Exception.Message
     if ($script:gameProcess) { try { Shot 'failure' } catch { Write-Warning "Failure screenshot unavailable: $_" } }

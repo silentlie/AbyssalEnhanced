@@ -146,6 +146,62 @@ if ciOut and ciOut~='' then
                     local file=assert(io.open(ciOut..'/'..name,'wb'))
                     file:write(C.json(report));file:close()
                     note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
+                elseif sequence and verb=='previewrender' then
+                    assert(type(licence)=='number','Production preview render probe requires workshop')
+                    lastCommand=line
+                    local name='ui-preview-'..sequence..'.json'
+                    local ok,report=pcall(function()
+                        local P=require('ale_preview').default()
+                        P.reset()
+                        local d=R.discover()
+                        local cat=R.catalogue()
+                        local minerals=(cat and cat.minerals) or {}
+                        -- Genuine discovery connection: honest counters, nothing invented.
+                        local conn=P.connect(d,minerals)
+                        -- Record discovery's honest counters, then reset so the slots
+                        -- connect claimed never crowd out the dedicated render slot
+                        -- below (no eviction, no invented state).
+                        local discovery={matched=conn.matched,claimed=conn.claimed,skipped=conn.skipped,dropped=conn.dropped,reasons=conn.reasons}
+                        P.reset()
+                        -- Gemstone rendering through the production pipeline: a dedicated,
+                        -- mod-owned camera and render target; the shared target is never bound.
+                        local gem=(minerals[1] and (minerals[1].MineralName or minerals[1].name or minerals[1].id)) or 'ProbeGem'
+                        assert(P.claim('ci-render','ci://preview-render',{gem=gem})==true,'render slot claim failed')
+                        local cmd=P.render3d('ci-render')
+                        assert(cmd.command=='draw3d','render slot produced no draw3d command')
+                        assert(cmd.camera and cmd.camera.owner=='mod','preview camera is not mod-owned')
+                        assert(cmd.renderTarget and cmd.renderTarget.owner=='mod','preview render target is not mod-owned')
+                        local cameraBefore=P.camera('ci-render')
+                        local targetBefore=P.renderTarget('ci-render')
+                        -- Selection change: the specimen swaps; dedicated resources persist.
+                        local other='ProbeGemOther'
+                        for _,row in ipairs(minerals) do
+                            local n=row.MineralName or row.name or row.id
+                            if type(n)=='string' and n~=gem then other=n; break end
+                        end
+                        assert(P.claim('ci-render','ci://preview-selection',{gem=other})==true,'selection-change claim failed')
+                        local changed=P.render3d('ci-render')
+                        assert(changed.specimen and changed.specimen.gem==other,'selection change not reflected')
+                        local cameraRetained=(P.camera('ci-render')==cameraBefore)
+                        local targetRetained=(P.renderTarget('ci-render')==targetBefore)
+                        assert(cameraRetained,'selection change replaced the dedicated camera')
+                        assert(targetRetained,'selection change replaced the render target')
+                        -- Cleanup: every slot removed; renders degrade to explicit placeholders.
+                        P.reset()
+                        local status=P.status()
+                        assert(status.slots==0,'cleanup left preview slots behind')
+                        local after=P.render3d('ci-render')
+                        assert(after.command=='placeholder' and after.reason=='missing_slot','cleanup placeholder missing')
+                        return {schema=1,
+                            discovery=discovery,
+                            rendering={slot='ci-render',command=cmd.command,camera=cmd.camera,renderTarget=cmd.renderTarget,specimen=cmd.specimen},
+                            selectionChange={slot='ci-render',specimen=changed.specimen,cameraRetained=cameraRetained,targetRetained=targetRetained},
+                            cleanup={slots=status.slots,placeholder=after.reason}}
+                    end)
+                    if not ok then report={error=tostring(report)} end
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
                 elseif sequence and verb=='resourceprobe' then
                     assert(type(licence)=='number','Resource probe requires workshop')
                     local ok,report=pcall(function() return require('ale_ci_resource_probe').run(pc) end)
