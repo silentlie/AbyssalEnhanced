@@ -189,7 +189,11 @@ function Save-ComboState([string]$key,[string]$stage) {
     Write-Host "Combo $key $stage $($entry | ConvertTo-Json -Compress -Depth 6)"
 }
 function Choose-Filter([string]$filterName,[string]$capturePrefix='') {
-    $filter=(Read-State).ui.filters.PSObject.Properties[$filterName].Value
+    $snapshot=Wait-State "Read filter $filterName" {
+        param($state,$key)
+        $null -ne $state.ui.filters -and $null -ne $state.ui.filters.PSObject.Properties[$key].Value
+    } 15 @($filterName)
+    $filter=$snapshot.ui.filters.PSObject.Properties[$filterName].Value
     if ($null -eq $filter.next) { throw "No alternative $filterName option" }
     $expected=$filter.next
     Click-Target ('filter_'+$filterName) -Combo:([bool]$filter.combo)
