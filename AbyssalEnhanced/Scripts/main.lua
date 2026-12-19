@@ -60,6 +60,8 @@ ale_help                 Show commands
 ale_status               Show current read status
 ale_export               Refresh tables, write JSON snapshot
 ale_discover             Dump loaded game object/class metadata (may hitch)
+ale_preview              Private preview pipeline status (mod-owned slots)
+ale_trusted              Validate discovery report provenance and budgets
 ale_sources              Export loaded merchant supply lines and ore references
 ale_player               Read workshop licence and quest array diagnostics
 ale_where <gem>          Find pool candidates within your current licence
@@ -90,6 +92,8 @@ commands.ale_help=function(_,o) emit(help,o) end
 commands.ale_status=function(_,o) status(o) end
 commands.ale_export=function(_,o) refresh(); local p=R.write('runtime-minerals',data); status(o); emit('Export: '..p,o) end
 commands.ale_discover=function(_,o) local d=R.discover(); local p=R.write('discovery',d); emit(string.format('Discovery v2: %d visited, %d instances, %d assets, %d classes, %d structs | %s',d.visited,#d.instances,#d.assets,#d.classes,#d.structs,p),o) end
+commands.ale_preview=function(_,o) local P=require('ale_preview').default(); local s=P.status(); emit(string.format('Preview pipeline: %d slots | ready %d | locked %d | empty %d | unmatched %d | unavailable %d | dropped %d | host %s',s.slots,s.ready,s.locked,s.empty,s.unmatched,s.unavailable,s.dropped,s.hostAttached and 'attached' or 'not attached'),o); emit('Snapshot: '..R.write('preview-pipeline',s),o) end
+commands.ale_trusted=function(_,o) local d=R.discover(); local v=require('ale_trusted').read(d); local p=R.write('trusted-discovery',v); emit(string.format('Trusted discovery: %s | accepted %d | rejected %d | truncated %d | %s',v.verdict,#v.items,#v.rejected,v.counts.truncated,p),o); if not v.ok then emit('Reasons: '..table.concat(v.reasons,'; '),o) end end
 commands.ale_sources=function(_,o)
     local d=T.sources(); sourceData=d; local p=R.write('runtime-sources',d)
     emit(string.format('Sources: %d merchants | %d lines | %d ore references | %d diagnostics | %s',#d.merchants,#d.lines,#d.ores,#d.errors,p),o)
@@ -224,5 +228,5 @@ end,{ModifierKey.CONTROL})
 key(Key.F6,function() if UI.visible() then commands.ale_prev({}) end end)
 key(Key.F7,function() if UI.visible() then commands.ale_next({}) end end)
 key(Key.F9,function() commands.ale_export({}) end,{ModifierKey.CONTROL})
-if type(RegisterLoadMapPreHook)=='function' then RegisterLoadMapPreHook(function() guard(function() if modmenuTrial then modmenuTrial.close() end; if interactive then interactive.close() end; UI.close(); data=nil; sourceData=nil; sourceResults={}; sourceLicence=nil; results={}; mods={}; query=''; detail=nil; mode='list'; page=1; selected=1; listPage=1 end) end) end
+if type(RegisterLoadMapPreHook)=='function' then RegisterLoadMapPreHook(function() guard(function() if modmenuTrial then modmenuTrial.close() end; if interactive then interactive.close() end; UI.close(); data=nil; sourceData=nil; sourceResults={}; sourceLicence=nil; results={}; mods={}; query=''; detail=nil; mode='list'; page=1; selected=1; listPage=1; require('ale_preview').default().reset() end) end) end
 log('v'..version..' loaded; read-only. Open game console (F10), type ale_help. No automation enabled.')
