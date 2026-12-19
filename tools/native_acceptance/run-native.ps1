@@ -543,7 +543,10 @@ public static class ALEWin {
         Write-Host ('Native table geometry: '+($layout | ConvertTo-Json -Depth 8 -Compress))
     }
     Click-Target 'reset'
-    $s = Wait-State 'Catalogue reset' {param($s) $s.ui.query -eq '' -and $s.ui.count -gt 0}
+    # Wait for the reset to fully propagate: the licence filter (defaultLicenceOnly)
+    # is cleared by the same reset, and count/query alone can already be satisfied by
+    # the pre-reset filtered state, which would return before `available` clears.
+    $s = Wait-State 'Catalogue reset' {param($s) $s.ui.query -eq '' -and -not $s.ui.available -and $s.ui.count -gt 0}
     if($s.ui.available){throw 'Reset must clear licence filter'}
     $allCount=$s.ui.count
     if($allCount -ne $expectedGems){throw "Native GUI all-gems count $allCount differs from direct DataTable count $expectedGems"}
