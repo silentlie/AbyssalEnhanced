@@ -610,12 +610,28 @@ if ciOut and ciOut~='' then
                             shotRtName='preview-rt-a'
                             recapture=function() return P.render3d('ci-shots') end
                             local targetName=C.try(function() return target:GetFullName() end) or tostring(target)
+                            -- Material-invisibility probe: export once more with
+                            -- the specimen material cleared. Identical hashes mean
+                            -- the specimen contributes no pixels at all (geometry
+                            -- or visibility problem); a grey cut-gem silhouette in
+                            -- the second export proves the material is what hides
+                            -- it. render3d re-binds afterwards, so nothing else
+                            -- changes.
+                            local hMat=P.host()
+                            local matEntries=(hMat and hMat.slots and hMat.slots['ci-shots']
+                                and hMat.slots['ci-shots'].displayActors) or {}
+                            for _,e in ipairs(matEntries) do
+                                pcall(function() e.component:SetMaterial(0,nil) end)
+                            end
+                            local defaultExport=exportRenderTarget(target,'preview-rt-a-default')
+                            P.render3d('ci-shots')
                             -- Read-back of the bound display geometry and pixel
                             -- evidence of what the capture saw, so a blank preview
                             -- is diagnosable from the artifact alone.
                             return {schema=1,phase='a',specimen={gem=nameOf(a),color=colourOf(a)},
                                 hostRendered=true,display='panel',binding=bind,renderDisplay=cmd.display,target=targetName,
                                 geometry=P.bindings('ci-shots'),bindingProbe=probe,rtExport=exportRenderTarget(target,'preview-rt-a'),
+                                rtExportDefault=defaultExport,
                                 diagnostic=diagnostic}
                         elseif n==731 then
                             -- Phase B: selection change; specimen B through the SAME
@@ -679,6 +695,7 @@ if ciOut and ciOut~='' then
                                 flagTallyBefore=tallyBefore,flagTallyAfter=tallyAfter,
                                 lastReleaseDiag=(hostBefore and hostBefore.lastReleaseDiag) or nil,
                                 hostStatsBefore=(hostBefore and hostBefore.stats and hostBefore.stats()) or nil,
+                                hostLastPop=(hostBefore and hostBefore.lastPop) or nil,
                                 transientBaseline=transientBaseline,releaseErrors=(reset and reset.errors) or {}}
                         end
                     end)
