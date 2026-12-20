@@ -567,7 +567,12 @@ public static class ALEWin {
         $entry=$design.ui.fontBindings.PSObject.Properties[$key].Value
         if($null -eq $entry -or !$entry.ok){throw "Native game font did not bind: $key"}
     }
-    if($design.ui.gemPreview.symbol -notmatch 'T_Icon_NobleCrystal' -or $design.ui.gemPreview.base -notmatch 'T_JustSphere'){throw 'Native faceted gem portrait did not bind both original textures'}
+    if($design.ui.gemPreview.symbol -notmatch 'T_Icon_NobleCrystal'){throw 'Native faceted gem symbol did not bind its original texture'}
+    # The detail portrait carries either the native placeholder texture or a
+    # live private-preview render target once a specimen has been rendered;
+    # both are genuine bindings (the preview is verified by pixel comparison).
+    $gemBase=$design.ui.gemPreview.base
+    if($gemBase -notmatch 'T_JustSphere' -and $gemBase -notmatch 'TextureRenderTarget2D'){throw 'Native faceted gem portrait did not bind its original texture or a live private-preview target'}
     [ordered]@{textures=$design.ui.resourceBindings;fonts=$design.ui.fontBindings;gemPreview=$design.ui.gemPreview} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $out 'design-resources.json')
     Write-Host ('Native redesign texture bindings: '+($design.ui.resourceBindings | ConvertTo-Json -Depth 6 -Compress))
     Write-Host ('Native redesign font bindings: '+($design.ui.fontBindings | ConvertTo-Json -Depth 6 -Compress))
