@@ -136,6 +136,35 @@ local function hasMethod(o, name)
     return ok and m ~= nil
 end
 
+-- Native cut meshes are centimetre-scale: at the nearest offset a 1-unit gem
+-- covers ~74 px of a 256x256 RT (run 50656964747: 0.11% diff, below the 2%
+-- silhouette floor). Scale the display rig up so the specimen clears the floor.
+-- Try the BlueprintCallable setters, then the reflected property; the read-back
+-- names the proving surface instead of assuming one stuck. A write that sticks
+-- while every read surface is blind (the ControlRotation precedent) still
+-- reports 'unproven' rather than being skipped.
+local DISPLAY_SCALE = 8
+local function scaleActor(actor)
+    if not valid(actor) then return 'none' end
+    local vec = { X = DISPLAY_SCALE, Y = DISPLAY_SCALE, Z = DISPLAY_SCALE }
+    local function proven()
+        local r = C.try(function() return actor:K2_GetActorScale3D() end)
+          or C.try(function() return actor:GetActorScale3D() end)
+          or C.try(function() return actor.Scale3D end)
+        if type(r) == 'table' and type(r.X) == 'number' and r.X >= DISPLAY_SCALE then return true end
+        return false
+    end
+    for _, m in ipairs({ 'K2_SetActorScale3D', 'SetActorScale3D' }) do
+        if hasMethod(actor, m) then
+            try(function() actor[m](actor, vec) end)
+            if proven() then return 'k2' end
+        end
+    end
+    try(function() actor.Scale3D = vec end)
+    if proven() then return 'property' end
+    return 'unproven'
+end
+
 local function findObject(path)
     if type(StaticFindObject) ~= 'function' then return nil end
     return C.try(StaticFindObject, path)
@@ -399,7 +428,8 @@ function M.new(options)
                     -- late; force registration so the capture scene includes
                     -- the specimen instead of only the world behind it.
                     try(function() return actor:RegisterAllComponents() end)
-                    actors[#actors + 1] = { actor = actor, component = comp, source = source }
+                    local scaleSource = scaleActor(actor)
+                    actors[#actors + 1] = { actor = actor, component = comp, source = source, scale = scaleSource }
                 else
                     firstErr = firstErr or ('display component failed: ' .. tostring(cerr))
                 end
@@ -703,11 +733,15 @@ function M.new(options)
             return st
         end
         -- Only actors that survived EVERY surface with no destruction signal are
-        -- pool candidates: pending/gone/scheduled actors are on their way out of
-        -- the world and must not be reused.
+        -- pool candidates: pending/gone actors are on their way out of the world
+        -- and must not be reused. Scheduled actors stay candidates because this
+        -- build never fires the lifespan manager (LifeSpan reads back as a
+        -- TrivialObject); popRig's validity gate discards a rig whose parts did
+        -- die on a build where the lifespan manager works.
         local aliveDisplays = {}
         for _, entry in ipairs(slot.displayActors or {}) do
-            if destroy(entry.actor) == 'alive' then aliveDisplays[#aliveDisplays + 1] = entry end
+            local st = destroy(entry.actor)
+            if st == 'alive' or st == 'scheduled' then aliveDisplays[#aliveDisplays + 1] = entry end
         end
         local capSt = destroy(slot.captureActor)
         local lightSt = destroy(slot.displayLight)
