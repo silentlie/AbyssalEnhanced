@@ -59,10 +59,17 @@ local function renderGemPreview(s,r)
         pcall(function()
             if mid and C.valid(mid) then
                 local ok=pcall(function() s.gemBase:SetBrushFromMaterial(mid) end)
-                if not ok then pcall(function() s.gemBase:SetBrushFromTexture(target) end) end
-            else
-                pcall(function() s.gemBase:SetBrushFromTexture(target) end)
+                if ok then return end
             end
+            local ok=pcall(function() s.gemBase:SetBrushFromTexture(target) end)
+            if ok then return end
+            -- Native-verified fallback: assign the render target straight onto
+            -- the image's Slate brush resource (the method surface above is
+            -- absent in this engine; the brush path renders real capture content).
+            local brush=s.gemBase.Brush
+            brush.ResourceObject=target
+            brush.DrawAs=3
+            s.gemBase:SetBrush(brush)
         end)
     end
 end

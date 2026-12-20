@@ -397,7 +397,8 @@ function M.new(options)
             end)
             updateState = uok and 'ok' or ('error:' .. tostring(uerr))
         end
-        cmd.display = { actors = count, bound = applied, updateResource = updateState }
+        cmd.display = { actors = count, bound = applied, updateResource = updateState,
+                        materialError = H.slots[cmd.slot] and H.slots[cmd.slot].materialError or 'none' }
         return true
     end
 
