@@ -271,14 +271,19 @@ assert(h6.bindings('no-such-slot') == nil, 'bindings for a missing slot must be 
 assert(pipe.bindings('gem-x') and pipe.bindings('gem-x').material == 'MI_Amethyst',
        'pipeline bindings delegate missing')
 
--- 8b. With no global FName on the engine surface, display materials still build
--- through plain-string parameter names; a real native failure degrades instead.
+-- 8b. Without a global FName on the engine surface the display material degrades
+-- with its recorded reason (string parameter names crash the engine natively);
+-- with it, the material builds.
 local savedFName = FName
 FName = nil
 local h7 = Host.new()
 assert(h7.create_preview('slot-f') == true, 'create without FName failed')
-assert(h7.material('slot-f') ~= nil and h7.slots['slot-f'].materialError == nil,
-       'display material failed without FName: ' .. tostring(h7.slots['slot-f'].materialError))
+assert(h7.material('slot-f') == nil and h7.slots['slot-f'].materialError == 'FName unavailable',
+       'display material must degrade with a recorded reason without FName: '
+           .. tostring(h7.slots['slot-f'].materialError))
 FName = savedFName
+local h8 = Host.new()
+assert(h8.create_preview('slot-g') == true and h8.material('slot-g') ~= nil,
+       'display material must build when FName is present')
 
 print('Native render host contract, degradation, specimen-specific rendering and pipeline integration passed')
