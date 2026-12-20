@@ -493,6 +493,13 @@ function M.new(options)
     -- bindings expose DestroyActor/Destroy instead. Each is pcall-gated and
     -- recorded so the evidence names which surface actually moved the actor.
     local DESTROY_SURFACES = { 'K2_DestroyActor', 'DestroyActor', 'Destroy' }
+    -- Run 50636153838 proved the direct surfaces inert on this build: every owned
+    -- actor stayed valid with NO destruction flag afterwards. AActor::SetLifeSpan
+    -- is the other BlueprintCallable destruction path - it arms the lifespan
+    -- manager, which runs Destroy once game time passes it - so when the direct
+    -- surfaces fail we schedule a short lifespan and let the settled rescan
+    -- confirm the purge. A tiny value fires on the next world tick.
+    local LIFE_SPAN_SECONDS = 0.05
 
     -- Release a slot's dedicated native resources. Idempotent; never touches the
     -- game's shared resources. Mod-owned display actors are destroyed with the
@@ -504,17 +511,21 @@ function M.new(options)
         -- Destroy every owned actor and verify each handle actually died. A
         -- silently-failed destroy would leak geometry into the world, so the
         -- caller must see survivors instead of trusting the call. A pending-kill
-        -- actor is destroyed-but-deferred (purges on GC), NOT a survivor; only an
-        -- actor still fully alive after every surface counts as a survivor. The
-        -- failure string carries which surfaces were tried, the post-destroy
-        -- state tally and any raised error, so the evidence names the broken
-        -- capability instead of guessing at it.
+        -- actor is destroyed-but-deferred (purges on GC) and an actor armed via
+        -- SetLifeSpan is scheduled for deferred destruction; neither is a
+        -- survivor. Only an actor still fully alive after every surface counts as
+        -- a survivor. The settled rescan is the authoritative world check. The
+        -- failure string carries which surfaces were tried, the post-destroy state
+        -- tally, lifespan read-backs and any raised error, so the evidence names
+        -- the broken capability instead of guessing at it.
         local survivors = 0
         local deferred = 0
+        local scheduled = 0
         local noMethod = 0
         local firstErr = nil
         local stateTally = {}
         local surfaceUsed = {}
+        local lifespanReadback = {}
         -- Name every destroy surface and the pending-kill read-back the engine
         -- exposes on one owned actor, so the evidence identifies the gap.
         local diag = nil
@@ -525,6 +536,8 @@ function M.new(options)
                 local ok, m = pcall(function() return first.actor[n] end)
                 parts[#parts + 1] = n .. '=' .. (ok and type(m) or 'err')
             end
+            local sok, sm = pcall(function() return first.actor.SetLifeSpan end)
+            parts[#parts + 1] = 'SetLifeSpan=' .. (sok and type(sm) or 'err')
             local pok, ptype = pcall(function() return type(first.actor.HasAnyInternalFlags) end)
             parts[#parts + 1] = 'HasAnyInternalFlags=' .. (pok and tostring(ptype) or 'err')
             local pv = C.try(function() return first.actor:HasAnyInternalFlags(PENDING_KILL_INTERNAL_FLAG) end)
@@ -546,6 +559,23 @@ function M.new(options)
                     if st ~= 'alive' then break end
                 end
             end
+            -- Direct surfaces are inert on this build; arm the lifespan manager so
+            -- the actor is destroyed once game time passes it. Record the call and
+            -- read the lifespan back so evidence separates "scheduled" from
+            -- "engine refused to schedule".
+            if st == 'alive' and hasMethod(actor, 'SetLifeSpan') then
+                triedAny = true
+                local ok, e = pcall(function() return actor:SetLifeSpan(LIFE_SPAN_SECONDS) end)
+                surfaceUsed.SetLifeSpan = (surfaceUsed.SetLifeSpan or 0) + 1
+                if ok then
+                    scheduled = scheduled + 1
+                    local ls = C.try(function() return actor.LifeSpan end)
+                    lifespanReadback[#lifespanReadback + 1] = tostring(ls)
+                    st = 'scheduled'
+                elseif firstErr == nil then
+                    firstErr = tostring(e)
+                end
+            end
             if not triedAny then noMethod = noMethod + 1 end
             stateTally[st] = (stateTally[st] or 0) + 1
             if st == 'alive' then
@@ -558,8 +588,8 @@ function M.new(options)
         destroy(slot.captureActor)
         destroy(slot.displayLight)
         if survivors > 0 then
-            return string.format('%d preview actors survived release (noMethod=%d, firstError=%s, states=%s, surfacesTried=%s, exposed=%s)',
-                survivors, noMethod, tostring(firstErr or 'none'), C.json(stateTally), C.json(surfaceUsed), tostring(diag or 'none'))
+            return string.format('%d preview actors survived release (noMethod=%d, scheduled=%d, firstError=%s, states=%s, surfacesTried=%s, lifespanReadback=%s, exposed=%s)',
+                survivors, noMethod, scheduled, tostring(firstErr or 'none'), C.json(stateTally), C.json(surfaceUsed), C.json(lifespanReadback), tostring(diag or 'none'))
         end
     end
 
