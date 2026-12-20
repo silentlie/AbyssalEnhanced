@@ -202,10 +202,12 @@ function Save-ComboState([string]$key,[string]$stage) {
     $s=$null
     for ($i=0; $i -lt 5; $i++) {
         $s=Read-State
-        if ($s.ok -and $s.ui -and $s.ui.filters) { break }
+        # state.json carries tick/level/ui/command (no 'ok' field); only the ui
+        # snapshot matters here.
+        if ($null -ne $s -and $s.ui -and $s.ui.filters) { break }
         Start-Sleep -Milliseconds 400
     }
-    if (-not ($s.ok -and $s.ui -and $s.ui.filters)) { throw "ui state unavailable reading combo '$key' ($stage)" }
+    if (-not ($null -ne $s -and $s.ui -and $s.ui.filters)) { throw "ui state unavailable reading combo '$key' ($stage)" }
     $entry=$s.ui.filters.PSObject.Properties[$key].Value
     $entry | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out "probe-combo-$key-$stage.json")
     Write-Host "Combo $key $stage $($entry | ConvertTo-Json -Compress -Depth 6)"
