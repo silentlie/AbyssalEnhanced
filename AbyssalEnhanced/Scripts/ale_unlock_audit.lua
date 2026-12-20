@@ -22,8 +22,42 @@ function M.eligibleIds(report, minerals, licence)
     return ids
 end
 
+-- Restrictions beyond the licence gate, classified from the genuine supply
+-- report through W.find(all=true): eligible routes carrying a reputation
+-- requirement (unverifiable without the player's reputation, so advisory), and
+-- available minerals whose supply is direct-only (no supply line at all, which
+-- fails the audit). OB-excluded merchants never enter availability in the first
+-- place (W.find skips them), so there is nothing further to validate here.
+function M.beyondLicence(report, minerals, licence, availableIds)
+    local routes = W.find(report, minerals, licence, true)
+    local repGated, directOnly = C.array(), C.array()
+    local gatedMinerals, seenLine, directRoutes = {}, {}, 0
+    for _, r in ipairs(routes) do
+        if r.kind == 'line' then
+            seenLine[r.id] = true
+            if r.eligible and (r.repLow ~= nil or r.repHigh ~= nil) then
+                repGated[#repGated + 1] = { id = r.id, owner = r.owner, low = r.repLow, high = r.repHigh }
+                gatedMinerals[r.id] = true
+            end
+        else
+            directRoutes = directRoutes + 1
+        end
+    end
+    for id in pairs(availableIds or {}) do
+        if not seenLine[id] then directOnly[#directOnly + 1] = id end
+    end
+    table.sort(directOnly)
+    local gated = 0
+    for _ in pairs(gatedMinerals) do gated = gated + 1 end
+    return { repGatedEligibleRoutes = #repGated, repGatedMinerals = gated,
+             directRoutes = directRoutes, directOnlyAvailable = directOnly,
+             routes = repGated, ok = #directOnly == 0 }
+end
+
 -- Audit the catalogue's available filter against the genuine supply report.
--- Returns { ok, licence, available, eligible, fabricated, missing, counts }.
+-- Returns { ok, licence, available, eligible, fabricated, missing, counts,
+-- beyondLicence }. beyondLicence carries the restriction classes beyond the
+-- licence gate (reputation-gated routes, direct-only availability).
 --   ok         — true only when no fabricated unlock exists.
 --   available  — mineral ids the catalogue marks available.
 --   eligible   — mineral ids with genuine eligible supply at the licence.
@@ -46,8 +80,9 @@ function M.audit(rows, licence, report)
         if not available[id] then missing[#missing + 1] = id end
     end
     table.sort(fabricated); table.sort(missing)
+    local beyond = M.beyondLicence(report, minerals, licence, available)
     return {
-        ok = #fabricated == 0,
+        ok = #fabricated == 0 and beyond.ok,
         licence = licence,
         available = available,
         eligible = eligible,
@@ -55,7 +90,8 @@ function M.audit(rows, licence, report)
         missing = missing,
         counts = { available = (function() local n = 0; for _ in pairs(available) do n = n + 1 end; return n end)(),
                    eligible = (function() local n = 0; for _ in pairs(eligible) do n = n + 1 end; return n end)(),
-                   fabricated = #fabricated, missing = #missing }
+                   fabricated = #fabricated, missing = #missing },
+        beyondLicence = beyond
     }
 end
 

@@ -61,6 +61,14 @@ local DISPLAY_OFFSETS = {
 local MATERIAL_LIBRARY_CLASS = '/Script/Engine.Default__KismetMaterialLibrary'
 local ITEM_SHOW_PARENT = '/Game/AGCMC/UIMisc/Material/M_ItemShow.M_ItemShow'
 
+-- FName may be absent from this engine's Lua surface; parameter names are then
+-- passed as plain strings, which the binding accepts on some engines. A real
+-- failure still degrades with its recorded reason.
+local function fname(s)
+    if type(FName) == 'function' then return FName(s) end
+    return s
+end
+
 local function valid(o)
     if o == nil or o == false then return false end
     if type(o) ~= 'table' and type(o) ~= 'userdata' then return false end
@@ -120,15 +128,14 @@ local function makePreviewMaterial(ctx, rt)
     if not valid(lib) then return nil, 'material library unavailable' end
     local parent = findObject(ITEM_SHOW_PARENT) or loadAsset(ITEM_SHOW_PARENT)
     if not valid(parent) then return nil, 'item-show parent material unavailable' end
-    if type(FName) ~= 'function' then return nil, 'FName unavailable' end
     local mid, err = try(function()
-        return lib:CreateDynamicMaterialInstance(ctx, parent, FName('ale-preview-display'), 0)
+        return lib:CreateDynamicMaterialInstance(ctx, parent, fname('ale-preview-display'), 0)
     end)
     if not valid(mid) then return nil, err or 'dynamic material creation failed' end
     local failures = nil
     for _, param in ipairs({ 'Texture', 'TextureSample' }) do
         local ok = try(function()
-            mid:SetTextureParameterValue(FName(param), rt)
+            mid:SetTextureParameterValue(fname(param), rt)
             return true
         end)
         if not ok then
@@ -428,6 +435,24 @@ function M.new(options)
         local slot = H.slots[id]
         if not slot or not valid(slot.renderTarget) then return nil end
         return slot.renderTarget
+    end
+
+    -- Read-back of what the slot's display geometry actually carries: mesh and
+    -- material on its first display component plus the actor count. Validation
+    -- reads this instead of trusting the bind call to have taken.
+    function H.bindings(id)
+        local slot = H.slots[id]
+        if not slot then return nil end
+        local entry = slot.displayActors and slot.displayActors[1]
+        if not entry or not valid(entry.component) then return nil end
+        local comp = entry.component
+        local function name(o)
+            return valid(o) and C.try(function() return o:GetFullName() end) or nil
+        end
+        local mesh = C.try(function() return comp.StaticMesh end)
+        if not valid(mesh) then mesh = C.try(function() return comp:GetStaticMesh() end) end
+        return {mesh = name(mesh), material = name(C.try(function() return comp:GetMaterial(0) end)),
+                actors = #slot.displayActors}
     end
 
     -- The slot's transient display material, which samples its render target.

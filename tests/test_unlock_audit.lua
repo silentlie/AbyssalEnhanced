@@ -42,4 +42,23 @@ assert(#rows == 2 and rows[1].id == 'Amethyst', 'rows mutated')
 local orphan = Audit.audit({ { id = 'Ghost', MineralName = 'Ghost', GemRank = 1, bHideInCodex = false } }, 3, report)
 assert(orphan.ok and not orphan.available.Ghost, 'orphan mineral must not be available')
 
+-- Restrictions beyond the licence gate: a reputation requirement on an eligible
+-- route is classified and reported (advisory, never failing); available minerals
+-- whose supply is direct-only fail the audit.
+local repReport = { ores = { oreA }, lines = {
+    { asset = 'L1', OwnerMerchant = 'Merchant1', OpenLicenseLevel = 1,
+      entries = { { Ore = 'Ore1', SpawnWeight = 1, index = 0, SumReputationLow = 10 } } } } }
+local rr = Audit.audit(rows, 3, repReport)
+assert(rr.ok, 'rep-gated advisory must not fail the audit')
+assert(rr.beyondLicence.repGatedEligibleRoutes == 1 and rr.beyondLicence.repGatedMinerals == 1,
+       'rep-gated route not classified: ' .. tostring(rr.beyondLicence))
+local clean = Audit.audit(rows, 3, report)
+assert(clean.beyondLicence and clean.beyondLicence.ok
+       and clean.beyondLicence.repGatedEligibleRoutes == 0
+       and #clean.beyondLicence.directOnlyAvailable == 0,
+       'beyond-licence counters wrong on the clean report')
+local guard = Audit.beyondLicence(report, { { id = 'Amethyst', MineralName = 'Amethyst' } }, 3, { Ghost = true })
+assert(not guard.ok and #guard.directOnlyAvailable == 1 and guard.directOnlyAvailable[1] == 'Ghost',
+       'direct-only availability not flagged')
+
 print('Unlock restriction audit tests passed')
