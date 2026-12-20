@@ -500,6 +500,12 @@ public static class ALEWin {
     if($ua.counts.available -le 0){throw 'Unlock audit found no genuinely available minerals'}
     Write-Host "Unlock audit: available=$($ua.counts.available) eligible=$($ua.counts.eligible) fabricated=$($ua.counts.fabricated) missing=$($ua.counts.missing)"
     if($ua.counts.missing -gt 0){Write-Warning "Unlock audit advisory: $($ua.counts.missing) eligible minerals not marked available"}
+    # Restrictions beyond licence eligibility must be classified from genuine
+    # supply data; direct-only availability fails, reputation gates stay advisory.
+    $beyond=$ua.beyondLicence
+    if(!$beyond){throw 'Unlock audit lacks a beyond-licence restriction report'}
+    if(@($beyond.directOnlyAvailable).Count -gt 0){throw "Available minerals with direct-only supply: $(($beyond.directOnlyAvailable | ConvertTo-Json -Compress))"}
+    Write-Host "Beyond licence: repGatedRoutes=$($beyond.repGatedEligibleRoutes) repGatedMinerals=$($beyond.repGatedMinerals) directRoutes=$($beyond.directRoutes) directOnly=$(@($beyond.directOnlyAvailable).Count)"
     Pass 'Mineral unlock restrictions validated against genuine game state'
     $cmd='302 resourceprobe'
     Write-Command $cmd
@@ -745,6 +751,37 @@ public static class ALEWin {
         if($data.error){throw $data.error}
         return $data
     }
+    # Distinct sampled colors inside the render-target image region; used to
+    # prove a capture actually shows rendered content, not a blank panel.
+    function RegionColors([Drawing.Bitmap]$bmp) {
+        $x0=[int]($bmp.Width*0.33);$x1=[int]($bmp.Width*0.67)
+        $y0=[int]($bmp.Height*0.20);$y1=[int]($bmp.Height*0.61)
+        $colors=[Collections.Generic.HashSet[int]]::new()
+        for($x=$x0;$x -lt $x1;$x+=7){for($y=$y0;$y -lt $y1;$y+=7){[void]$colors.Add($bmp.GetPixel($x,$y).ToArgb())}}
+        return $colors.Count
+    }
+    # Screenshot synchronisation: retry until the render-target image region
+    # actually shows content (>= 8 distinct sampled colors), so an occluded or
+    # not-yet-composited preview panel can never pass as evidence.
+    function CapturePreview([string]$name) {
+        for($attempt=1;$attempt -le 10;$attempt++){
+            $r=Bounds
+            $b=[Drawing.Bitmap]::new($r.Width,$r.Height)
+            $g=[Drawing.Graphics]::FromImage($b)
+            try{ $g.CopyFromScreen($r.Left,$r.Top,0,0,$b.Size) } finally { $g.Dispose() }
+            if([ALEWin]::GetForegroundWindow() -ne $script:gameWindowHandle){$b.Dispose();Start-Sleep -Milliseconds 500;continue}
+            $colors=RegionColors $b
+            if($colors -ge 8){
+                $b.Save((Join-Path $out "$name.png"),[Drawing.Imaging.ImageFormat]::Png)
+                [ordered]@{attempt=$attempt;regionColors=$colors} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $out "capture-$name.json")
+                Record-Visual $name $b $Licence
+                return $colors
+            }
+            $b.Dispose()
+            Start-Sleep -Seconds 3
+        }
+        throw "Preview capture $($name): render-target region stayed blank after 10 attempts"
+    }
     function Select-PreviewControl([double]$x,[double]$y) {
         $area=Bounds
         [ALEWin]::SetCursorPos(($area.Left+[int]($area.Width*$x)),($area.Top+[int]($area.Height*$y))) | Out-Null
@@ -811,19 +848,31 @@ public static class ALEWin {
     # World rendering ON for the shots: the dedicated capture must actually
     # render the scene; under world suppression the capture target stays flat
     # and the pixel comparison cannot distinguish specimens. Restored after.
+    # Close the game's inventory so the preview panel is not occluded in the
+    # shots; CapturePreview still fails loudly if the panel never composites.
+    Key 73
+    Start-Sleep -Seconds 2
     Render-State 733 $true
     $shotsA=Invoke-PreviewCommand 730 'previewshots'
     if($shotsA.phase -ne 'a' -or $shotsA.hostRendered -ne $true){throw "Preview shot phase A incomplete: $($shotsA | ConvertTo-Json -Compress -Depth 6)"}
     if(!$shotsA.target){throw 'Phase A did not expose a dedicated native render target'}
-    Write-Host "Preview shot A: specimen=$($shotsA.specimen.gem) target=$($shotsA.target) display=$(if($shotsA.renderDisplay){$shotsA.renderDisplay.actors.ToString()+' actors, '+$shotsA.renderDisplay.bound.ToString()+' bound'}else{'none'})"
-    Start-Sleep -Seconds 5
-    Shot 'preview-native-a'
+    $ga=$shotsA.geometry
+    if(!$ga -or !$ga.mesh -or !$ga.material){throw "Phase A display geometry read-back missing: $($shotsA | ConvertTo-Json -Compress -Depth 6)"}
+    if($ga.mesh -notmatch 'SM_Cut_RoundBrilliant'){throw "Phase A mesh read-back unexpected: $($ga.mesh)"}
+    if($ga.material -notmatch ('MI_' + [regex]::Escape([string]$shotsA.specimen.gem))){throw "Phase A material read-back unexpected: $($ga.material)"}
+    Write-Host "Preview shot A: specimen=$($shotsA.specimen.gem) target=$($shotsA.target) geometry=$($ga.mesh)+$($ga.material) rtExport=$($shotsA.rtExport)"
+    $rcA=CapturePreview 'preview-native-a'
+    Write-Host "Preview shot A captured with $rcA region colors"
     $shotsB=Invoke-PreviewCommand 731 'previewshots'
     if($shotsB.phase -ne 'b' -or $shotsB.hostRendered -ne $true -or $shotsB.retained -ne $true){throw "Preview shot phase B incomplete: $($shotsB | ConvertTo-Json -Compress -Depth 6)"}
     if($shotsB.specimen.gem -eq $shotsA.specimen.gem){throw 'Phase B rendered the same specimen as phase A'}
-    Write-Host "Preview shot B: specimen=$($shotsB.specimen.gem) retained=$($shotsB.retained)"
-    Start-Sleep -Seconds 5
-    Shot 'preview-native-b'
+    $gb=$shotsB.geometry
+    if(!$gb -or !$gb.material){throw "Phase B display geometry read-back missing: $($shotsB | ConvertTo-Json -Compress -Depth 6)"}
+    if($gb.material -eq $ga.material){throw "Selection change did not swap the specimen material: $($ga.material)"}
+    if($gb.material -notmatch ('MI_' + [regex]::Escape([string]$shotsB.specimen.gem))){throw "Phase B material read-back unexpected: $($gb.material)"}
+    Write-Host "Preview shot B: specimen=$($shotsB.specimen.gem) retained=$($shotsB.retained) geometry=$($gb.mesh)+$($gb.material) rtExport=$($shotsB.rtExport)"
+    $rcB=CapturePreview 'preview-native-b'
+    Write-Host "Preview shot B captured with $rcB region colors"
     $shotsClose=Invoke-PreviewCommand 732 'previewshots'
     if($shotsClose.phase -ne 'cleanup' -or $shotsClose.slots -ne 0){throw "Preview shot cleanup failed: $($shotsClose | ConvertTo-Json -Compress -Depth 6)"}
     Render-State 734 $false
@@ -843,9 +892,14 @@ public static class ALEWin {
             if($imgA.GetPixel($x,$y).ToArgb() -ne $imgB.GetPixel($x,$y).ToArgb()){$different++}
         }}
         $fraction=$different/$sampled
+        # Rendering validation: each capture's image region must itself show
+        # content, so a blank panel can never satisfy the difference gate.
+        $distinctA=RegionColors $imgA;$distinctB=RegionColors $imgB
+        if($distinctA -lt 8 -or $distinctB -lt 8){throw "Preview capture render regions were blank (A=$distinctA B=$distinctB distinct colors)"}
         [ordered]@{candidate=$expectedCandidate;specimenA=$shotsA.specimen.gem;specimenB=$shotsB.specimen.gem;
             targetA=$shotsA.target;targetB=$shotsB.target;region='image-only';
             sampledPixels=$sampled;differentPixels=$different;
+            regionDistinctA=$distinctA;regionDistinctB=$distinctB;
             differenceFraction=[Math]::Round($fraction,4)} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'ui-preview-comparison.json')
         Write-Host "Preview screenshot comparison (image region): $different/$sampled sampled pixels differ ($([Math]::Round($fraction*100,2))%)"
         if($fraction -lt 0.005){throw 'Preview captures are pixel-identical in the render region; the private 3D render is not visibly specimen-specific'}

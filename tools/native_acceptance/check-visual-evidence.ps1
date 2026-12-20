@@ -46,6 +46,11 @@ try{
     if($different -eq 0){throw 'Private preview captures are pixel-identical in the render region'}
     $comparison=Join-Path $out 'ui-preview-comparison.json'
     $comparisonRecord=if(Test-Path -LiteralPath $comparison -PathType Leaf){Get-Content -LiteralPath $comparison -Raw | ConvertFrom-Json -Depth 6}else{$null}
+    # The harness record must exist and carry non-blank region evidence plus a
+    # genuine specimen difference; a vacuous 'pixels differ' pass is rejected.
+    if(!$comparisonRecord){throw 'Missing ui-preview-comparison.json record'}
+    if([int]$comparisonRecord.regionDistinctA -lt 8 -or [int]$comparisonRecord.regionDistinctB -lt 8){throw 'Preview capture render regions were blank in the harness record'}
+    if([double]$comparisonRecord.differenceFraction -le 0){throw 'Preview comparison record reports no specimen difference'}
 }finally{$imgA.Dispose();$imgB.Dispose()}
 [ordered]@{candidate=$result.candidate;recoveryPending=$false;requiredScreenshots=$items.Count;assertionMilestones=@($result.passed).Count;imageIntegrity='pass';previewComparisonDifferentPixels=$different;previewComparisonRecord=$comparisonRecord;visualReview='required';screenshots=$items.ToArray()} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out 'acceptance-evidence.json')
 Write-Host "PASS visual evidence integrity: $($items.Count) required native images; preview region differs in $different/$sampled sampled pixels; review actual appearance before approval."
