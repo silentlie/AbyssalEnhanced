@@ -4,12 +4,6 @@ on:
     branches: [experiment/homelab-runner-preflight]
     paths: ['tools/native_acceptance/**', '.github/workflows/homelab-native-gameplay.yml']
   workflow_dispatch:
-    inputs:
-      licence:
-        description: 'Local workshop fixture licence (2/3 require manually prepared save)'
-        type: choice
-        options: ['1', '2', '3']
-        default: '1'
 permissions:
   contents: read
 concurrency:
@@ -19,9 +13,9 @@ jobs:
   native-gameplay:
     if: github.ref == 'refs/heads/experiment/homelab-runner-preflight'
     runs-on: [self-hosted, Windows, X64, homelab, ue574, warp]
-    timeout-minutes: 30
+    timeout-minutes: 90
     env:
-      ALE_EXPECTED_CANDIDATE: bacd68aa94e738b639171dd613a45fc6ab5694ce
+      ALE_EXPECTED_CANDIDATE: e2e8071f4fe726e3a5034ae04cdc6144c6ea08f3
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -50,16 +44,16 @@ jobs:
           exit $LASTEXITCODE
       - name: Run real UE4SS gameplay and GUI acceptance
         shell: pwsh
-        env:
-          ALE_FIXTURE_LICENCE: ${{ inputs.licence || '1' }}
         run: |
-          pwsh -NoProfile -STA -File tools/native_acceptance/run-native.ps1 -Licence ([int]$env:ALE_FIXTURE_LICENCE)
-          exit $LASTEXITCODE
-      - name: Validate final visual evidence
-        shell: pwsh
-        run: |
-          pwsh -NoProfile -File tools/native_acceptance/check-visual-evidence.ps1
-          exit $LASTEXITCODE
+          # Genuine licence 1/2/3 workshop fixtures, sequentially on the
+          # dedicated runner; each run validates its own unlock behaviour
+          # against its fixture save and carries its own evidence directory.
+          foreach ($lic in @(1,2,3)) {
+            pwsh -NoProfile -STA -File tools/native_acceptance/run-native.ps1 -Licence $lic
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            pwsh -NoProfile -File tools/native_acceptance/check-visual-evidence.ps1 -Licence $lic
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Upload only game client captures and test evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -67,17 +61,10 @@ jobs:
           name: ale-native-gameplay-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/*.png
-            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/result.json
-            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/runtime-summary.json
-            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/resource-report.json
-            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/design-resources.json
-            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/ui-*.json
-            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/acceptance-evidence.json
-            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/visual-report.json
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/*.json
             ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/stages.txt
-            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/state.json
-            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/table-layout.json
-            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/probe-*.json
-            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/capture-*.json
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}-L*/*.png
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}-L*/*.json
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}-L*/stages.txt
           retention-days: 7
           if-no-files-found: warn

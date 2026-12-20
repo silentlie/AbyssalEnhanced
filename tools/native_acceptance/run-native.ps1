@@ -6,6 +6,9 @@ $candidate = Join-Path $root 'candidate'
 $expectedCandidate = $env:ALE_EXPECTED_CANDIDATE
 if ($expectedCandidate -notmatch '^[0-9a-fA-F]{40}$') { throw 'Require an explicit pinned ALE_EXPECTED_CANDIDATE SHA' }
 $out = Join-Path $env:RUNNER_TEMP "ale-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+# Licence 2/3 runs carry their own evidence directory; check-visual-evidence.ps1
+# takes the same licence parameter so both agree on the path.
+if($Licence -gt 1){$out += "-L$Licence"}
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $env:ALE_NATIVE_CI_OUT = $out
 $game = 'C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64'
@@ -902,6 +905,11 @@ public static class ALEWin {
     Write-Host "Preview shot B captured with $($rcB.region) region colors, panel=$($rcB.panel)"
     $shotsClose=Invoke-PreviewCommand 732 'previewshots'
     if($shotsClose.phase -ne 'cleanup' -or $shotsClose.slots -ne 0){throw "Preview shot cleanup failed: $($shotsClose | ConvertTo-Json -Compress -Depth 6)"}
+    # Native cleanup evidence: host slots freed and the world's transient
+    # preview actors returned to the phase-A baseline.
+    if($shotsClose.nativeLiveAfter -ne 0){throw "Cleanup left native preview slots behind: $($shotsClose.nativeLiveAfter)"}
+    if($shotsClose.transientActorsAfter -ne $shotsClose.transientBaseline){throw "Preview actors leaked into the world: after=$($shotsClose.transientActorsAfter) baseline=$($shotsClose.transientBaseline)"}
+    Write-Host "Cleanup evidence: nativeLive $($shotsClose.nativeLiveBefore)->$($shotsClose.nativeLiveAfter), transient actors $($shotsClose.transientActorsBefore)->$($shotsClose.transientActorsAfter) (baseline $($shotsClose.transientBaseline))"
     Render-State 734 $false
     # The observer re-exports the RT on every re-capture tick while the panel is
     # open; wait until both exports stop changing so the comparison reads the
@@ -955,6 +963,11 @@ public static class ALEWin {
             if($ca.Count -lt 8 -or $cb.Count -lt 8){throw "Render-target exports blank (A=$($ca.Count) B=$($cb.Count) colors)"}
             if($rtFraction -lt 0.02){throw "Render-target exports differ by only $rtDifferent/$rtSampled pixels ($([Math]::Round($rtFraction*100,2))%); below the 2% specimen-silhouette floor, so the captures do not prove specimen-specific rendering"}
             $distinctA=RegionColors $imgA;$distinctB=RegionColors $imgB
+            # The UMG image region must actually display the capture: a blank
+            # region (flat panel background) or an indistinguishable pair fails
+            # the run instead of passing vacuously behind the panel gate.
+            if($distinctA -lt 8 -or $distinctB -lt 8){throw "Preview screen regions blank (A=$distinctA B=$distinctB distinct colors); the UMG widget is not displaying the capture"}
+            if($different -eq 0){throw 'Preview screen captures are indistinguishable in the image region; previews are not specimen-specific'}
             [ordered]@{candidate=$expectedCandidate;specimenA=$shotsA.specimen.gem;specimenB=$shotsB.specimen.gem;
                 targetA=$shotsA.target;targetB=$shotsB.target;region='image-only';
                 sampledPixels=$sampled;differentPixels=$different;

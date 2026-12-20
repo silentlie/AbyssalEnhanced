@@ -45,8 +45,9 @@ if ciOut and ciOut~='' then
         -- RT_ShowItem) to the image. This engine renders a raw render target
         -- straight on a brush as flat black, so the slot's transient dynamic
         -- material (which samples the target) is preferred; the production
-        -- SetBrushFromTexture path and explicit Slate brush resource remain as
-        -- fallbacks. No other display path is used.
+        -- SetBrushFromTexture path (two-argument arity first: the one-argument
+        -- call fails UFunction setup on this surface) and the explicit Slate
+        -- brush resource remain as fallbacks. No other display path is used.
         local display=nil
         local probe={}
         if mid and C.valid(mid) then
@@ -56,12 +57,11 @@ if ciOut and ciOut~='' then
         else
             probe.material='no material'
         end
-        -- Bind the slot's DEDICATED render target (never the game's shared
-        -- RT_ShowItem) to the image. This engine renders a raw render target
-        -- straight on a brush as flat black, so the slot's transient dynamic
-        -- material (which samples the target) is preferred; the production
-        -- SetBrushFromTexture path and explicit Slate brush resource remain as
-        -- fallbacks. No other display path is used.
+        if not display then
+            local ok,e=pcall(function() img:SetBrushFromTexture(target,false) end)
+            probe.texture2=ok and 'ok' or tostring(e):sub(1,80)
+            if ok then display='SetBrushFromTexture(target,false)' end
+        end
         if not display then
             local ok,e=pcall(function() img:SetBrushFromTexture(target) end)
             probe.texture=ok and 'ok' or tostring(e):sub(1,80)
@@ -115,6 +115,24 @@ if ciOut and ciOut~='' then
         return 'error:'..table.concat(errs,' | ')
     end
     local tick=0
+    -- Transient mod-owned preview actors in the world (capture/display/light
+    -- classes under /Engine/Transient). Phase A records the count before any
+    -- preview resource exists; cleanup must return the world to it, proving
+    -- release destroyed every spawned actor instead of trusting the call.
+    local transientBaseline=nil
+    local function transientModActors()
+        local n=0
+        local each=ForEachUObject
+        if type(each)~='function' then return -1 end
+        each(function(o)
+            local nm=C.try(function() return o:GetFullName() end)
+            if not nm or not nm:find('/Engine/Transient',1,true) then return end
+            local cls=C.try(function() local c=o:GetClass(); return c and c:GetFullName() end)
+            if cls and (cls:find('SceneCapture2D',1,true) or cls:find('StaticMeshActor',1,true)
+                or cls:find('PointLight',1,true)) then n=n+1 end
+        end)
+        return n
+    end
     local function pollCI()
         tick=tick+1
         if shotsRoot and recapture and tick%4==0 then
@@ -521,6 +539,9 @@ if ciOut and ciOut~='' then
                             P=require('ale_preview').default()
                             assert(P.status().hostAttached,'native preview host unavailable')
                             assert(#minerals>=2,'Private preview shots need at least two minerals')
+                            -- World baseline BEFORE any preview actor exists: cleanup
+                            -- must return the transient actor count to this value.
+                            transientBaseline=transientModActors()
                             local a=minerals[1]
                             assert(P.claim('ci-shots','ci://preview-shots',{gem=nameOf(a),color=colourOf(a)})==true,'shot slot claim failed')
                             local cmd=P.render3d('ci-shots')
@@ -561,7 +582,9 @@ if ciOut and ciOut~='' then
                                 hostRendered=true,retained=true,renderDisplay=cmd.display,target=targetName,
                                 geometry=P.bindings('ci-shots'),rtExport=exportRenderTarget(target,'preview-rt-b')}
                         else
-                            -- Cleanup: panel removed, every slot released.
+                            -- Cleanup: panel removed, every slot released. Native
+                            -- evidence: the host's live-slot counter and the world's
+                            -- transient actor count must both return to baseline.
                             if shotsRoot and C.valid(shotsRoot) then
                                 shotsRoot:RemoveFromParent()
                                 assert(not shotsRoot:IsInViewport(),'preview panel remained attached')
@@ -569,10 +592,22 @@ if ciOut and ciOut~='' then
                             shotsRoot,shotsTarget=nil,nil
                             recapture=nil
                             shotRtName=nil
+                            local hostBefore=P.host()
+                            local liveBefore=hostBefore and hostBefore.stats().live or -1
+                            local transientBefore=transientModActors()
                             P.reset()
                             local status=P.status()
                             assert(status.slots==0,'cleanup left preview slots behind')
-                            return {schema=1,phase='cleanup',slots=status.slots,hostAttached=status.hostAttached}
+                            local liveAfter=hostBefore and hostBefore.stats().live or nil
+                            local transientAfter=transientModActors()
+                            assert(liveAfter==0,'cleanup left native preview slots behind: '..tostring(liveAfter))
+                            assert(transientBaseline~=nil and transientAfter==transientBaseline,
+                                'preview actors leaked into the world: after='..tostring(transientAfter)..
+                                ' baseline='..tostring(transientBaseline))
+                            return {schema=1,phase='cleanup',slots=status.slots,hostAttached=status.hostAttached,
+                                nativeLiveBefore=liveBefore,nativeLiveAfter=liveAfter,
+                                transientActorsBefore=transientBefore,transientActorsAfter=transientAfter,
+                                transientBaseline=transientBaseline}
                         end
                     end)
                     if not ok then report={error=tostring(report),diagnostic=diagnostic} end

@@ -1,7 +1,10 @@
 # Evidence integrity gate, not a substitute for human visual review.
+param([int]$Licence=1)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Drawing
 $out=Join-Path $env:RUNNER_TEMP "ale-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+# Mirror run-native.ps1's evidence directory for licence 2/3 runs.
+if($Licence -gt 1){$out += "-L$Licence"}
 $result=Get-Content -LiteralPath (Join-Path $out 'result.json') -Raw | ConvertFrom-Json
 if($result.recoveryPending){throw 'Original game recovery pending'}
 $expectedCandidate=$env:ALE_EXPECTED_CANDIDATE
@@ -60,18 +63,24 @@ try{
     if([double]$comparisonRecord.panelFractionA -lt 0.9 -or [double]$comparisonRecord.panelFractionB -lt 0.9){throw 'Preview captures lack the composited panel frame'}
 }finally{$rtA.Dispose();$rtB.Dispose()}
 # Screen captures stay part of the evidence set (panel compositing); their
-# image regions are recorded but not enforced, since this build cannot display
-# a raw render target inside the UMG brush.
+# image regions must also prove the UMG widget displays the capture: a blank
+# region or an indistinguishable pair fails independently of run-native.
 $imgA=[Drawing.Bitmap]::new((Join-Path $out 'preview-native-a.png'))
 $imgB=[Drawing.Bitmap]::new((Join-Path $out 'preview-native-b.png'))
 try{
     $x0=[int]($imgA.Width*0.33);$x1=[int]($imgA.Width*0.67)
     $y0=[int]($imgA.Height*0.20);$y1=[int]($imgA.Height*0.61)
     $different=0;$sampled=0
+    $ca=[Collections.Generic.HashSet[int]]::new()
+    $cb=[Collections.Generic.HashSet[int]]::new()
     for($x=$x0;$x -lt $x1;$x+=7){for($y=$y0;$y -lt $y1;$y+=7){
+        $pa=$imgA.GetPixel($x,$y).ToArgb();$pb=$imgB.GetPixel($x,$y).ToArgb()
+        [void]$ca.Add($pa);[void]$cb.Add($pb)
         $sampled++
-        if($imgA.GetPixel($x,$y).ToArgb() -ne $imgB.GetPixel($x,$y).ToArgb()){$different++}
+        if($pa -ne $pb){$different++}
     }}
+    if($ca.Count -lt 8 -or $cb.Count -lt 8){throw "Preview screen regions blank (A=$($ca.Count) B=$($cb.Count) colors); the UMG widget is not displaying the capture"}
+    if($different -eq 0){throw 'Preview screen captures are indistinguishable in the image region; previews are not specimen-specific'}
 }finally{$imgA.Dispose();$imgB.Dispose()}
 [ordered]@{candidate=$result.candidate;recoveryPending=$false;requiredScreenshots=$items.Count;assertionMilestones=@($result.passed).Count;imageIntegrity='pass';previewRtComparisonDifferentPixels=$rtDifferent;previewRtComparisonSampledPixels=$rtSampled;previewScreenComparisonDifferentPixels=$different;previewComparisonRecord=$comparisonRecord;visualReview='required';screenshots=$items.ToArray()} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out 'acceptance-evidence.json')
 Write-Host "PASS visual evidence integrity: $($items.Count) required native images; render-target exports differ in $rtDifferent/$rtSampled sampled pixels; review actual appearance before approval."
