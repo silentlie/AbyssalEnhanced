@@ -874,8 +874,15 @@ function M.new(options)
             end)
         end
         local frame = slot.frame or {}
+        -- Scale and hidden-state read-backs explain a missing silhouette: an
+        -- inert scale surface leaves the gem centimetre-tiny, and a rig that
+        -- stayed hidden from the pool renders nothing at all.
+        local hiddenRb = C.try(function() return entry.actor:IsHidden() end)
+        if hiddenRb == nil then hiddenRb = C.try(function() return entry.actor.bHidden end) end
         return {mesh = name(mesh), material = name(C.try(function() return comp:GetMaterial(0) end)),
                 actors = #slot.displayActors, meshActors = stuck,
+                scale = C.try(function() return entry.scale end) or 'none',
+                hidden = (hiddenRb == true and 'hidden') or (hiddenRb == false and 'visible') or tostring(hiddenRb),
                 displayBox = (valid(box) and valid(box.Min) and valid(box.Max))
                     and (fmtVec(box.Min)..'..'..fmtVec(box.Max)) or 'unavailable',
                 ownerLoc = fmtVec(ownerLoc),
@@ -900,7 +907,9 @@ function M.new(options)
 
     -- Honest counters for the pipeline's status report.
     function H.stats()
-        return { created = H.created, rendered = H.rendered, degraded = H.degraded, live = (function()
+        return { created = H.created, rendered = H.rendered, degraded = H.degraded,
+                 pooled = #POOLED.rigs,
+                 live = (function()
             local n = 0; for _ in pairs(H.slots) do n = n + 1 end; return n end)() }
     end
 
