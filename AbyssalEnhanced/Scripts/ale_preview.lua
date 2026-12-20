@@ -146,6 +146,13 @@ function M.new(limits)
         if not host or type(host.target)~='function' then return nil end
         return host.target(id)
     end
+
+    -- Read-back of the slot's bound display geometry/material (mesh + material
+    -- full names); nil when the attached host cannot report bindings.
+    function P.bindings(id)
+        if not host or type(host.bindings)~='function' then return nil end
+        return host.bindings(id)
+    end
     -- The slot's transient display material (samples its dedicated render
     -- target); nil when the native host is absent or the material failed to
     -- build. Callers degrade to a direct texture binding on nil.

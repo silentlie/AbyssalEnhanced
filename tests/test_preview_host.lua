@@ -33,7 +33,8 @@ local failBind = false
 local meshActorClass = stub('StaticMeshActor class')
 local function makeMeshComp()
     local comp = stub('StaticMeshComponent', {
-        SetStaticMesh = function(self, mesh) self.mesh = mesh end,
+        -- The engine reflects the bound mesh as a property; keep both surfaces.
+        SetStaticMesh = function(self, mesh) self.mesh = mesh; self.StaticMesh = mesh end,
         SetMaterial = function(self, idx, mat)
             if failBind then error('bind boom') end
             self.material = mat
@@ -90,7 +91,8 @@ local matlib = stub('KismetMaterialLibrary', {
             parent = parent,
             params = {},
             SetTextureParameterValue = function(self, pname, tex)
-                self.params[pname.Name] = tex
+                -- Parameter names arrive as FName objects or plain strings.
+                self.params[pname.Name or pname] = tex
             end
         })
         mids[#mids + 1] = mid
@@ -259,5 +261,24 @@ assert(h6.material('slot-e') == nil
 assert(h6.render3d({ slot = 'slot-e', specimen = { gem = 'Amethyst' } }) == true,
        'render must not depend on the display material')
 StaticFindObject = engineSurface
+
+-- 8. Bindings read-back proves what the display geometry actually carries, per
+-- slot; the pipeline delegates to the same read-back.
+local b = h6.bindings('slot-e')
+assert(b and b.mesh == 'SM_Cut_RoundBrilliant' and b.material == 'MI_Amethyst' and b.actors == 12,
+       'bindings read-back wrong: ' .. tostring(b))
+assert(h6.bindings('no-such-slot') == nil, 'bindings for a missing slot must be nil')
+assert(pipe.bindings('gem-x') and pipe.bindings('gem-x').material == 'MI_Amethyst',
+       'pipeline bindings delegate missing')
+
+-- 8b. With no global FName on the engine surface, display materials still build
+-- through plain-string parameter names; a real native failure degrades instead.
+local savedFName = FName
+FName = nil
+local h7 = Host.new()
+assert(h7.create_preview('slot-f') == true, 'create without FName failed')
+assert(h7.material('slot-f') ~= nil and h7.slots['slot-f'].materialError == nil,
+       'display material failed without FName: ' .. tostring(h7.slots['slot-f'].materialError))
+FName = savedFName
 
 print('Native render host contract, degradation, specimen-specific rendering and pipeline integration passed')
