@@ -52,8 +52,10 @@ local function renderGemPreview(s,r)
     if not target then return end
     -- The game displays captures through materials that sample the target; a
     -- raw render target bound straight to a brush renders flat black in this
-    -- engine. Prefer the slot's transient dynamic material, falling back to
-    -- the direct texture binding when it is unavailable.
+    -- engine. Prefer the slot's transient dynamic material, then the direct
+    -- texture binding (two-argument arity first: the one-argument call fails
+    -- UFunction setup on this surface), falling back to the Slate brush
+    -- resource when both method surfaces are unavailable.
     local mid=pipe.previewMaterial(id)
     if s.gemBase then
         pcall(function()
@@ -61,7 +63,9 @@ local function renderGemPreview(s,r)
                 local ok=pcall(function() s.gemBase:SetBrushFromMaterial(mid) end)
                 if ok then return end
             end
-            local ok=pcall(function() s.gemBase:SetBrushFromTexture(target) end)
+            local ok=pcall(function() s.gemBase:SetBrushFromTexture(target,false) end)
+            if ok then return end
+            ok=pcall(function() s.gemBase:SetBrushFromTexture(target) end)
             if ok then return end
             -- Native-verified fallback: assign the render target straight onto
             -- the image's Slate brush resource (the method surface above is
