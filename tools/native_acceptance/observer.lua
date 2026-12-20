@@ -132,19 +132,35 @@ if ciOut and ciOut~='' then
     -- destroyed every spawned actor instead of trusting the call.
     local transientBaseline=nil
     local settledState=nil
-    -- Pending-kill detection via UE4SS HasAnyInternalFlags (0x20000000 =
-    -- EInternalObjectFlags::PendingKill). IsValid() stays true for a pending-kill
-    -- actor until GC purges it, so the world count must exclude pending-kill
-    -- actors: they are destroyed-but-deferred, not leaks. Returns the live count
-    -- and how many were excluded as pending-kill.
-    local PENDING_KILL_INTERNAL_FLAG=0x20000000
-    local function isPendingKill(o)
-        local ok,v=pcall(function() return o:HasAnyInternalFlags(PENDING_KILL_INTERNAL_FLAG) end)
-        return ok and v==true
+    -- Destruction detection. AActor::Destroy is latent and the GC-time
+    -- EInternalObjectFlags::PendingKill only appears once garbage collection
+    -- processes the object; immediately after a destroy the object carries the
+    -- EObjectFlags destruction bits instead (RF_BeginDestroyed 0x8000 /
+    -- RF_FinishDestroyed 0x10000). Check every destruction signal so a
+    -- deferred-but-real destroy is excluded from the leak count, and tally which
+    -- signals the lingering actors actually carry as evidence.
+    local DESTROY_SIGNALS={
+        {mode='flags',value=0x8000,label='beginDestroyed'},    -- RF_BeginDestroyed
+        {mode='flags',value=0x10000,label='finishDestroyed'},  -- RF_FinishDestroyed
+        {mode='internal',value=0x20000000,label='pendingKill'},-- EInternalObjectFlags::PendingKill
+    }
+    local function destroySignal(o)
+        for _,s in ipairs(DESTROY_SIGNALS) do
+            local ok,v
+            if s.mode=='flags' then
+                ok,v=pcall(function() return o:HasAnyFlags(s.value) end)
+            else
+                ok,v=pcall(function() return o:HasAnyInternalFlags(s.value) end)
+            end
+            if ok and v==true then return s.label end
+        end
+        return nil
     end
+    local transientFlagTally=nil
     local function transientModActors()
         local n=0
         local pending=0
+        local tally={}
         local each=ForEachUObject
         if type(each)~='function' then return -1,0 end
         each(function(o)
@@ -156,9 +172,17 @@ if ciOut and ciOut~='' then
             local cls=C.try(function() local c=o:GetClass(); return c and c:GetFullName() end)
             if cls and (cls:find('SceneCapture2D',1,true) or cls:find('StaticMeshActor',1,true)
                 or cls:find('PointLight',1,true)) then
-                if isPendingKill(o) then pending=pending+1 else n=n+1 end
+                local sig=destroySignal(o)
+                if sig then
+                    pending=pending+1
+                    tally[sig]=(tally[sig] or 0)+1
+                else
+                    n=n+1
+                    tally.alive=(tally.alive or 0)+1
+                end
             end
         end)
+        transientFlagTally=tally
         return n,pending
     end
     local function pollCI()
@@ -620,7 +644,8 @@ if ciOut and ciOut~='' then
                             local transientAfter,pendingAfter=transientModActors()
                             return {schema=1,phase='settled',
                                 nativeLiveAfter=st.host and st.host.stats().live or nil,
-                                transientAfter=transientAfter,pendingKillExcluded=pendingAfter,transientBaseline=st.baseline}
+                                transientAfter=transientAfter,pendingKillExcluded=pendingAfter,
+                                flagTally=transientFlagTally,transientBaseline=st.baseline}
                         else
                             if shotsRoot and C.valid(shotsRoot) then
                                 shotsRoot:RemoveFromParent()
@@ -632,11 +657,13 @@ if ciOut and ciOut~='' then
                             local hostBefore=P.host()
                             local liveBefore=hostBefore and hostBefore.stats().live or -1
                             local transientBefore,pendingBefore=transientModActors()
+                            local tallyBefore=transientFlagTally
                             local reset=P.reset()
                             local status=P.status()
                             assert(status.slots==0,'cleanup left preview slots behind')
                             local liveAfter=hostBefore and hostBefore.stats().live or nil
                             local transientAfter,pendingAfter=transientModActors()
+                            local tallyAfter=transientFlagTally
                             assert(liveAfter==0,'cleanup left native preview slots behind: '..tostring(liveAfter))
                             -- Per-handle destroy verification travels as evidence;
                             -- the authoritative world check is the settled rescan
@@ -649,6 +676,7 @@ if ciOut and ciOut~='' then
                                 nativeLiveBefore=liveBefore,nativeLiveAfter=liveAfter,
                                 transientActorsBefore=transientBefore,transientActorsAfter=transientAfter,
                                 pendingKillExcludedBefore=pendingBefore,pendingKillExcludedAfter=pendingAfter,
+                                flagTallyBefore=tallyBefore,flagTallyAfter=tallyAfter,
                                 transientBaseline=transientBaseline,releaseErrors=(reset and reset.errors) or {}}
                         end
                     end)
