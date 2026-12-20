@@ -798,6 +798,12 @@ public static class ALEWin {
             $b.Dispose()
             Start-Sleep -Seconds 3
         }
+        # Keep the last rejected frame as evidence of what the screen showed.
+        $r=Bounds
+        $b=[Drawing.Bitmap]::new($r.Width,$r.Height)
+        $g=[Drawing.Graphics]::FromImage($b)
+        try{ $g.CopyFromScreen($r.Left,$r.Top,0,0,$b.Size) } finally { $g.Dispose() }
+        $b.Save((Join-Path $out "$name-reject.png"),[Drawing.Imaging.ImageFormat]::Png)
         throw "Preview capture $($name): panel frame or render region not composited after 10 attempts"
     }
     function Select-PreviewControl([double]$x,[double]$y) {
