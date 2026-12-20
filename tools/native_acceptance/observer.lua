@@ -678,6 +678,7 @@ if ciOut and ciOut~='' then
                                 pendingKillExcludedBefore=pendingBefore,pendingKillExcludedAfter=pendingAfter,
                                 flagTallyBefore=tallyBefore,flagTallyAfter=tallyAfter,
                                 lastReleaseDiag=(hostBefore and hostBefore.lastReleaseDiag) or nil,
+                                hostStatsBefore=(hostBefore and hostBefore.stats and hostBefore.stats()) or nil,
                                 transientBaseline=transientBaseline,releaseErrors=(reset and reset.errors) or {}}
                         end
                     end)
