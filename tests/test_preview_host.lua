@@ -30,11 +30,15 @@ local lib = stub('KismetRenderingLibrary', {
 local displayComps = {}
 local displayDestroyed = 0
 local failBind = false
+local brokenMeshSetter = false
 local meshActorClass = stub('StaticMeshActor class')
 local function makeMeshComp()
     local comp = stub('StaticMeshComponent', {
         -- The engine reflects the bound mesh as a property; keep both surfaces.
-        SetStaticMesh = function(self, mesh) self.mesh = mesh; self.StaticMesh = mesh end,
+        SetStaticMesh = function(self, mesh)
+            if brokenMeshSetter then return end -- no-op surface: property must stick
+            self.mesh = mesh; self.StaticMesh = mesh
+        end,
         SetMaterial = function(self, idx, mat)
             if failBind then error('bind boom') end
             self.material = mat
@@ -267,9 +271,24 @@ StaticFindObject = engineSurface
 local b = h6.bindings('slot-e')
 assert(b and b.mesh == 'SM_Cut_RoundBrilliant' and b.material == 'MI_Amethyst' and b.actors == 12,
        'bindings read-back wrong: ' .. tostring(b))
+assert(b.meshActors == 12 and b.meshProbe.prop == 'object',
+       'mesh read-back surface not proven: ' .. tostring(b.meshProbe))
 assert(h6.bindings('no-such-slot') == nil, 'bindings for a missing slot must be nil')
 assert(pipe.bindings('gem-x') and pipe.bindings('gem-x').material == 'MI_Amethyst',
        'pipeline bindings delegate missing')
+
+-- 8c. A setter that is a no-op on this surface must not count as bound: the
+-- property-write fallback sticks and the read-back proves every actor carries
+-- the specimen mesh (run 50587752818: unverified binds captured an empty scene).
+brokenMeshSetter = true
+local h9 = Host.new()
+assert(h9.create_preview('slot-h') == true)
+assert(h9.render3d({ slot = 'slot-h', specimen = { gem = 'Amethyst' } }) == true,
+       'render must survive a no-op mesh setter via the property fallback')
+local b9 = h9.bindings('slot-h')
+assert(b9 and b9.meshActors == 12 and b9.mesh == 'SM_Cut_RoundBrilliant',
+       'no-op setter not recovered by read-back: ' .. tostring(b9))
+brokenMeshSetter = false
 
 -- 8b. Without a global FName on the engine surface the display material degrades
 -- with its recorded reason (string parameter names crash the engine natively);
