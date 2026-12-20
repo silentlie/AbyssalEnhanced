@@ -57,10 +57,12 @@ local DISPLAY_OFFSETS = {
 -- Capture isolation: every slot owns a distinct angular sector of a ring
 -- around the world origin, so one slot's capture can never see another
 -- slot's specimen. Deterministic from the slot id; the radius keeps sectors
--- disjoint beyond the spray extent. Camera placement is spawn-time only
--- (SetActorLocation is a TrivialObject on this engine).
+-- disjoint beyond the spray extent. The capture sits at its cluster centre -
+-- the framing proven by the RT silhouette floor - with the whole rig rotated
+-- per slot. Placement is spawn-time only (SetActorLocation is a TrivialObject
+-- on this engine).
 local ANCHOR_RADIUS = 1024
-local VANTAGE_OFFSET = { X = -192, Y = 0, Z = 64 }
+local VANTAGE_OFFSET = { X = 0, Y = 0, Z = 0 }
 local function rotateXZ(v, angle)
     local c, s = math.cos(angle), math.sin(angle)
     return { X = v.X * c - v.Y * s, Y = v.X * s + v.Y * c, Z = v.Z }
