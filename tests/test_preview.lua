@@ -122,9 +122,16 @@ local rl={a=true,b=true}
 assert(rr.attach({create_preview=function(id) rl[id]=true; return true end,
                   release=function(id) rl[id]=nil; rel[#rel+1]=id end})==true)
 assert(rr.claim('r1','x')==true and rr.claim('r2','y')==true)
-rr.reset()
+local rret=rr.reset()
+assert(#rret.errors==0)
 assert(#rel==2 and rel[1]=='r1' and rel[2]=='r2' and rr.status().hostAttached==false)
 assert(rr.status().nativeLive==nil)
+-- Release failures returned by the host surface through reset, not swallowed.
+local rs=P.new({maxSlots=2})
+assert(rs.attach({create_preview=function() return true end,
+                  release=function() return 'boom survived' end})==true)
+assert(rs.claim('s1','x')==true)
+assert(rs.reset().errors[1]=='boom survived')
 -- A raising host release is recorded on the slot, never swallowed.
 local rb2=P.new({maxSlots=2})
 assert(rb2.attach({create_preview=function() return true end,

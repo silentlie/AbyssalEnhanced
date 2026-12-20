@@ -483,19 +483,22 @@ function M.new(options)
         local slot = H.slots[id]
         if not slot then return end
         H.slots[id] = nil
-        for _, entry in ipairs(slot.displayActors or {}) do
-            local actor = entry.actor
-            if valid(actor) and hasMethod(actor, 'K2_DestroyActor') then
+        -- Destroy every owned actor and verify each handle actually died: a
+        -- silently-failed destroy would leak geometry into the world, and the
+        -- caller must see that instead of trusting the call.
+        local survivors = 0
+        local function destroy(actor)
+            if not valid(actor) then return end
+            if hasMethod(actor, 'K2_DestroyActor') then
                 try(function() actor:K2_DestroyActor() end)
             end
+            if valid(actor) then survivors = survivors + 1 end
         end
-        local actor = slot.captureActor
-        if valid(actor) and hasMethod(actor, 'K2_DestroyActor') then
-            try(function() actor:K2_DestroyActor() end)
-        end
-        local light = slot.displayLight
-        if valid(light) and hasMethod(light, 'K2_DestroyActor') then
-            try(function() light:K2_DestroyActor() end)
+        for _, entry in ipairs(slot.displayActors or {}) do destroy(entry.actor) end
+        destroy(slot.captureActor)
+        destroy(slot.displayLight)
+        if survivors > 0 then
+            return string.format('%d preview actors survived release', survivors)
         end
     end
 
