@@ -385,6 +385,29 @@ if ciOut and ciOut~='' then
                             pcall(function() H.release('ci-diag2') end)
                             return C.json(out)
                         end)
+                        -- Mesh-capture viability: does a per-specimen gem material
+                        -- (MI_<MineralName>) actually exist for the preview specimens,
+                        -- and is the StaticMeshComponent surface present? Read-only
+                        -- StaticFindObject checks; nothing is spawned or bound.
+                        probe('gemMaterials',function()
+                            local cat=R.catalogue()
+                            local minerals=(cat and cat.minerals) or {}
+                            local out={}
+                            for i=1,math.min(2,#minerals) do
+                                local row=minerals[i]
+                                local n=row.MineralName or row.name or row.id
+                                local base='MI_'..tostring(n)
+                                local path='/Game/AGCMC/OreAndGem/Material/'..base..'.'..base
+                                local ok,obj=pcall(StaticFindObject,path)
+                                out[tostring(n)]= ok and (C.valid(obj) and 'exists' or 'nil') or 'error'
+                            end
+                            return C.json(out)
+                        end)
+                        probe('staticMeshSurface',function()
+                            local cls=StaticFindObject('/Script/Engine.StaticMeshComponent')
+                            local mesh=StaticFindObject('/Game/AGCMC/OreAndGem/Meshes/Cuts/SM_Cut_RoundBrilliant.SM_Cut_RoundBrilliant')
+                            return 'comp='..(C.valid(cls) and 'valid' or 'nil')..',cutMesh='..(C.valid(mesh) and 'valid' or 'nil')
+                        end)
                         return rep
                     end
                     local name='ui-preview-'..sequence..'.json'
