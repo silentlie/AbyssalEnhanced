@@ -132,10 +132,21 @@ if ciOut and ciOut~='' then
     -- destroyed every spawned actor instead of trusting the call.
     local transientBaseline=nil
     local settledState=nil
+    -- Pending-kill detection via UE4SS HasAnyInternalFlags (0x20000000 =
+    -- EInternalObjectFlags::PendingKill). IsValid() stays true for a pending-kill
+    -- actor until GC purges it, so the world count must exclude pending-kill
+    -- actors: they are destroyed-but-deferred, not leaks. Returns the live count
+    -- and how many were excluded as pending-kill.
+    local PENDING_KILL_INTERNAL_FLAG=0x20000000
+    local function isPendingKill(o)
+        local ok,v=pcall(function() return o:HasAnyInternalFlags(PENDING_KILL_INTERNAL_FLAG) end)
+        return ok and v==true
+    end
     local function transientModActors()
         local n=0
+        local pending=0
         local each=ForEachUObject
-        if type(each)~='function' then return -1 end
+        if type(each)~='function' then return -1,0 end
         each(function(o)
             local nm=C.try(function() return o:GetFullName() end)
             -- Runtime-spawned actors outer on the persistent level; widget-tree
@@ -144,9 +155,11 @@ if ciOut and ciOut~='' then
             if not nm or not (nm:find(':PersistentLevel.',1,true) or nm:find('/Engine/Transient',1,true)) then return end
             local cls=C.try(function() local c=o:GetClass(); return c and c:GetFullName() end)
             if cls and (cls:find('SceneCapture2D',1,true) or cls:find('StaticMeshActor',1,true)
-                or cls:find('PointLight',1,true)) then n=n+1 end
+                or cls:find('PointLight',1,true)) then
+                if isPendingKill(o) then pending=pending+1 else n=n+1 end
+            end
         end)
-        return n
+        return n,pending
     end
     local function pollCI()
         tick=tick+1
@@ -599,12 +612,15 @@ if ciOut and ciOut~='' then
                         elseif n==733 then
                             -- Settled cleanup rescan: destroyed actors purge on GC,
                             -- so the world check runs after the settle window instead
-                            -- of trusting immediate post-release counts.
+                            -- of trusting immediate post-release counts. Pending-kill
+                            -- actors are excluded from the live count (deferred
+                            -- destroys, not leaks); pendingKillExcluded proves it.
                             local st=settledState
                             assert(st,'cleanup settle state missing (run 732 first)')
+                            local transientAfter,pendingAfter=transientModActors()
                             return {schema=1,phase='settled',
                                 nativeLiveAfter=st.host and st.host.stats().live or nil,
-                                transientAfter=transientModActors(),transientBaseline=st.baseline}
+                                transientAfter=transientAfter,pendingKillExcluded=pendingAfter,transientBaseline=st.baseline}
                         else
                             if shotsRoot and C.valid(shotsRoot) then
                                 shotsRoot:RemoveFromParent()
@@ -615,21 +631,24 @@ if ciOut and ciOut~='' then
                             shotRtName=nil
                             local hostBefore=P.host()
                             local liveBefore=hostBefore and hostBefore.stats().live or -1
-                            local transientBefore=transientModActors()
+                            local transientBefore,pendingBefore=transientModActors()
                             local reset=P.reset()
                             local status=P.status()
                             assert(status.slots==0,'cleanup left preview slots behind')
                             local liveAfter=hostBefore and hostBefore.stats().live or nil
-                            local transientAfter=transientModActors()
+                            local transientAfter,pendingAfter=transientModActors()
                             assert(liveAfter==0,'cleanup left native preview slots behind: '..tostring(liveAfter))
                             -- Per-handle destroy verification travels as evidence;
                             -- the authoritative world check is the settled rescan
                             -- (verb 733), because destroyed actors purge on GC and
                             -- immediate counts cannot distinguish deferred from leaked.
+                            -- pendingKillExcluded* count actors destroyed-but-deferred
+                            -- (excluded from the live count), proving a clean release.
                             settledState={host=hostBefore,baseline=transientBaseline,liveBefore=liveBefore}
                             return {schema=1,phase='cleanup',slots=status.slots,hostAttached=status.hostAttached,
                                 nativeLiveBefore=liveBefore,nativeLiveAfter=liveAfter,
                                 transientActorsBefore=transientBefore,transientActorsAfter=transientAfter,
+                                pendingKillExcludedBefore=pendingBefore,pendingKillExcludedAfter=pendingAfter,
                                 transientBaseline=transientBaseline,releaseErrors=(reset and reset.errors) or {}}
                         end
                     end)
