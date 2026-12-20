@@ -71,7 +71,17 @@ local function valid(o)
     return C.valid(o) == true
 end
 
--- Preserves both return values: guarded native calls degrade as (nil, reason)
+-- Read the mesh a component actually carries. The setter function and the
+-- reflected property are both surfaces; either one proving the binding is
+-- enough, and neither may be trusted without a read-back (run 50587752818:
+-- SetStaticMesh counted as bound while the capture stayed empty).
+local function meshReadback(comp)
+    local v = C.try(function() return comp:GetStaticMesh() end)
+    if not valid(v) then v = C.try(function() return comp.StaticMesh end) end
+    return v
+end
+
+-- Preserve both return values: guarded native calls degrade as (nil, reason)
 -- pairs, and the reason must survive to the caller instead of a generic guess.
 local function try(fn)
     local ok, v, e = pcall(fn)
@@ -310,6 +320,13 @@ function M.new(options)
             local ok, e = try(function()
                 entry.component:SetStaticMesh(mesh)
                 entry.component:SetMaterial(0, material)
+                -- Verify the mesh actually stuck: on this surface the setter can
+                -- be a no-op while the property write binds. Never count an
+                -- unverified bind as applied.
+                if not valid(meshReadback(entry.component)) then
+                    entry.component.StaticMesh = mesh
+                    assert(valid(meshReadback(entry.component)), 'mesh binding did not stick')
+                end
                 return true
             end)
             if ok then
@@ -446,10 +463,23 @@ function M.new(options)
         local function name(o)
             return valid(o) and C.try(function() return o:GetFullName() end) or nil
         end
-        local mesh = C.try(function() return comp.StaticMesh end)
-        if not valid(mesh) then mesh = C.try(function() return comp:GetStaticMesh() end) end
+        -- Which surface proved each read; errors are recorded, never guessed.
+        local function probe(f)
+            local ok, v = pcall(f)
+            if not ok then return 'error:' .. tostring(v):sub(1, 60) end
+            return valid(v) and 'object' or 'nil'
+        end
+        local prop = C.try(function() return comp.StaticMesh end)
+        local fn = C.try(function() return comp:GetStaticMesh() end)
+        local mesh = valid(fn) and fn or (valid(prop) and prop or nil)
+        local stuck = 0
+        for _, entry in ipairs(slot.displayActors or {}) do
+            if valid(meshReadback(entry.component)) then stuck = stuck + 1 end
+        end
         return {mesh = name(mesh), material = name(C.try(function() return comp:GetMaterial(0) end)),
-                actors = #slot.displayActors}
+                actors = #slot.displayActors, meshActors = stuck,
+                meshProbe = {prop = probe(function() return comp.StaticMesh end),
+                             fn = probe(function() return comp:GetStaticMesh() end)}}
     end
 
     -- The slot's transient display material, which samples its render target.
