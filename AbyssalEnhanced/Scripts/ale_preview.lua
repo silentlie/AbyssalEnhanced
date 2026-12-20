@@ -146,6 +146,13 @@ function M.new(limits)
         if not host or type(host.target)~='function' then return nil end
         return host.target(id)
     end
+    -- The slot's transient display material (samples its dedicated render
+    -- target); nil when the native host is absent or the material failed to
+    -- build. Callers degrade to a direct texture binding on nil.
+    function P.previewMaterial(id)
+        if not host or type(host.material)~='function' then return nil end
+        return host.material(id)
+    end
     function P.aim(id,target)
         local s=slots[id]
         if not s then return nil,'missing_slot' end

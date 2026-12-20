@@ -50,8 +50,21 @@ local function renderGemPreview(s,r)
     if cmd.command~='draw3d' or not cmd.hostRendered then return end
     local target=pipe.nativeTarget(id)
     if not target then return end
-    -- Bind the dedicated render target to the gem image; fall back silently.
-    if s.gemBase then pcall(function() s.gemBase:SetBrushFromTexture(target) end) end
+    -- The game displays captures through materials that sample the target; a
+    -- raw render target bound straight to a brush renders flat black in this
+    -- engine. Prefer the slot's transient dynamic material, falling back to
+    -- the direct texture binding when it is unavailable.
+    local mid=pipe.previewMaterial(id)
+    if s.gemBase then
+        pcall(function()
+            if mid and C.valid(mid) then
+                local ok=pcall(function() s.gemBase:SetBrushFromMaterial(mid) end)
+                if not ok then pcall(function() s.gemBase:SetBrushFromTexture(target) end) end
+            else
+                pcall(function() s.gemBase:SetBrushFromTexture(target) end)
+            end
+        end)
+    end
 end
 local function details(s)
     detailMode(s,'details')

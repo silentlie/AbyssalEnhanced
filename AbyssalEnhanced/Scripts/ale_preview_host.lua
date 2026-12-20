@@ -52,6 +52,15 @@ local DISPLAY_OFFSETS = {
     { X = 0, Y = 0, Z = -16 }
 }
 
+-- Display path for the capture: this engine renders a raw render target bound
+-- directly to a UMG image as flat black. The game's own item preview displays
+-- captures through materials that sample the target (MI_ItemShow_*). Build one
+-- transient dynamic material per slot from the game's item-show parent and
+-- sample the slot's render target with it. The parent asset is read-only; the
+-- dynamic instance is mod-owned and transient.
+local MATERIAL_LIBRARY_CLASS = '/Script/Engine.Default__KismetMaterialLibrary'
+local ITEM_SHOW_PARENT = '/Game/AGCMC/UIMisc/Material/M_ItemShow.M_ItemShow'
+
 local function valid(o)
     if o == nil or o == false then return false end
     if type(o) ~= 'table' and type(o) ~= 'userdata' then return false end
@@ -100,6 +109,34 @@ local function resolveContext(options)
         if ok and valid(w) then return w end
     end
     return nil
+end
+
+-- Build a transient MID that samples the slot's render target. Best-effort:
+-- on failure the caller degrades to a direct texture binding and records the
+-- exact reason. Never touches the game's shared render target or materials.
+local function makePreviewMaterial(ctx, rt)
+    if not valid(ctx) then return nil, 'world unavailable for display material' end
+    local lib = findObject(MATERIAL_LIBRARY_CLASS) or loadAsset(MATERIAL_LIBRARY_CLASS)
+    if not valid(lib) then return nil, 'material library unavailable' end
+    local parent = findObject(ITEM_SHOW_PARENT) or loadAsset(ITEM_SHOW_PARENT)
+    if not valid(parent) then return nil, 'item-show parent material unavailable' end
+    if type(FName) ~= 'function' then return nil, 'FName unavailable' end
+    local mid, err = try(function()
+        return lib:CreateDynamicMaterialInstance(ctx, parent, FName('ale-preview-display'), 0)
+    end)
+    if not valid(mid) then return nil, err or 'dynamic material creation failed' end
+    local failures = nil
+    for _, param in ipairs({ 'Texture', 'TextureSample' }) do
+        local ok = try(function()
+            mid:SetTextureParameterValue(FName(param), rt)
+            return true
+        end)
+        if not ok then
+            failures = (failures and (failures .. '; ') or '') .. tostring(param)
+        end
+    end
+    if failures then return nil, 'texture parameter binding failed: ' .. failures end
+    return mid, nil
 end
 
 -- Resolve the specimen's display assets: its own material instance plus the
@@ -185,6 +222,18 @@ function M.new(options)
         local comp, source = nil, 'owned'
         local ok = pcall(function() comp = actor.SceneCaptureComponent2D end)
         if not ok or not valid(comp) then
+            -- The owned member may not be reflected by name; the actor's own
+            -- component lookup is the next trusted source before adding a
+            -- duplicate (an unregistered duplicate captures nothing).
+            local cls = findObject(SCENE_CAPTURE_CLASS) or loadAsset(SCENE_CAPTURE_CLASS)
+            if valid(cls) and hasMethod(actor, 'GetComponentByClass') then
+                local looked = try(function()
+                    return actor:GetComponentByClass(cls)
+                end)
+                if valid(looked) then comp, source = looked, 'owned-lookup' end
+            end
+        end
+        if not valid(comp) then
             source = 'added'
             local cls = findObject(SCENE_CAPTURE_CLASS) or loadAsset(SCENE_CAPTURE_CLASS)
             if not valid(cls) then return nil, 'scene capture class unavailable' end
@@ -283,6 +332,12 @@ function M.new(options)
         if not valid(comp) then H.degraded = H.degraded + 1; return nil, source end
         H.slots[id] = { renderTarget = rt, captureActor = actor, capture = comp,
                         captureSource = source, specimen = nil }
+        -- Display material for the bound image widget. A failure here degrades
+        -- only the display path (the caller falls back to a direct texture
+        -- binding); the capture itself is unaffected.
+        local mid, midErr = makePreviewMaterial(resolveContext(options), rt)
+        H.slots[id].previewMaterial = mid
+        H.slots[id].materialError = midErr
         H.created = H.created + 1
         return true
     end
@@ -372,6 +427,14 @@ function M.new(options)
         local slot = H.slots[id]
         if not slot or not valid(slot.renderTarget) then return nil end
         return slot.renderTarget
+    end
+
+    -- The slot's transient display material, which samples its render target.
+    -- Nil when building it failed; the caller then degrades to a direct texture
+    -- binding and the reason stays recorded on the slot.
+    function H.material(id)
+        local slot = H.slots[id]
+        return slot and slot.previewMaterial or nil
     end
 
     -- Honest counters for the pipeline's status report.

@@ -81,6 +81,25 @@ local captureClass = stub('SceneCaptureComponent2D class')
 local meshCompClass = stub('StaticMeshComponent class')
 local cutMesh = stub('SM_Cut_RoundBrilliant')
 
+-- Material surface: a dynamic material library builds transient MIDs from the
+-- game's item-show parent; each MID records its texture parameters.
+local mids = {}
+local matlib = stub('KismetMaterialLibrary', {
+    CreateDynamicMaterialInstance = function(_, ctx, parent, name, extra)
+        local mid = stub('MaterialInstanceDynamic', {
+            parent = parent,
+            params = {},
+            SetTextureParameterValue = function(self, pname, tex)
+                self.params[pname.Name] = tex
+            end
+        })
+        mids[#mids + 1] = mid
+        return mid
+    end
+})
+local itemShowParent = stub('M_ItemShow')
+FName = function(s) return { Name = s } end
+
 -- Engine surface: rendering library, capture/mesh classes, per-mineral material
 -- instances (MI_<name>) and the standard cut mesh resolve; nothing else does.
 -- Only minerals the test actually renders resolve, so an unshipped specimen
@@ -88,6 +107,8 @@ local cutMesh = stub('SM_Cut_RoundBrilliant')
 local knownMaterials = { Amethyst = true, Ruby = true, Sapphire = true, Emerald = true }
 local function engineSurface(path)
     if path:find('KismetRenderingLibrary', 1, true) then return lib end
+    if path:find('KismetMaterialLibrary', 1, true) then return matlib end
+    if path:match('^/Game/AGCMC/UIMisc/Material/M_ItemShow%.') then return itemShowParent end
     if path:find('/Script/Engine.SceneCaptureComponent2D', 1, true) then return captureClass end
     if path:find('/Script/Engine.StaticMeshComponent', 1, true) then return meshCompClass end
     if path:find('/Script/Engine.StaticMeshActor', 1, true) then return meshActorClass end
@@ -110,6 +131,10 @@ assert(targets[1].SizeX == 256 and targets[1].SizeY == 256, 'target size wrong')
 assert(#displayComps == 0, 'display geometry must not spawn before a render')
 assert(h.slots['slot-a'].captureSource == 'owned',
        'capture should bind the actor-owned component: ' .. tostring(h.slots['slot-a'].captureSource))
+assert(h.material('slot-a') ~= nil and h.slots['slot-a'].materialError == nil,
+       'display material not built: ' .. tostring(h.slots['slot-a'].materialError))
+assert(mids[1].params.Texture ~= nil or mids[1].params.TextureSample ~= nil,
+       'display material samples nothing')
 
 -- 2. render3d captures the scene and binds the specimen's own material to the
 -- mod-owned display geometry in front of the fixed camera.
@@ -218,5 +243,21 @@ assert(captureDestroyed == 1, 'slot-b capture actor not destroyed: ' .. captureD
 h.release('slot-a')
 assert(displayDestroyed == 24 and captureDestroyed == 2, 'release leaked or double-destroyed')
 assert(displayDestroyed + captureDestroyed > destroyedBefore, 'release made no progress')
+
+-- 7. A display-material failure degrades only the display path: the slot still
+-- captures and renders, and the exact reason stays recorded on the slot.
+local noMatLib = function(path)
+    if path:find('KismetMaterialLibrary', 1, true) then return nil end
+    return engineSurface(path)
+end
+StaticFindObject = noMatLib
+local h6 = Host.new()
+assert(h6.create_preview('slot-e') == true)
+assert(h6.material('slot-e') == nil
+       and h6.slots['slot-e'].materialError == 'material library unavailable',
+       'display-material degradation not recorded: ' .. tostring(h6.slots['slot-e'].materialError))
+assert(h6.render3d({ slot = 'slot-e', specimen = { gem = 'Amethyst' } }) == true,
+       'render must not depend on the display material')
+StaticFindObject = engineSurface
 
 print('Native render host contract, degradation, specimen-specific rendering and pipeline integration passed')
