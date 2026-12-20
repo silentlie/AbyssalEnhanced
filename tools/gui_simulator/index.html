@@ -158,7 +158,15 @@ function render(state){
 }
 document.querySelector('#open').onclick=()=>act({action:'open'});
 document.querySelector('#close').onclick=()=>act({action:'close'});
+// Serialize initial render with all events; tests may explicitly await the queue.
 chain=fetch('/state',{headers}).then(r=>r.json()).then(render).catch(e=>error.textContent=String(e));
+window.aleIdle=async function(){
+  flush();
+  await chain;
+  await document.fonts.ready;
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  if(error.textContent)throw new Error(error.textContent);
+};
 </script>
 </body>
 </html>

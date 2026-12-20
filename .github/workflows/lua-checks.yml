@@ -49,6 +49,20 @@ jobs:
       - name: GUI simulator transport regression (Ubuntu)
         if: runner.os == 'Linux'
         run: python3 tests/test_gui_simulator.py
+      - name: CI-only preview trace regression
+        shell: bash
+        run: |
+          LUA=lua5.4
+          command -v lua5.4 >/dev/null 2>&1 || LUA=lua54
+          LUA_PATH='tools/native_acceptance/?.lua;AbyssalEnhanced/Scripts/?.lua;;' "$LUA" tools/native_acceptance/test-preview-trace.lua
+
+      - name: Specimen lifecycle regression
+        shell: bash
+        run: |
+          LUA=lua5.4
+          command -v lua5.4 >/dev/null 2>&1 || LUA=lua54
+          LUA_PATH='tools/native_acceptance/?.lua;;' "$LUA" tools/native_acceptance/test-specimen.lua
+
       - name: GUI simulator transport regression (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

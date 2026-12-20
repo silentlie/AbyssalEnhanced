@@ -23,11 +23,16 @@ def main():
                 page.goto(f"http://127.0.0.1:{httpd.server_port}/")
                 if not sim.state["active"]:
                     page.get_by_role("button",name="Open / reopen",exact=True).click()
+                page.wait_for_function("typeof window.aleIdle === 'function'")
+                page.evaluate("() => window.aleIdle()")
                 def button(label):
+                    page.evaluate("() => window.aleIdle()")
                     return page.get_by_role("button",name=label,exact=True)
                 def see(value):
+                    page.evaluate("() => window.aleIdle()")
                     expect(page.locator("#canvas")).to_contain_text(value)
                 def shot(name):
+                    page.evaluate("() => window.aleIdle()")
                     # Check actual browser geometry for visible top-level controls.
                     broken = page.locator("#canvas > button, #canvas > input, #canvas > select").evaluate_all(
                         "(els) => els.filter(e => e.clientWidth < 40 || e.clientHeight < 22 || (e.tagName === 'BUTTON' && e.scrollWidth > e.clientWidth+2)).map(e=>e.textContent||e.placeholder)"
@@ -42,6 +47,7 @@ def main():
                     subtitle = page.locator("#canvas > [data-kind=TextBlock]").filter(has_text="Workshop reference")
                     assert subtitle.evaluate("(e)=>e.scrollHeight <= e.clientHeight+2"), f"{width}x{height}: clipped subtitle"
                     page.screenshot(path=str(out / f"{width}x{height}-{name}.png"))
+                    assert not broken, f"{width}x{height} {name}: clipped controls {broken}"
                 see("ABYSSAL ENHANCED")
                 # Reset session state before each viewport.
                 if not button("Catalogue").count():

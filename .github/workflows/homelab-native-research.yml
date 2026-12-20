@@ -1,0 +1,52 @@
+name: Homelab native research
+on:
+  push:
+    branches: [experiment/homelab-runner-preflight]
+    paths: ['tools/native_research/**', '.github/workflows/homelab-native-research.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: homelab-native-research
+  cancel-in-progress: false
+jobs:
+  discover:
+    if: github.ref == 'refs/heads/experiment/homelab-runner-preflight'
+    runs-on: [self-hosted, Windows, X64, homelab, ue574, warp]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Inspect local game metadata and index headers
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools/native_research/inspect.ps1
+          exit $LASTEXITCODE
+      - name: Inspect save-management and widget API declarations
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools/native_research/api-discovery.ps1
+          exit $LASTEXITCODE
+      - name: Inspect targeted save contracts and previous source diagnostic
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools/native_research/save-contract.ps1
+          exit $LASTEXITCODE
+      - name: Inspect game UI asset contracts and existing mineral references
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools/native_research/ui-resource-contract.ps1
+          exit $LASTEXITCODE
+      - name: Upload bounded research summaries
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ale-native-research
+          path: |
+            ${{ runner.temp }}/ale-research-${{ github.run_id }}/*.json
+            ${{ runner.temp }}/ale-api-${{ github.run_id }}/*.json
+            ${{ runner.temp }}/ale-contract-${{ github.run_id }}/*.json
+            ${{ runner.temp }}/ale-ui-contract-${{ github.run_id }}/*.json
+          retention-days: 7
+          if-no-files-found: error

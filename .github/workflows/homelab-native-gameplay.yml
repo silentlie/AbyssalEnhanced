@@ -1,0 +1,83 @@
+name: Homelab native gameplay integration
+on:
+  push:
+    branches: [experiment/homelab-runner-preflight]
+    paths: ['tools/native_acceptance/**', '.github/workflows/homelab-native-gameplay.yml']
+  workflow_dispatch:
+    inputs:
+      licence:
+        description: 'Local workshop fixture licence (2/3 require manually prepared save)'
+        type: choice
+        options: ['1', '2', '3']
+        default: '1'
+permissions:
+  contents: read
+concurrency:
+  group: homelab-native-game-smoke
+  cancel-in-progress: false
+jobs:
+  native-gameplay:
+    if: github.ref == 'refs/heads/experiment/homelab-runner-preflight'
+    runs-on: [self-hosted, Windows, X64, homelab, ue574, warp]
+    timeout-minutes: 30
+    env:
+      ALE_EXPECTED_CANDIDATE: bacd68aa94e738b639171dd613a45fc6ab5694ce
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Checkout pinned Phase 1 native audit candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.ALE_EXPECTED_CANDIDATE }}
+          path: candidate
+          persist-credentials: false
+          sparse-checkout: |
+            AbyssalEnhanced/Scripts
+      - name: Parse PowerShell harness
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          foreach ($script in @('run-native.ps1','check-visual-evidence.ps1')) {
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "tools/native_acceptance/$script").Path,[ref]$tokens,[ref]$errors) | Out-Null
+            if ($errors.Count) { $errors | Out-String | Write-Host; throw "PowerShell parser errors: $script" }
+          }
+      - name: Regression test native predicate argument binding
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools/native_acceptance/test-predicates.ps1
+          exit $LASTEXITCODE
+      - name: Run real UE4SS gameplay and GUI acceptance
+        shell: pwsh
+        env:
+          ALE_FIXTURE_LICENCE: ${{ inputs.licence || '1' }}
+        run: |
+          pwsh -NoProfile -STA -File tools/native_acceptance/run-native.ps1 -Licence ([int]$env:ALE_FIXTURE_LICENCE)
+          exit $LASTEXITCODE
+      - name: Validate final visual evidence
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools/native_acceptance/check-visual-evidence.ps1
+          exit $LASTEXITCODE
+      - name: Upload only game client captures and test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ale-native-gameplay-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/*.png
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/result.json
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/runtime-summary.json
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/resource-report.json
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/design-resources.json
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/ui-*.json
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/acceptance-evidence.json
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/visual-report.json
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/stages.txt
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/state.json
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/table-layout.json
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/probe-*.json
+            ${{ runner.temp }}/ale-native-${{ github.run_id }}-${{ github.run_attempt }}/capture-*.json
+          retention-days: 7
+          if-no-files-found: warn

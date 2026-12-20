@@ -1,0 +1,662 @@
+-- Appended only to the staged main.lua by the homelab harness.
+-- No CI hook in the shipped mod. No commands from network or arbitrary Lua execution.
+local ciOut=os.getenv('ALE_NATIVE_CI_OUT')
+if ciOut and ciOut~='' then
+    local function note(message)
+        local f=assert(io.open(ciOut..'/stages.txt','a'))
+        f:write(message,'\n'); f:close()
+        print('[ALE_NATIVE_CI] '..message..'\n')
+    end
+    local function state(value)
+        local f=assert(io.open(ciOut..'/state.json','wb'))
+        f:write(C.json(value)); f:close()
+    end
+    note('LUA_STARTED')
+    local helper=require('UEHelpers')
+    local statics=StaticFindObject('/Script/Engine.Default__GameplayStatics')
+    local lastPC,licence,level,lastCommand=nil,nil,nil,''
+    local specimen=require('ale_ci_specimen')
+    local frame,previous
+    -- Private preview shot state (previewshots verb): the temporary mod-owned
+    -- UMG panel displaying the slot's dedicated native render target, and the
+    -- target itself, so phase B proves the dedicated target survives selection.
+    local shotsRoot,shotsTarget=nil,nil
+    -- Re-capture hook set while the shots panel is open: SpawnActor registration
+    -- can settle a frame late, and a same-tick capture misses the display
+    -- geometry (run 50595246055: RT held the world without the specimen).
+    local recapture=nil
+    -- RT filename re-exported on every re-capture tick so the artifact reflects
+    -- the settled capture, not the same-tick one.
+    local shotRtName=nil
+    local function buildShotPanel(pc,target,label,mid)
+        local V=require('ale_widgets')
+        local Theme=require('ale_theme')
+        local lib=V.find('Default__WidgetBlueprintLibrary')
+        local root=lib:Create(pc,V.find('UserWidget'),pc)
+        assert(C.valid(root),'Temporary preview root unavailable')
+        local s={root=root,tree=StaticConstructObject(V.find('WidgetTree'),root)}
+        assert(C.valid(s.tree),'Preview tree unavailable')
+        root.WidgetTree=s.tree
+        s.canvas=V.create(s,'CanvasPanel'); s.tree.RootWidget=s.canvas
+        V.panel(s,0.05,0.05,0.95,0.95,Theme.panel)
+        V.place(s,V.text(s,'Private 3D preview | dedicated native capture | CI evidence',Theme.accent,22),0.07,0.07,0.93,0.13)
+        local img=V.create(s,'Image')
+        -- Bind the slot's DEDICATED render target (never the game's shared
+        -- RT_ShowItem) to the image. This engine renders a raw render target
+        -- straight on a brush as flat black, so the slot's transient dynamic
+        -- material (which samples the target) is preferred; the production
+        -- SetBrushFromTexture path and explicit Slate brush resource remain as
+        -- fallbacks. No other display path is used.
+        local display=nil
+        local probe={}
+        if mid and C.valid(mid) then
+            local ok,e=pcall(function() img:SetBrushFromMaterial(mid) end)
+            probe.material=ok and 'ok' or tostring(e):sub(1,80)
+            if ok then display='SetBrushFromMaterial(mid)' end
+        else
+            probe.material='no material'
+        end
+        -- Bind the slot's DEDICATED render target (never the game's shared
+        -- RT_ShowItem) to the image. This engine renders a raw render target
+        -- straight on a brush as flat black, so the slot's transient dynamic
+        -- material (which samples the target) is preferred; the production
+        -- SetBrushFromTexture path and explicit Slate brush resource remain as
+        -- fallbacks. No other display path is used.
+        if not display then
+            local ok,e=pcall(function() img:SetBrushFromTexture(target) end)
+            probe.texture=ok and 'ok' or tostring(e):sub(1,80)
+            if ok then display='SetBrushFromTexture' end
+        end
+        if not display then
+            local ok,e=pcall(function()
+                local brush=img.Brush
+                brush.ResourceObject=target
+                brush.DrawAs=3 -- ESlateBrushDrawType.Image
+                img:SetBrush(brush)
+            end)
+            probe.brush=ok and 'ok' or tostring(e):sub(1,80)
+            if ok then display='brush.ResourceObject' end
+        end
+        assert(display,'dedicated render target could not bind to a UMG image')
+        V.place(s,img,0.32,0.19,0.68,0.62)
+        V.place(s,V.text(s,label,Theme.text,16),0.07,0.66,0.93,0.73)
+        root:SetVisibility(3)
+        root:AddToViewport(1200)
+        assert(root:IsInViewport(),'Preview root not in viewport')
+        return root,display,probe
+    end
+    local gate=specimen.new(function(value) frame=value end)
+    -- Pixel evidence of what a capture actually saw: export the slot's render
+    -- target to disk. This engine's ExportRenderTarget UFunction takes four
+    -- parameters; try the plausible call shapes once and record which worked.
+    -- A capability gap degrades to a recorded reason, never fatal.
+    local function exportRenderTarget(obj,name)
+        local lib=StaticFindObject('/Script/Engine.Default__KismetRenderingLibrary')
+        if not C.valid(lib) then return 'library unavailable' end
+        local ctx=nil
+        local helpers=UEHelpers
+        if type(helpers)=='table' and type(helpers.GetWorld)=='function' then
+            ctx=C.try(helpers.GetWorld)
+        end
+        local path=ciOut..'/'..name..'.png'
+        -- ExportRenderTarget(UObject* WorldContext, UTextureRenderTarget2D*,
+        -- FString FilePath, FString FileName): directory and file are separate.
+        local shapes={
+            function() return lib:ExportRenderTarget(ctx,obj,ciOut,name..'.png') end,
+            function() return lib:ExportRenderTarget(obj,ciOut,name..'.png',ctx) end,
+            function() return lib:ExportRenderTarget(nil,obj,ciOut,name..'.png') end
+        }
+        local errs={}
+        for i,shape in ipairs(shapes) do
+            local ok,err=pcall(shape)
+            if ok then return 'ok:'..tostring(i) end
+            errs[#errs+1]=tostring(err):gsub('%s+',' '):sub(1,120)
+        end
+        return 'error:'..table.concat(errs,' | ')
+    end
+    local tick=0
+    local function pollCI()
+        tick=tick+1
+        if shotsRoot and recapture and tick%4==0 then
+            pcall(recapture)
+            if shotRtName and shotsTarget then
+                pcall(function() return exportRenderTarget(shotsTarget,shotRtName) end)
+            end
+        end
+        local pc=helper.GetPlayerController()
+        if not C.valid(pc) then return end
+        if not C.valid(statics) then statics=StaticFindObject('/Script/Engine.Default__GameplayStatics') end
+        if not C.valid(statics) then return end
+        local current=C.scalar(statics:GetCurrentLevelName(pc,true))
+        if current~=level then
+            level=current; licence=nil; lastPC=nil
+            note('LEVEL '..tostring(level))
+        end
+        if not lastPC then
+            statics:SetEnableWorldRendering(pc,false)
+            assert(statics:GetEnableWorldRendering(pc)==false,'World rendering did not disable')
+            lastPC=true
+            note('WORLD_RENDER_DISABLED')
+        end
+        if not licence and type(level)=='string' and level:find('Map_Game',1,true) and tick%4==0 then
+            local p=T.player()
+            licence=p.licenseLevel
+            if type(licence)=='number' then note('WORKSHOP_READY '..licence) end
+        end
+        local cmd=io.open(ciOut..'/command.txt','r')
+        if cmd then
+            local line=cmd:read('*l'); cmd:close()
+            if line and line~=lastCommand then
+                local sequence,verb=line:match('^(%d+) (%a+)$')
+                if sequence and verb=='snapshot' then
+                    assert(type(licence)=='number','Snapshot requires workshop')
+                    local live=require('ale_live')
+                    local datasets={catalogue=R.catalogue,sources=T.sources,player=T.player,
+                        inventory=live.inventory,requests=live.requests,facets=live.facets,tools=live.tools}
+                    local report={schema=1,licence=licence,level=level,sets={}}
+                    local extracted={}
+                    for _,name in ipairs({'catalogue','sources','player','inventory','requests','facets','tools'}) do
+                        local ok,value=pcall(datasets[name])
+                        if ok and type(value)=='table' then
+                            extracted[name]=value
+                            local entry={ok=true}
+                            for _,key in ipairs({'minerals','modifiers','rows','merchants','lines','ores','offers','scores','errors'}) do
+                                if type(value[key])=='table' then entry[key]=#value[key] end
+                            end
+                            if name=='catalogue' then
+                                local d=value.diagnostics
+                                entry.gems=d.gems;entry.visible=d.visible
+                                entry.rowErrors=#d.rowErrors;entry.modifierErrors=#d.modifierErrors
+                                entry.missingRequiredFields=#d.missingRequiredFields
+                            elseif name=='player' then entry.licence=value.licenseLevel;entry.questRecords=value.questRecords end
+                            report.sets[name]=entry
+                            -- Full structured snapshots remain in the run-local directory, never artifacted.
+                            local file=assert(io.open(ciOut..'/local-'..name..'.json','wb'))
+                            file:write(C.json(value));file:close()
+                        else report.sets[name]={ok=false,error=tostring(value)} end
+                    end
+                    -- Counterfactual licence filters use real source definitions,
+                    -- not modified player state; they do not certify higher-level saves.
+                    if extracted.catalogue and extracted.sources then
+                        local model=require('ale_catalogue')
+                        local gems=C.search(extracted.catalogue.minerals,'',{gems=true})
+                        local scenarios=C.array()
+                        local previous={}
+                        for l=1,3 do
+                            local m=model.new(extracted.catalogue.minerals,{},l,function() return extracted.sources end)
+                            m.available=true
+                            local filtered=model.filter(m)
+                            local eligible=W.find(extracted.sources,gems,l,false)
+                            local ids={}
+                            for _,route in ipairs(eligible) do ids[route.id]=true end
+                            local count=0;for _ in pairs(ids) do count=count+1 end
+                            local monotonic=true;for id in pairs(previous) do if not ids[id] then monotonic=false end end
+                            local agreement=#filtered==count
+                            for _,row in ipairs(filtered) do if not ids[row.id] then agreement=false end end
+                            scenarios[#scenarios+1]={licence=l,availableGems=#filtered,sourceRoutes=#eligible,
+                                modelAgreement=agreement,monotonic=monotonic}
+                            previous=ids
+                        end
+                        report.licenceScenarios=scenarios
+                    end
+                    local file=assert(io.open(ciOut..'/runtime-summary.json','wb'))
+                    file:write(C.json(report));file:close()
+                    lastCommand=line;note('COMMAND_OK '..line)
+                elseif sequence and verb=='uiaudit' then
+                    assert(type(licence)=='number','Native UI audit requires workshop')
+                    -- One invocation per explicit CI command, never at startup or on a timer.
+                    -- Use the actual production console handler and copy its new JSON result.
+                    lastCommand=line
+                    local ok,e=pcall(function()
+                        assert(type(commands.ale_ui_audit)=='function','Production ale_ui_audit command unavailable')
+                        local path=commands.ale_ui_audit({},nil)
+                        assert(type(path)=='string' and path:match('runtime%-ui%-audit%-%d+%-%d+%-%d+%.json$'),
+                            'Production audit did not return a newly written report path')
+                        local source=assert(io.open(path,'rb'))
+                        local report=assert(source:read('*a')); source:close()
+                        assert(#report>0,'Production audit report is empty')
+                        local tmp=ciOut..'/ui-native-audit.json.tmp'
+                        local dest=ciOut..'/ui-native-audit.json'
+                        local file=assert(io.open(tmp,'wb'))
+                        local wrote,err=file:write(report)
+                        local closed,closeErr=file:close()
+                        assert(wrote and closed,err or closeErr or 'Cannot copy native audit')
+                        assert(os.rename(tmp,dest))
+                        -- Remove only this run's newly created mod-output file after evidence is copied.
+                        local removed,removeErr=os.remove(path)
+                        if not removed then note('AUDIT_OUTPUT_RETAINED '..tostring(removeErr)) end
+                    end)
+                    if ok then note('COMMAND_OK '..line)
+                    else
+                        local file=assert(io.open(ciOut..'/ui-native-audit-error.json','wb'))
+                        file:write(C.json({error=tostring(e)})); file:close()
+                        note('COMMAND_ERROR '..line..' '..tostring(e))
+                    end
+                elseif sequence and verb=='unlockaudit' then
+                    assert(type(licence)=='number','Unlock audit requires workshop')
+                    lastCommand=line
+                    -- Validate the catalogue's licence-gated 'available' set with
+                    -- the production auditor against GENUINE game state: the real
+                    -- supply report and the real player licence. Read-only; the
+                    -- honest fabricated/missing counters travel in the report.
+                    local name='ui-unlock-audit.json'
+                    local ok,report=pcall(function()
+                        local cat=R.catalogue()
+                        local rows=(cat and cat.minerals) or {}
+                        local sources=T.sources()
+                        local player=T.player()
+                        local Audit=require('ale_unlock_audit')
+                        local result=Audit.audit(rows,licence,sources)
+                        assert(type(result)=='table' and type(result.ok)=='boolean','Unlock audit returned an invalid result')
+                        assert(result.counts,'Unlock audit returned no counters')
+                        return {schema=1,licence=licence,playerLicence=player.licenseLevel,rows=#rows,audit=result}
+                    end)
+                    if not ok then report={error=tostring(report)} end
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
+                elseif sequence and (verb=='previewscan' or verb=='previewopen' or verb=='previewclose') then
+                    assert(type(licence)=='number','Item preview probe requires workshop')
+                    lastCommand=line
+                    local name=verb=='previewscan' and 'ui-preview-baseline.json' or
+                        (verb=='previewopen' and 'ui-preview-probe.json' or 'ui-preview-close.json')
+                    if tonumber(sequence)>=710 then name='ui-preview-'..sequence..'.json' end
+                    local ok,report=pcall(function()
+                        local trace=require('ale_ci_preview_trace')
+                        if verb=='previewscan' then return trace.scan()
+                        elseif verb=='previewopen' then return trace.open(pc)
+                        else return {closed=trace.close()} end
+                    end)
+                    if not ok then report={error=tostring(report)} end
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
+                elseif sequence and verb=='previewrender' then
+                    assert(type(licence)=='number','Production preview render probe requires workshop')
+                    lastCommand=line
+                    local name='ui-preview-'..sequence..'.json'
+                    local ok,report=pcall(function()
+                        local P=require('ale_preview').default()
+                        P.reset()
+                        local d=R.discover()
+                        local cat=R.catalogue()
+                        local minerals=(cat and cat.minerals) or {}
+                        -- Genuine discovery connection: honest counters, nothing invented.
+                        local conn=P.connect(d,minerals)
+                        -- Record discovery's honest counters, then reset so the slots
+                        -- connect claimed never crowd out the dedicated render slot
+                        -- below (no eviction, no invented state).
+                        local discovery={matched=conn.matched,claimed=conn.claimed,skipped=conn.skipped,dropped=conn.dropped,reasons=conn.reasons}
+                        P.reset()
+                        -- Gemstone rendering through the production pipeline: a dedicated,
+                        -- mod-owned camera and render target; the shared target is never bound.
+                        local gem=(minerals[1] and (minerals[1].MineralName or minerals[1].name or minerals[1].id)) or 'ProbeGem'
+                        assert(P.claim('ci-render','ci://preview-render',{gem=gem})==true,'render slot claim failed')
+                        local cmd=P.render3d('ci-render')
+                        assert(cmd.command=='draw3d','render slot produced no draw3d command')
+                        assert(cmd.camera and cmd.camera.owner=='mod','preview camera is not mod-owned')
+                        assert(cmd.renderTarget and cmd.renderTarget.owner=='mod','preview render target is not mod-owned')
+                        local cameraBefore=P.camera('ci-render')
+                        local targetBefore=P.renderTarget('ci-render')
+                        -- Selection change: the specimen swaps; dedicated resources persist.
+                        local other='ProbeGemOther'
+                        for _,row in ipairs(minerals) do
+                            local n=row.MineralName or row.name or row.id
+                            if type(n)=='string' and n~=gem then other=n; break end
+                        end
+                        assert(P.claim('ci-render','ci://preview-selection',{gem=other})==true,'selection-change claim failed')
+                        local changed=P.render3d('ci-render')
+                        assert(changed.specimen and changed.specimen.gem==other,'selection change not reflected')
+                        local cameraRetained=(P.camera('ci-render')==cameraBefore)
+                        local targetRetained=(P.renderTarget('ci-render')==targetBefore)
+                        assert(cameraRetained,'selection change replaced the dedicated camera')
+                        assert(targetRetained,'selection change replaced the render target')
+                        -- Cleanup: every slot removed; renders degrade to explicit placeholders.
+                        P.reset()
+                        local status=P.status()
+                        assert(status.slots==0,'cleanup left preview slots behind')
+                        local after=P.render3d('ci-render')
+                        assert(after.command=='placeholder' and after.reason=='missing_slot','cleanup placeholder missing')
+                        return {schema=1,
+                            discovery=discovery,
+                            rendering={slot='ci-render',command=cmd.command,camera=cmd.camera,renderTarget=cmd.renderTarget,specimen=cmd.specimen},
+                            selectionChange={slot='ci-render',specimen=changed.specimen,cameraRetained=cameraRetained,targetRetained=targetRetained},
+                            cleanup={slots=status.slots,placeholder=after.reason}}
+                    end)
+                    if not ok then report={error=tostring(report)} end
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
+                elseif sequence and verb=='previewshots' then
+                    assert(type(licence)=='number','Private preview shots require workshop')
+                    lastCommand=line
+                    -- Actual private 3D rendering, proven by screenshot comparison:
+                    -- phase A renders specimen A through the slot's dedicated native
+                    -- capture and displays the dedicated target on a mod-owned panel;
+                    -- phase B re-renders specimen B through the SAME dedicated target
+                    -- (selection change); cleanup removes every resource. The harness
+                    -- compares the two captures: they must differ (specimen-specific)
+                    -- and be non-blank. Never binds the game's shared RT_ShowItem.
+                    -- Capability diagnostic: the pipeline degrades a failed slot to a
+                    -- generic reason, so probe the host chain directly and carry the
+                    -- exact degradation reason in the report.
+                    local function capabilityDiagnostic(pc)
+                        local rep={}
+                        local function probe(name,fn)
+                            local ok,v,e=pcall(fn)
+                            if not ok then rep[name]='error:'..tostring(v)
+                            elseif v~=nil then rep[name]='ok:'..tostring(v)
+                            else rep[name]='nil:'..tostring(e) end
+                        end
+                        probe('renderLibrary',function()
+                            local o=StaticFindObject('/Script/Engine.Default__KismetRenderingLibrary')
+                            return C.valid(o) and 'valid' or nil end)
+                        probe('ueHelpersGlobal',function() return type(UEHelpers) end)
+                        -- The preview host resolves the world through the require'd
+                        -- UEHelpers module (the global UEHelpers is nil in this
+                        -- engine), so probe that same path; a bare UEHelpers.GetWorld()
+                        -- only errors and hides the real capability.
+                        local function probeWorld()
+                            local helpers=UEHelpers
+                            if type(helpers)~='table' and type(require)=='function' then
+                                local ok,h=pcall(require,'UEHelpers')
+                                if ok and type(h)=='table' then helpers=h end
+                            end
+                            if type(helpers)=='table' and type(helpers.GetWorld)=='function' then
+                                local ok,w=pcall(helpers.GetWorld)
+                                if ok and C.valid(w) then return w end
+                            end
+                            return nil
+                        end
+                        probe('ueHelpersGetWorld',function()
+                            local w=probeWorld()
+                            return C.valid(w) and 'valid' or nil end)
+                        probe('pcGetWorld',function()
+                            local w=pc:GetWorld()
+                            return C.valid(w) and 'valid' or nil end)
+                        probe('worldSpawnActor',function()
+                            local w=probeWorld()
+                            if not C.valid(w) then return 'noWorld' end
+                            return 'SpawnActorType='..type(w.SpawnActor) end)
+                        probe('hostCreatePreview',function()
+                            local Host=require('ale_preview_host')
+                            local H=Host.new()
+                            local v,e=H.create_preview('ci-diag')
+                            if v~=nil then pcall(function() H.release('ci-diag') end); return 'created' end
+                            return nil,(e or 'unknown') end)
+                        -- Exercise the FULL host chain (create -> render3d) on a
+                        -- throwaway host and carry the exact degradation reason,
+                        -- display state and binding read-back, so a phase-A assert
+                        -- failure is never generic. Uses a real catalogue mineral so
+                        -- the specimen material resolves and the display path runs.
+                        probe('hostRender3d',function()
+                            local Host=require('ale_preview_host')
+                            local H=Host.new()
+                            local v,e=H.create_preview('ci-diag2')
+                            if v==nil then return nil,('create:'..tostring(e)) end
+                            local cat=R.catalogue()
+                            local minerals=(cat and cat.minerals) or {}
+                            local diagGem=(minerals[1] and (minerals[1].MineralName or minerals[1].name or minerals[1].id)) or 'Cidiag'
+                            local rcmd={slot='ci-diag2',
+                                camera={position={x=0,y=0,z=4},target={x=0,y=0,z=0}},
+                                specimen={gem=diagGem,color={R=1,G=0,B=0}}}
+                            local rv,re=H.render3d(rcmd)
+                            local out={}
+                            out.specimen=tostring(diagGem)
+                            out.render=(rv~=nil) and 'ok' or ('fail:'..tostring(re))
+                            out.display=rcmd.display and C.json(rcmd.display) or 'none'
+                            local slot=H.slots and H.slots['ci-diag2']
+                            if slot then
+                                out.displayActors=slot.displayActors and #slot.displayActors or 0
+                                out.displayError=slot.displayError or 'none'
+                                out.captureSource=slot.captureSource or 'none'
+                                out.displaySource=slot.displaySource or 'none'
+                                local capt=slot.capture
+                                local cok,cm=pcall(function() return capt and capt.CaptureScene end)
+                                out.captureScene=cok and (cm~=nil and 'present' or 'absent') or 'indexError'
+                                local rt=slot.renderTarget
+                                -- Binding read-back: did the TextureTarget property
+                                -- write in attachCapture actually take? A silent
+                                -- no-op would leave CaptureScene rendering to nothing.
+                                local bok,bc=pcall(function() return capt and capt.TextureTarget end)
+                                out.targetBound= bok and (bc~=nil and (C.valid(bc) and 'valid' or 'invalid') or 'nil') or 'indexError'
+                                if bok and bc~=nil and C.valid(bc) then
+                                    local n1=C.try(function() return bc:GetFullName() end)
+                                    local n2=C.try(function() return rt and rt:GetFullName() end)
+                                    out.targetMatchesRt= (n1~=nil and n1==n2) and 'same' or 'different'
+                                end
+                            end
+                            local st=H.stats()
+                            out.stats='created='..st.created..',rendered='..st.rendered..',degraded='..st.degraded
+                            pcall(function() H.release('ci-diag2') end)
+                            return C.json(out)
+                        end)
+                        -- Display geometry surface: can the mod spawn its own
+                        -- specimen mesh actor, bind the mineral's material instance
+                        -- and read the binding back? Destroyed best-effort after.
+                        probe('displaySpawn',function()
+                            local cat=R.catalogue()
+                            local minerals=(cat and cat.minerals) or {}
+                            local n=(minerals[1] and (minerals[1].MineralName or minerals[1].name or minerals[1].id)) or nil
+                            if not n then return nil,'no catalogue mineral to display' end
+                            local w=probeWorld()
+                            if not C.valid(w) then return nil,'no world' end
+                            local actorCls=StaticFindObject('/Script/Engine.StaticMeshActor')
+                            local compCls=StaticFindObject('/Script/Engine.StaticMeshComponent')
+                            local mesh=StaticFindObject('/Game/AGCMC/OreAndGem/Meshes/Cuts/SM_Cut_RoundBrilliant.SM_Cut_RoundBrilliant')
+                            local base='MI_'..tostring(n)
+                            local mat=StaticFindObject('/Game/AGCMC/OreAndGem/Material/'..base..'.'..base)
+                            local missing={}
+                            if not C.valid(actorCls) then missing[#missing+1]='actorClass' end
+                            if not C.valid(compCls) then missing[#missing+1]='compClass' end
+                            if not C.valid(mesh) then missing[#missing+1]='mesh' end
+                            if not C.valid(mat) then missing[#missing+1]='material' end
+                            if #missing>0 then return nil,table.concat(missing,',')..' unresolved for '..tostring(n) end
+                            local sok,actor,ae=pcall(function() return w:SpawnActor(actorCls,{X=16,Y=0,Z=0},{Pitch=0,Yaw=0,Roll=0}) end)
+                            if not sok or not C.valid(actor) then return nil,'spawn:'..tostring(ae or actor) end
+                            -- Prefer the actor-owned root component, like production.
+                            local comp,pok=pcall(function() return actor.StaticMeshComponent end)
+                            local src='owned'
+                            if not pok or not C.valid(comp) then
+                                src='added'
+                                local cok,added,ce=pcall(function() return actor:AddComponentByClass(compCls,false,{X=0,Y=0,Z=0},true) end)
+                                if not cok or not C.valid(added) then return nil,'component:'..tostring(ce or added) end
+                                comp=added
+                            end
+                            local bok,se,sse=pcall(function() comp:SetStaticMesh(mesh); comp:SetMaterial(0,mat); return true end)
+                            if not bok or not se then return nil,'bind:'..tostring(sse or se) end
+                            local rmk,rmv=pcall(function() return comp:GetMaterial(0) end)
+                            local bound= not rmk and 'readError'
+                                or (C.valid(rmv) and tostring(rmv:GetFullName()) or 'nil')
+                            pcall(function() actor:K2_DestroyActor() end)
+                            return 'spawned,src='..src..',bound='..bound
+                        end)
+                        -- Mesh-capture viability: does a per-specimen gem material
+                        -- (MI_<MineralName>) actually exist for the preview specimens,
+                        -- and is the StaticMeshComponent surface present? Read-only
+                        -- StaticFindObject checks; nothing is spawned or bound.
+                        probe('gemMaterials',function()
+                            local cat=R.catalogue()
+                            local minerals=(cat and cat.minerals) or {}
+                            local out={}
+                            for i=1,math.min(2,#minerals) do
+                                local row=minerals[i]
+                                local n=row.MineralName or row.name or row.id
+                                local base='MI_'..tostring(n)
+                                local path='/Game/AGCMC/OreAndGem/Material/'..base..'.'..base
+                                local ok,obj=pcall(StaticFindObject,path)
+                                out[tostring(n)]= ok and (C.valid(obj) and 'exists' or 'nil') or 'error'
+                            end
+                            return C.json(out)
+                        end)
+                        probe('staticMeshSurface',function()
+                            local cls=StaticFindObject('/Script/Engine.StaticMeshComponent')
+                            local mesh=StaticFindObject('/Game/AGCMC/OreAndGem/Meshes/Cuts/SM_Cut_RoundBrilliant.SM_Cut_RoundBrilliant')
+                            return 'comp='..(C.valid(cls) and 'valid' or 'nil')..',cutMesh='..(C.valid(mesh) and 'valid' or 'nil')
+                        end)
+                        return rep
+                    end
+                    local name='ui-preview-'..sequence..'.json'
+                    local n=tonumber(sequence)
+                    -- Capability diagnostic runs OUTSIDE the work pcall so the
+                    -- exact degradation reason survives even when a phase assert
+                    -- fails; it is attached to every report for phase A.
+                    local diagnostic=(n==730) and capabilityDiagnostic(pc) or nil
+                    local ok,report=pcall(function()
+                        local P=require('ale_preview').default()
+                        local cat=R.catalogue()
+                        local minerals=(cat and cat.minerals) or {}
+                        local function nameOf(row) return row.MineralName or row.name or row.id end
+                        local function colourOf(row)
+                            if type(row)=='table' and type(row.Color)=='table' and type(row.Color.R)=='number' then
+                                return {R=row.Color.R,G=row.Color.G,B=row.Color.B,A=1}
+                            end
+                            return {R=0.35,G=0.35,B=0.35,A=1}
+                        end
+                        if n==730 then
+                            -- Phase A: fresh pipeline; specimen A through native host.
+                            -- reset() detaches the native host; default()'s ensureHost
+                            -- re-attaches it, so re-fetch the instance after resetting.
+                            P.reset()
+                            P=require('ale_preview').default()
+                            assert(P.status().hostAttached,'native preview host unavailable')
+                            assert(#minerals>=2,'Private preview shots need at least two minerals')
+                            local a=minerals[1]
+                            assert(P.claim('ci-shots','ci://preview-shots',{gem=nameOf(a),color=colourOf(a)})==true,'shot slot claim failed')
+                            local cmd=P.render3d('ci-shots')
+                            local evidence={command=cmd.command,hostRendered=cmd.hostRendered,hostError=cmd.hostError,
+                                reason=cmd.reason,detail=cmd.detail,state=cmd.state}
+                            assert(cmd.command=='draw3d' and cmd.hostRendered==true,
+                                'native host did not render specimen A: '..tostring(evidence.hostError or evidence.detail or evidence.reason or cmd.command))
+                            local target=P.nativeTarget('ci-shots')
+                            assert(target,'slot has no dedicated native render target')
+                            local label='specimen A: '..tostring(nameOf(a))
+                            local root,bind,probe=buildShotPanel(pc,target,label,P.previewMaterial('ci-shots'))
+                            shotsRoot=root
+                            shotsTarget=target
+                            shotRtName='preview-rt-a'
+                            recapture=function() return P.render3d('ci-shots') end
+                            local targetName=C.try(function() return target:GetFullName() end) or tostring(target)
+                            -- Read-back of the bound display geometry and pixel
+                            -- evidence of what the capture saw, so a blank preview
+                            -- is diagnosable from the artifact alone.
+                            return {schema=1,phase='a',specimen={gem=nameOf(a),color=colourOf(a)},
+                                hostRendered=true,display='panel',binding=bind,renderDisplay=cmd.display,target=targetName,
+                                geometry=P.bindings('ci-shots'),bindingProbe=probe,rtExport=exportRenderTarget(target,'preview-rt-a'),
+                                diagnostic=diagnostic}
+                        elseif n==731 then
+                            -- Phase B: selection change; specimen B through the SAME
+                            -- dedicated camera and render target.
+                            local b=minerals[2]
+                            assert(P.claim('ci-shots','ci://preview-shots',{gem=nameOf(b),color=colourOf(b)})==true,'selection-change claim failed')
+                            local cmd=P.render3d('ci-shots',{gem=nameOf(b),color=colourOf(b)})
+                            local evidence={command=cmd.command,hostRendered=cmd.hostRendered,hostError=cmd.hostError,reason=cmd.reason}
+                            assert(cmd.command=='draw3d' and cmd.hostRendered==true,
+                                'native host did not re-render specimen B: '..tostring(evidence.hostError or evidence.reason or cmd.command))
+                            local target=P.nativeTarget('ci-shots')
+                            assert(target==shotsTarget,'selection change replaced the dedicated render target')
+                            shotRtName='preview-rt-b'
+                            local targetName=C.try(function() return target:GetFullName() end) or tostring(target)
+                            return {schema=1,phase='b',specimen={gem=nameOf(b),color=colourOf(b)},
+                                hostRendered=true,retained=true,renderDisplay=cmd.display,target=targetName,
+                                geometry=P.bindings('ci-shots'),rtExport=exportRenderTarget(target,'preview-rt-b')}
+                        else
+                            -- Cleanup: panel removed, every slot released.
+                            if shotsRoot and C.valid(shotsRoot) then
+                                shotsRoot:RemoveFromParent()
+                                assert(not shotsRoot:IsInViewport(),'preview panel remained attached')
+                            end
+                            shotsRoot,shotsTarget=nil,nil
+                            recapture=nil
+                            shotRtName=nil
+                            P.reset()
+                            local status=P.status()
+                            assert(status.slots==0,'cleanup left preview slots behind')
+                            return {schema=1,phase='cleanup',slots=status.slots,hostAttached=status.hostAttached}
+                        end
+                    end)
+                    if not ok then report={error=tostring(report),diagnostic=diagnostic} end
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
+                elseif sequence and verb=='resourceprobe' then
+                    assert(type(licence)=='number','Resource probe requires workshop')
+                    local ok,report=pcall(function() return require('ale_ci_resource_probe').run(pc) end)
+                    if not ok then report={previewAttached=false,errors=C.array({tostring(report)})} end
+                    local file=assert(io.open(ciOut..'/resource-report.json','wb'))
+                    file:write(C.json(report));file:close()
+                    lastCommand=line;note('COMMAND_OK '..line)
+                elseif sequence and verb=='resourceclose' then
+                    local module=package.loaded['ale_ci_resource_probe']
+                    if module then module.close() end
+                    lastCommand=line;note('COMMAND_OK '..line)
+                elseif sequence and (verb=='survey' or verb=='fontpage' or verb=='assetpage') then
+                    assert(type(licence)=='number','Survey requires workshop')
+                    local name=verb=='survey' and 'ui-resource-survey.json' or
+                        (verb=='fontpage' and 'ui-font-specimens.json' or string.format('ui-gallery-%02d.json',tonumber(sequence)-500))
+                    local ok,result=pcall(function()
+                        local survey=require('ale_ci_resource_survey')
+                        if verb=='survey' then return survey.scan() end
+                        if verb=='fontpage' then return survey.fonts(pc) end
+                        return survey.page(pc,tonumber(sequence)-500)
+                    end)
+                    if not ok then result={error=tostring(result)} end
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(result));file:close()
+                    lastCommand=line;note('COMMAND_OK '..line)
+                elseif sequence and verb=='surveyclose' then
+                    local module=package.loaded['ale_ci_resource_survey']
+                    if module then module.close() end
+                    lastCommand=line;note('COMMAND_OK '..line)
+                elseif sequence and (verb=='renderon' or verb=='renderoff') then
+                    assert(type(licence)=='number','Render control requires workshop')
+                    local enabled=verb=='renderon'
+                    statics:SetEnableWorldRendering(pc,enabled)
+                    assert(statics:GetEnableWorldRendering(pc)==enabled,'Render state mismatch')
+                    lastCommand=line; note('COMMAND_OK '..line)
+                elseif sequence and (verb=='rescompact' or verb=='resbase') then
+                    assert(type(licence)=='number','Resolution probe requires workshop')
+                    local lib=StaticFindObject('/Script/Engine.Default__KismetSystemLibrary')
+                    assert(C.valid(lib),'KismetSystemLibrary unavailable')
+                    local resolution=verb=='rescompact' and '960x540w' or '1280x800w'
+                    lib:ExecuteConsoleCommand(pc,'r.SetRes '..resolution,pc)
+                    lastCommand=line; note('COMMAND_OK '..line)
+                elseif sequence and (verb=='pause' or verb=='resume') then
+                    assert(type(licence)=='number','Pause control requires workshop')
+                    local paused=verb=='pause'
+                    assert(statics:SetGamePaused(pc,paused),'SetGamePaused failed')
+                    assert(statics:IsGamePaused(pc)==paused,'Pause state mismatch')
+                    lastCommand=line; note('COMMAND_OK '..line)
+                end
+            end
+        end
+        local ui=interactive and interactive.ciSnapshot and interactive.ciSnapshot() or {active=false}
+        local selected=ui.active and ui.page=='catalogue' and ui.selected or ''
+        if selected~=previous then
+            previous=selected
+            -- No trusted discovery provider on this fixture. Never infer from a search.
+            gate:select(selected,nil)
+        end
+        ui.specimen={id=selected,visible=frame~=nil,reason='discovery-unverified'}
+        if selected=='Amethyst' or selected=='Citrine' then
+            if ui.query==selected and not specimen[selected] then
+                local ok,result=pcall(specimen.calibrate,selected)
+                specimen[selected]=ok and result or {error=tostring(result)}
+                local file=assert(io.open(ciOut..'/ui-specimen-'..selected..'.json','wb'))
+                file:write(C.json(specimen[selected]));file:close()
+            end
+            ui.specimen.binding=specimen[selected]
+        end
+        state({tick=tick,level=level or '',licence=licence or -1,
+            worldRendering=statics:GetEnableWorldRendering(pc),paused=statics:IsGamePaused(pc),
+            overlay=UI.visible(),ui=ui,command=lastCommand})
+    end
+    assert(type(LoopInGameThreadWithDelay)=='function','Missing game-thread timer')
+    LoopInGameThreadWithDelay(500,function()
+        local ok,e=pcall(pollCI)
+        if not ok then
+            note('ERROR '..tostring(e))
+            -- The controller can be temporarily invalid during a map transition.
+        end
+    end)
+end

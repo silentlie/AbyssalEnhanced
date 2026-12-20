@@ -1,0 +1,74 @@
+-- Appended only to the staged main.lua by the homelab harness.
+-- No CI hook in the shipped mod. No commands from network or arbitrary Lua execution.
+local ciOut=os.getenv('ALE_NATIVE_CI_OUT')
+if ciOut and ciOut~='' then
+    local function note(message)
+        local f=assert(io.open(ciOut..'/stages.txt','a'))
+        f:write(message,'\n'); f:close()
+        print('[ALE_NATIVE_CI] '..message..'\n')
+    end
+    local function state(value)
+        local f=assert(io.open(ciOut..'/state.json','wb'))
+        f:write(C.json(value)); f:close()
+    end
+    note('LUA_STARTED')
+    local helper=require('UEHelpers')
+    local statics=StaticFindObject('/Script/Engine.Default__GameplayStatics')
+    local lastPC,licence,level,lastCommand=nil,nil,nil,''
+    local tick=0
+    local function pollCI()
+        tick=tick+1
+        local pc=helper.GetPlayerController()
+        if not C.valid(pc) then return end
+        if not C.valid(statics) then statics=StaticFindObject('/Script/Engine.Default__GameplayStatics') end
+        if not C.valid(statics) then return end
+        local current=C.scalar(statics:GetCurrentLevelName(pc,true))
+        if current~=level then
+            level=current; licence=nil; lastPC=nil
+            note('LEVEL '..tostring(level))
+        end
+        if not lastPC then
+            statics:SetEnableWorldRendering(pc,false)
+            assert(statics:GetEnableWorldRendering(pc)==false,'World rendering did not disable')
+            lastPC=true
+            note('WORLD_RENDER_DISABLED')
+        end
+        if not licence and type(level)=='string' and level:find('Map_Game',1,true) and tick%4==0 then
+            local p=T.player()
+            licence=p.licenseLevel
+            if type(licence)=='number' then note('WORKSHOP_READY '..licence) end
+        end
+        local cmd=io.open(ciOut..'/command.txt','r')
+        if cmd then
+            local line=cmd:read('*l'); cmd:close()
+            if line and line~=lastCommand then
+                local sequence,verb=line:match('^(%d+) (%a+)$')
+                if sequence and (verb=='renderon' or verb=='renderoff') then
+                    assert(type(licence)=='number','Render control requires workshop')
+                    local enabled=verb=='renderon'
+                    statics:SetEnableWorldRendering(pc,enabled)
+                    assert(statics:GetEnableWorldRendering(pc)==enabled,'Render state mismatch')
+                    lastCommand=line; note('COMMAND_OK '..line)
+                elseif sequence and (verb=='pause' or verb=='resume') then
+                    assert(type(licence)=='number','Pause control requires workshop')
+                    local paused=verb=='pause'
+                    assert(statics:SetGamePaused(pc,paused),'SetGamePaused failed')
+                    assert(statics:IsGamePaused(pc)==paused,'Pause state mismatch')
+                    lastCommand=line; note('COMMAND_OK '..line)
+                end
+            end
+        end
+        local ui=interactive and interactive.ciSnapshot and interactive.ciSnapshot() or {active=false}
+        state({tick=tick,level=level or '',licence=licence or -1,
+            worldRendering=statics:GetEnableWorldRendering(pc),paused=statics:IsGamePaused(pc),
+            overlay=UI.visible(),ui=ui,command=lastCommand})
+    end
+    assert(type(LoopInGameThreadWithDelay)=='function','Missing game-thread timer')
+    LoopInGameThreadWithDelay(500,function()
+        local ok,e=pcall(pollCI)
+        if not ok then
+            note('ERROR '..tostring(e))
+            -- The controller can be temporarily invalid during a map transition.
+        end
+    end)
+end
