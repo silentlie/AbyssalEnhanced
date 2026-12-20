@@ -587,6 +587,30 @@ function M.new(options)
         for _, entry in ipairs(slot.displayActors or {}) do destroy(entry.actor) end
         destroy(slot.captureActor)
         destroy(slot.displayLight)
+        -- Post-destroy evidence, recorded unconditionally. The inert destroys
+        -- raise no error, so the survivor string below never fires and the
+        -- lifespan read-backs are lost; snapshot one owned actor's real state
+        -- after every surface was tried - whether SetLifeSpan armed it, which
+        -- destruction flags landed and whether the handle survived - onto the
+        -- host so the artifact names why destruction did not land instead of
+        -- guessing. The observer copies this into the cleanup report.
+        local probeActor = slot.captureActor or (first and first.actor) or slot.displayLight
+        if probeActor then
+            local function rd(fn) local ok, v = pcall(fn); return ok and tostring(v) or 'error' end
+            H.lastReleaseDiag = {
+                id = id,
+                validAfterDestroy = rd(function() return valid(probeActor) end),
+                isValid = rd(function() return probeActor:IsValid() end),
+                lifeSpan = rd(function() return probeActor.LifeSpan end),
+                beginDestroyed = rd(function() return probeActor:HasAnyFlags(0x8000) end),
+                finishDestroyed = rd(function() return probeActor:HasAnyFlags(0x10000) end),
+                pendingKillInternal = rd(function() return probeActor:HasAnyInternalFlags(PENDING_KILL_INTERNAL_FLAG) end),
+                hasWorld = rd(function() return probeActor:GetWorld() ~= nil end),
+                hasLevel = rd(function() return probeActor:GetLevel() ~= nil end),
+                surfaceUsed = C.json(surfaceUsed),
+                lifespanReadbacks = C.json(lifespanReadback),
+            }
+        end
         if survivors > 0 then
             return string.format('%d preview actors survived release (noMethod=%d, scheduled=%d, firstError=%s, states=%s, surfacesTried=%s, lifespanReadback=%s, exposed=%s)',
                 survivors, noMethod, scheduled, tostring(firstErr or 'none'), C.json(stateTally), C.json(surfaceUsed), C.json(lifespanReadback), tostring(diag or 'none'))

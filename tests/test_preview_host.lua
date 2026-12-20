@@ -268,6 +268,10 @@ assert(captureDestroyed == 1, 'slot-b capture actor not destroyed: ' .. captureD
 h.release('slot-a')
 assert(displayDestroyed == 24 and captureDestroyed == 2, 'release leaked or double-destroyed')
 assert(displayDestroyed + captureDestroyed > destroyedBefore, 'release made no progress')
+-- The post-destroy snapshot must be recorded unconditionally (the inert native
+-- destroys raise no survivor string), naming the slot it probed.
+assert(h.lastReleaseDiag ~= nil and h.lastReleaseDiag.id == 'slot-a',
+       'post-destroy diagnostic snapshot missing: ' .. tostring(h.lastReleaseDiag))
 
 -- 7. A display-material failure degrades only the display path: the slot still
 -- captures and renders, and the exact reason stays recorded on the slot.
