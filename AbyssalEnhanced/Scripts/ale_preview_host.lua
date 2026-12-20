@@ -302,13 +302,13 @@ function M.new(options)
     -- game-owned actor; the capture is a fresh SceneCapture2D we own, spawned at
     -- the slot's own vantage facing its own display cluster (the camera cannot
     -- be moved after spawn on this engine).
-    local function createCapture(id)
+    local function createCapture(id, wantFrame)
         local world = resolveContext(options)
         if not valid(world) or not hasMethod(world, 'SpawnActor') then return nil, 'world unavailable for capture' end
         -- SpawnActor expects a UClass; resolve the class path first (mirrors
         -- attachCapture), falling back to the raw path if resolution fails.
         local cls = findObject(CAPTURE_ACTOR_CLASS) or CAPTURE_ACTOR_CLASS
-        local frame = slotFrame(id)
+        local frame = wantFrame or slotFrame(id)
         local actor, err = try(function()
             return world:SpawnActor(cls, frame.vantage,
                 { Pitch = 0, Yaw = math.deg(frame.angle), Roll = 0 })
@@ -454,8 +454,17 @@ function M.new(options)
                     -- late; force registration so the capture scene includes
                     -- the specimen instead of only the world behind it.
                     try(function() return actor:RegisterAllComponents() end)
+                    -- UE4SS SpawnActor can bypass component registration; an
+                    -- unregistered root never joins the render scene, so the
+                    -- capture sees nothing. Probe and re-register explicitly.
+                    local reg = C.try(function() return comp:IsRegistered() end)
+                    if reg ~= true then
+                        try(function() return comp:RegisterComponent() end)
+                        reg = C.try(function() return comp:IsRegistered() end)
+                    end
                     local scaleSource = scaleActor(actor)
-                    actors[#actors + 1] = { actor = actor, component = comp, source = source, scale = scaleSource }
+                    actors[#actors + 1] = { actor = actor, component = comp, source = source,
+                                            scale = scaleSource, registered = reg }
                 else
                     firstErr = firstErr or ('display component failed: ' .. tostring(cerr))
                 end
@@ -538,11 +547,15 @@ function M.new(options)
     local function popRig()
         while #POOLED.rigs > 0 do
             local rig = table.remove(POOLED.rigs, 1)
-            local ok = valid(rig.capture)
+            -- Partial adoption: a dead or stale capture proxy must not discard
+            -- surviving display geometry (run 589d524: reject 'capture invalid'
+            -- threw away 12 live mesh actors). The caller spawns a fresh
+            -- capture around adopted displays when needed.
+            local ok = rig.displays and #rig.displays > 0
             local reject = nil
             if not ok then
-                reject = 'capture invalid'
-            elseif rig.displays and #rig.displays > 0 then
+                reject = 'no usable displays'
+            else
                 for idx, e in ipairs(rig.displays) do
                     if not valid(e.actor) or not valid(e.component) then
                         ok = false
@@ -553,10 +566,12 @@ function M.new(options)
                 end
             end
             -- Record why a bundle was discarded: cross-verb proxy staleness and
-            -- genuine death look identical otherwise (run fa9390a/e19e267: pool
-            -- stayed at 1 and phase A spawned fresh).
+            -- genuine death look identical otherwise.
             if not ok then H.lastPop = { poolN = #POOLED.rigs + 1, reject = reject } end
-            if ok then return rig end
+            if ok then
+                if not valid(rig.capture) then rig.capture = nil end
+                return rig
+            end
         end
         return nil
     end
@@ -571,8 +586,15 @@ function M.new(options)
         local rig = popRig()
         local actor, frame
         if rig then
-            actor, frame = rig.capture, rig.frame
-            hideActor(actor, false)
+            frame = rig.frame
+            if valid(rig.capture) then
+                actor = rig.capture
+                hideActor(actor, false)
+            else
+                -- Pooled capture died or went stale: spawn a fresh one at the
+                -- rig's own vantage so adopted displays stay inside its frustum.
+                actor = createCapture(id, rig.frame)
+            end
         else
             actor, frame = createCapture(id)
         end
@@ -943,6 +965,7 @@ function M.new(options)
                 lightLoc = fmtVec(fr.lightLoc),
                 captureScene = callProbe(slot.capture, 'CaptureScene'),
                 rtUpdate = callProbe(slot.renderTarget, 'UpdateResource'),
+                registered = tostring(C.try(function() return entry.registered end)),
                 displayBox = (valid(box) and valid(box.Min) and valid(box.Max))
                     and (fmtVec(box.Min)..'..'..fmtVec(box.Max)) or 'unavailable',
                 ownerLoc = fmtVec(ownerLoc),
