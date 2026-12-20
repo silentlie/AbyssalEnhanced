@@ -36,6 +36,9 @@ function Wait-State($description,[scriptblock]$predicate,[int]$seconds=60,[objec
         $script:gameProcess.Refresh()
         if ($script:gameProcess.HasExited) { throw "Game exited while waiting for $description" }
         $s = Read-State
+        # A transient null ui snapshot must not crash predicates that index into
+        # it; an empty object makes property access yield $null instead of throwing.
+        if ($null -ne $s -and $null -eq $s.ui) { $s.ui = [pscustomobject]@{} }
         if ($null -ne $s -and (& $predicate $s @arguments)) { Pass $description; return $s }
         Start-Sleep -Milliseconds 750
     } while ((Get-Date) -lt $until)
