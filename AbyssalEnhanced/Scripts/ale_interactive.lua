@@ -34,12 +34,16 @@ end
 -- when no native host is attached (offline, or capability missing) the static
 -- tinted sphere remains and nothing is invented. Never binds the game's shared
 -- render target; the slot owns its dedicated camera and target.
+-- One stable slot serves the detail panel: selection changes re-bind the same
+-- dedicated geometry in place. Per-row slots would spawn display actors for
+-- every row ever clicked and never release them, starving the game loop.
+local PREVIEW_SLOT='catalogue-detail'
 local function renderGemPreview(s,r)
     if not r then return end
     local ok,P=pcall(require,'ale_preview')
     if not ok then return end
     local pipe=P.default()
-    local id='catalogue-'..tostring(r.id)
+    local id=PREVIEW_SLOT
     local colour=(r.Color and type(r.Color.R)=='number') and {R=r.Color.R,G=r.Color.G,B=r.Color.B,A=1} or {R=0.35,G=0.35,B=0.35,A=1}
     if pipe.claim(id,'catalogue://preview',{gem=C.name(r),color=colour})~=true then return end
     local cmd=pipe.render3d(id,{gem=C.name(r),color=colour})
@@ -136,6 +140,15 @@ function M.close()
     local function attempt(fn) local ok,e=pcall(fn); if not ok then errors[#errors+1]=tostring(e) end end
     if s.timer then attempt(function() CancelDelayedAction(s.timer) end) end
     if s.root and C.valid(s.root) then attempt(function() s.root:RemoveFromParent() end) end
+    -- Release the detail-panel preview slot so closing the catalogue destroys
+    -- its display geometry instead of leaking it into the world.
+    attempt(function()
+        local ok,P=pcall(require,'ale_preview')
+        if ok and type(P)=='table' and P.default then
+            local pipe=P.default()
+            if pipe and pipe.release then pipe.release(PREVIEW_SLOT) end
+        end
+    end)
     if s.ownsInput and C.valid(s.pc) then
         attempt(function() s.lib:SetInputMode_GameOnly(s.pc,true) end)
         attempt(function() s.pc.bShowMouseCursor=s.oldCursor end)
