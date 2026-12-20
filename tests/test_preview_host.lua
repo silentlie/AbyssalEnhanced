@@ -443,23 +443,35 @@ stubFacingEcho = nil
 -- lifespan read-back is append-order (integer keys), which C.json rejects;
 -- encoding it threw out of release() before the snapshot landed on the host
 -- (run 50649077088: releaseErrors carried the JSON error, no diag recorded).
+-- Cross-verb reuse needs name re-resolution: held proxies go stale even when
+-- IsValid reports true (run 365f33d). Registry-backed StaticFindObject proves
+-- adoption through resolved proxies; turning resolution off proves the discard
+-- path spawns fresh instead of trusting stale bundles.
+local registry12 = {}
+local n12 = 0
+local savedSFO12 = StaticFindObject
+local resolveOn = true
+StaticFindObject = function(path)
+    if registry12[path] then
+        if resolveOn then return registry12[path] end
+        return nil
+    end
+    return savedSFO12(path)
+end
 local savedSpawn11 = world.SpawnActor
 world.SpawnActor = function(_, class, loc, rot)
+    n12 = n12 + 1
     if class ~= meshActorClass then
-        -- Inert direct destroy, as on this build; hiding via bHidden also
-        -- invalidates the capture so pooled bundles carry a dead capture into
-        -- the next host and partial adoption is exercised here too.
-        local capStub = stub('SceneCapture2D', { SceneCaptureComponent2D = makeCaptureComp(),
+        local nm = 's11-cap-' .. n12
+        local capStub = stub(nm, { SceneCaptureComponent2D = makeCaptureComp(),
                                         K2_DestroyActor = function() end })
-        local capDead = false
-        capStub.IsValid = function() return not capDead end
-        setmetatable(capStub, { __newindex = function(t, k, v)
-            if k == 'bHidden' then capDead = (v == true) end
-            rawset(t, k, v)
-        end })
+        registry12[nm] = capStub
         return capStub
     end
+    local nm = 's11-mesh-' .. n12
     local actor = meshActorStub(loc)
+    actor.GetFullName = function() return nm end
+    registry12[nm] = actor
     -- Inert direct destroy, as on this build: only the lifespan surface remains.
     actor.K2_DestroyActor = function() end
     actor.SetLifeSpan = function(self, s) self.LifeSpan = s end
@@ -481,21 +493,17 @@ world.SpawnActor = savedSpawn11
 -- actors, and the hide read-back proves whether the retained rig stays hidden.
 local savedSpawn12 = world.SpawnActor
 world.SpawnActor = function(_, class, loc, rot)
+    n12 = n12 + 1
     if class ~= meshActorClass then
-        -- No destroy surface at all: the capture survives release, as on this
-        -- build where every direct surface is inert. Hiding it via bHidden also
-        -- invalidates it, mirroring run 589d524's 'capture invalid' rejection so
-        -- partial adoption (fresh capture around surviving displays) is proven.
-        local capStub = stub('SceneCapture2D', { SceneCaptureComponent2D = makeCaptureComp() })
-        local capDead = false
-        capStub.IsValid = function() return not capDead end
-        setmetatable(capStub, { __newindex = function(t, k, v)
-            if k == 'bHidden' then capDead = (v == true) end
-            rawset(t, k, v)
-        end })
+        local nm = 'ci-cap-' .. n12
+        local capStub = stub(nm, { SceneCaptureComponent2D = makeCaptureComp() })
+        registry12[nm] = capStub
         return capStub
     end
+    local nm = 'ci-mesh-' .. n12
     local actor = meshActorStub(loc)
+    actor.GetFullName = function() return nm end
+    registry12[nm] = actor
     actor.K2_DestroyActor = function() end
     return actor
 end
@@ -506,23 +514,32 @@ local rel12 = h12.release('pool-a')
 assert(rel12 == nil, 'pooled-and-hidden release must not report survivors: ' .. tostring(rel12))
 assert(h12.lastReleaseDiag ~= nil and h12.lastReleaseDiag.hiddenReadback == 'proven',
        'hide read-back missing: ' .. tostring(h12.lastReleaseDiag and h12.lastReleaseDiag.hiddenReadback))
--- A fresh host (the pipeline recreates the host across resets) adopts the rig's
--- surviving displays and spawns a fresh capture around them: ZERO new display
--- actors, exactly one new capture.
+-- Resolver ON: the pooled bundle re-resolves by name and is adopted whole —
+-- ZERO new actors of either kind.
 local compsBefore = #displayComps
 local capBefore = #captures
 local h12b = Host.new()
 assert(h12b.create_preview('pool-b') == true)
 assert(h12b.render3d({ slot = 'pool-b', specimen = { gem = 'Amethyst' } }) == true)
 assert(#displayComps == compsBefore,
-       'partial adoption spawned new display actors: ' .. #displayComps)
-assert(#captures == capBefore + 1,
-       'partial adoption must spawn exactly one fresh capture: ' .. #captures)
+       'name-resolved adoption spawned new display actors: ' .. #displayComps)
+assert(#captures == capBefore,
+       'name-resolved adoption must reuse the capture: ' .. #captures)
 local b12 = h12b.bindings('pool-b')
 assert(b12 and b12.actors == 12 and b12.meshActors == 12
        and b12.material == 'MI_Amethyst',
-       'adopted rig not re-bound to the new specimen: ' .. tostring(b12))
+       'adopted rig bindings wrong: ' .. tostring(b12))
+-- Resolver OFF: stale bundles are discarded and fresh geometry spawns instead.
 h12b.release('pool-b')
+resolveOn = false
+local h12c = Host.new()
+assert(h12c.create_preview('pool-c') == true)
+assert(h12c.render3d({ slot = 'pool-c', specimen = { gem = 'Amethyst' } }) == true)
+assert(#displayComps == compsBefore + 12,
+       'discard path must spawn fresh displays: ' .. #displayComps)
+assert(#captures == capBefore + 1,
+       'discard path must spawn a fresh capture: ' .. #captures)
+StaticFindObject = savedSFO12
 world.SpawnActor = savedSpawn12
 
 print('Native render host contract, degradation, specimen-specific rendering and pipeline integration passed')
