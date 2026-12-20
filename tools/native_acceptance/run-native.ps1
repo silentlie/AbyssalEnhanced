@@ -760,17 +760,18 @@ public static class ALEWin {
         for($x=$x0;$x -lt $x1;$x+=7){for($y=$y0;$y -lt $y1;$y+=7){[void]$colors.Add($bmp.GetPixel($x,$y).ToArgb())}}
         return $colors.Count
     }
-    # Panel-presence signature: the mod panel paints an opaque Theme.panel
-    # background (rgb 29211E) across its frame; the band left of the gem image
-    # is pure panel background when the panel composites, world pixels when it
-    # does not. Guards against comparing two game-world views (the vacuous pass).
+    # Panel-presence signature: the mod panel paints its opaque background
+    # (measured rgb (28,24,22) on native frames) across its frame; the band left of
+    # the gem image is pure panel background when the panel composites, world
+    # pixels when it does not. Guards against comparing two game-world views
+    # (the vacuous pass).
     function PanelFraction([Drawing.Bitmap]$bmp) {
         $x0=[int]($bmp.Width*0.10);$x1=[int]($bmp.Width*0.30)
         $y0=[int]($bmp.Height*0.25);$y1=[int]($bmp.Height*0.55)
         $hit=0;$total=0
         for($x=$x0;$x -lt $x1;$x+=7){for($y=$y0;$y -lt $y1;$y+=7){
             $total++;$p=$bmp.GetPixel($x,$y)
-            if([Math]::Abs($p.R-41)-le 8 -and [Math]::Abs($p.G-33)-le 8 -and [Math]::Abs($p.B-30)-le 8){$hit++}
+            if([Math]::Abs($p.R-28)-le 10 -and [Math]::Abs($p.G-24)-le 10 -and [Math]::Abs($p.B-22)-le 10){$hit++}
         }}
         if($total -eq 0){return 0.0}
         return [Math]::Round($hit/$total,3)

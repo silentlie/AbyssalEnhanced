@@ -41,17 +41,34 @@ if ciOut and ciOut~='' then
         -- SetBrushFromTexture path and explicit Slate brush resource remain as
         -- fallbacks. No other display path is used.
         local display=nil
-        if mid and C.valid(mid) and pcall(function() img:SetBrushFromMaterial(mid) end) then
-            display='SetBrushFromMaterial(mid)'
-        elseif pcall(function() img:SetBrushFromTexture(target) end) then
-            display='SetBrushFromTexture'
-        elseif pcall(function()
-            local brush=img.Brush
-            brush.ResourceObject=target
-            brush.DrawAs=3 -- ESlateBrushDrawType.Image
-            img:SetBrush(brush)
-        end) then
-            display='brush.ResourceObject'
+        local probe={}
+        if mid and C.valid(mid) then
+            local ok,e=pcall(function() img:SetBrushFromMaterial(mid) end)
+            probe.material=ok and 'ok' or tostring(e):sub(1,80)
+            if ok then display='SetBrushFromMaterial(mid)' end
+        else
+            probe.material='no material'
+        end
+        -- Bind the slot's DEDICATED render target (never the game's shared
+        -- RT_ShowItem) to the image. This engine renders a raw render target
+        -- straight on a brush as flat black, so the slot's transient dynamic
+        -- material (which samples the target) is preferred; the production
+        -- SetBrushFromTexture path and explicit Slate brush resource remain as
+        -- fallbacks. No other display path is used.
+        if not display then
+            local ok,e=pcall(function() img:SetBrushFromTexture(target) end)
+            probe.texture=ok and 'ok' or tostring(e):sub(1,80)
+            if ok then display='SetBrushFromTexture' end
+        end
+        if not display then
+            local ok,e=pcall(function()
+                local brush=img.Brush
+                brush.ResourceObject=target
+                brush.DrawAs=3 -- ESlateBrushDrawType.Image
+                img:SetBrush(brush)
+            end)
+            probe.brush=ok and 'ok' or tostring(e):sub(1,80)
+            if ok then display='brush.ResourceObject' end
         end
         assert(display,'dedicated render target could not bind to a UMG image')
         V.place(s,img,0.32,0.19,0.68,0.62)
@@ -59,7 +76,7 @@ if ciOut and ciOut~='' then
         root:SetVisibility(3)
         root:AddToViewport(1200)
         assert(root:IsInViewport(),'Preview root not in viewport')
-        return root,display
+        return root,display,probe
     end
     local gate=specimen.new(function(value) frame=value end)
     -- Pixel evidence of what a capture actually saw: export the slot's render
@@ -75,16 +92,18 @@ if ciOut and ciOut~='' then
             ctx=C.try(helpers.GetWorld)
         end
         local path=ciOut..'/'..name..'.png'
+        -- ExportRenderTarget(UObject* WorldContext, UTextureRenderTarget2D*,
+        -- FString FilePath, FString FileName): directory and file are separate.
         local shapes={
-            function() return lib:ExportRenderTarget(ctx,obj,path) end,
-            function() return lib:ExportRenderTarget(obj,path,ctx) end,
-            function() return lib:ExportRenderTarget(obj,path,nil,0) end
+            function() return lib:ExportRenderTarget(ctx,obj,ciOut,name..'.png') end,
+            function() return lib:ExportRenderTarget(obj,ciOut,name..'.png',ctx) end,
+            function() return lib:ExportRenderTarget(nil,obj,ciOut,name..'.png') end
         }
         local errs={}
         for i,shape in ipairs(shapes) do
             local ok,err=pcall(shape)
             if ok then return 'ok:'..tostring(i) end
-            errs[#errs+1]=tostring(err):gsub('%s+',' '):sub(1,50)
+            errs[#errs+1]=tostring(err):gsub('%s+',' '):sub(1,120)
         end
         return 'error:'..table.concat(errs,' | ')
     end
@@ -499,7 +518,7 @@ if ciOut and ciOut~='' then
                             local target=P.nativeTarget('ci-shots')
                             assert(target,'slot has no dedicated native render target')
                             local label='specimen A: '..tostring(nameOf(a))
-                            local root,bind=buildShotPanel(pc,target,label,P.previewMaterial('ci-shots'))
+                            local root,bind,probe=buildShotPanel(pc,target,label,P.previewMaterial('ci-shots'))
                             shotsRoot=root
                             shotsTarget=target
                             local targetName=C.try(function() return target:GetFullName() end) or tostring(target)
@@ -508,7 +527,7 @@ if ciOut and ciOut~='' then
                             -- is diagnosable from the artifact alone.
                             return {schema=1,phase='a',specimen={gem=nameOf(a),color=colourOf(a)},
                                 hostRendered=true,display='panel',binding=bind,renderDisplay=cmd.display,target=targetName,
-                                geometry=P.bindings('ci-shots'),rtExport=exportRenderTarget(target,'preview-rt-a'),
+                                geometry=P.bindings('ci-shots'),bindingProbe=probe,rtExport=exportRenderTarget(target,'preview-rt-a'),
                                 diagnostic=diagnostic}
                         elseif n==731 then
                             -- Phase B: selection change; specimen B through the SAME
