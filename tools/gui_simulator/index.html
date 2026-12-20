@@ -13,24 +13,29 @@ header strong{color:#e6c88f} header small{color:#b7afa2}
 #canvas{position:relative;width:100%;height:calc(100vh - 80px);min-height:560px;background:radial-gradient(ellipse at center,#504940,#26221d 80%);overflow:hidden}
 .widget{font-size:14px;min-width:0;min-height:0}
 .anchored{position:absolute}
-.text{white-space:pre-wrap;overflow:hidden;line-height:1.27;padding:2px}
+.text{white-space:pre-wrap;overflow:hidden;line-height:1.27;padding:2px;font-family:Georgia,'Times New Roman',serif}
+.gem-icon{display:grid;place-items:center;color:#e0bd76;font:700 18px/1 Georgia,serif;text-shadow:0 1px 2px #2c1c12;overflow:visible!important}
 button,select,input{font:inherit;color:inherit;border:1px solid #665744;border-radius:3px}
 button{cursor:pointer;background:#483b2c;color:#f4eadd;padding:5px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 button:hover{outline:1px solid #d6b47d;background:#5f4b32}
 button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #d6b47d}
 input,select{background:#eee0c6;padding:5px 8px;color:#29211e}
+#canvas > button,#canvas > input,#canvas > select{padding-block:2px;line-height:1.2}
 input::placeholder{color:#66513d} select option{background:#302522;color:#f0dfc1}
 .scroll{overflow:auto;display:flex;flex-direction:column;gap:3px;background:transparent;padding:8px;scrollbar-color:#b68c4e #49352a}
-.scroll>.widget{flex:0 0 auto;width:100%}.scroll>button{min-height:30px;text-align:left;padding:3px 6px}
+.scroll>.widget{flex:0 0 auto;width:auto;max-width:100%}.scroll>button{min-height:30px;text-align:left;padding:3px 6px}
 .scroll>.text{overflow:visible}
 .hbox{display:flex;align-items:stretch;width:100%;min-width:0}
 .anchored.hbox{width:auto}
 .hbox>.widget{min-width:0;overflow:hidden}
+.sizebox{display:grid;place-items:center;overflow:visible!important}
+.sizebox>.widget{width:var(--gem-width,14px);height:var(--gem-height,14px)}
 .hbox>.text{white-space:nowrap;text-overflow:ellipsis;align-content:center}
 button>.hbox{height:100%;text-align:left}
 .scroll>.hbox{min-height:26px;border-bottom:1px solid #78604c}
 .scroll>.hbox>.text{white-space:pre-wrap;overflow:visible}
-.scroll>.hbox>.text:last-child{text-align:right}
+.scroll>.hbox>.text:last-child{text-align:left}
+.scroll>.text{line-height:1.35}
 #closed{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:#b8ad9b}
 </style>
 </head>
@@ -41,25 +46,26 @@ button>.hbox{height:100%;text-align:left}
 <script>
 const token="__ALE_TOKEN__";
 const canvas=document.querySelector('#canvas'), error=document.querySelector('#error');
-let chain=Promise.resolve(), pending=new Map(), typingTimer=null;
+let chain=Promise.resolve(), pending=new Map(), edits=new Map(), typingTimer=null;
 const headers={'Content-Type':'application/json','X-ALE-Token':token};
 function cssColour(c){
   if(!c)return '';
   function linear(v){v=Math.max(0,Math.min(1,v));return Math.round(255*(v<=.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-.055))}
   return 'rgba('+[linear(c.R),linear(c.G),linear(c.B),c.A??1].join(',')+')';
 }
-function send(ev){
+function send(ev,edit){
   chain=chain.then(async()=>{
     const resp=await fetch('/event',{method:'POST',headers,body:JSON.stringify(ev)});
     const state=await resp.json();
+    if(edit && edits.get(ev.id)===edit)edits.delete(ev.id);
     if(state.tree!==undefined||state.active!==undefined)render(state);
     else error.textContent=state.message||'Unexpected server response';
-  }).catch(e=>{error.textContent=String(e)});
+  }).catch(e=>{if(edit && edits.get(ev.id)===edit)edits.delete(ev.id);error.textContent=String(e)});
   return chain;
 }
 function flush(){
   clearTimeout(typingTimer);
-  for(const [id,value] of pending)send({action:'text',id,value});
+  for(const [id,edit] of pending)send({action:'text',id,value:edit.value},edit);
   pending.clear();
 }
 function act(ev){flush();send(ev)}
@@ -71,13 +77,24 @@ function make(w){
     if(child?.kind==='HorizontalBox'){
       el.append(make(child));
       el.setAttribute('aria-label',child.children.filter(c=>c.kind==='TextBlock'&&c.text).map(c=>c.text).join(' | '));
-    }else{el.textContent=child?.text||'Button';if(child?.colour)el.style.color=cssColour(child.colour)}
+    }else{
+      el.textContent=child?.text||'';
+      if(!child?.text && w.tooltip)el.setAttribute('aria-label',w.tooltip);
+      else if(!child?.text)el.setAttribute('aria-label','Button');
+      if(child?.colour)el.style.color=cssColour(child.colour)
+    }
     el.onclick=()=>act({action:'click',id:w.id});
   }else if(w.kind==='EditableTextBox'){
-    el=document.createElement('input');el.type='text';el.value=pending.get(w.id)??w.text??'';el.placeholder=w.hint||'';
+    el=document.createElement('input');el.type='text';el.value=edits.get(w.id)?.value??w.text??'';el.placeholder=w.hint||'';
     el.setAttribute('aria-label',w.hint||'Text input');
-    el.oninput=()=>{pending.set(w.id,el.value);clearTimeout(typingTimer);typingTimer=setTimeout(flush,220)};
+    if(w.inputFontSize)el.style.fontSize=Math.max(12,w.inputFontSize*.85)+'px';
+    if(w.inputFontPath)el.style.fontFamily="Georgia,'Times New Roman',serif";
+    el.oninput=()=>{const edit={value:el.value};edits.set(w.id,edit);pending.set(w.id,edit);clearTimeout(typingTimer);typingTimer=setTimeout(flush,220)};
     el.onchange=flush;el.onkeydown=e=>{if(e.key==='Enter')flush()};
+  }else if(w.kind==='Image'){
+    el=document.createElement('div');el.classList.add('gem-icon');
+    const p=w.texturePath||'';el.textContent=p.includes('T_Icon_NobleCrystal')?'◇':p.includes('T_Icon_Crystal')?'✧':'✦';
+    el.setAttribute('aria-label',p.split('/').pop()||'Original game texture');
   }else if(w.kind==='ComboBoxString'){
     el=document.createElement('select');el.setAttribute('aria-label',w.options[0]||'Filter');
     for(const v of w.options){const o=document.createElement('option');o.textContent=v;el.append(o)}
@@ -87,10 +104,14 @@ function make(w){
     if(w.kind==='TextBlock'){el.classList.add('text');el.textContent=w.text;el.style.whiteSpace=w.wrap===false?'nowrap':'pre-wrap'}
     if(w.kind==='ScrollBox')el.classList.add('scroll');
     if(w.kind==='HorizontalBox')el.classList.add('hbox');
+    if(w.kind==='SizeBox'){
+      el.classList.add('sizebox');el.style.setProperty('--gem-width',(w.widthOverride||14)+'px');el.style.setProperty('--gem-height',(w.heightOverride||14)+'px');
+    }
     for(const c of w.children||[])el.append(make(c));
   }
   el.classList.add('widget');el.dataset.id=w.id;el.dataset.kind=w.kind;
   el.dataset.scrollReset=w.scrollReset??0;
+  if(w.tooltip)el.title=w.tooltip;
   if(w.anchors){
     const a=w.anchors.Minimum,b=w.anchors.Maximum,o=w.offsets||{};
     el.classList.add('anchored');
@@ -101,7 +122,24 @@ function make(w){
   if(w.overflow===1)el.style.textOverflow='ellipsis';
   if(w.colour)el.style.color=cssColour(w.colour);
   if(w.background)el.style.backgroundColor=cssColour(w.background);
-  if(w.kind==='TextBlock')el.style.fontSize=Math.max(12,(w.font||18)*.85)+'px';
+  if(w.brush?.DrawAs===4){
+    if(w.kind==='ComboBoxString'&&w.brush.TintColor?.SpecifiedColor)el.style.backgroundColor=cssColour(w.brush.TintColor.SpecifiedColor);
+    const o=w.brush.OutlineSettings;
+    if(o){el.style.borderRadius=o.CornerRadii.X+'px';el.style.border=o.Width+'px solid '+cssColour(o.Color.SpecifiedColor)}
+  }
+  if(w.visibility===3||w.visibility===4)el.style.pointerEvents='none';
+  if(w.angle)el.style.transform='rotate('+w.angle+'deg)';
+  if(w.letterSpacing)el.style.letterSpacing=(w.letterSpacing/1000)+'em';
+  if(w.kind==='TextBlock'){
+    el.style.fontSize=Math.max(11,(w.font||18)*.85)+'px';
+    if(w.fontPath)el.style.fontFamily='Georgia,\'Times New Roman\',serif';
+  }
+  if(w.kind==='Button'&&w.brush?.ResourcePath?.includes('T_Codex_ItemSelected_Background')){
+    el.style.borderColor='#b68c4e';el.style.backgroundImage='linear-gradient(90deg,rgba(93,52,90,.30),rgba(93,52,90,.08))';
+  }
+  if(w.opacity!==undefined)el.style.opacity=w.opacity;
+  if(w.justify===1)el.style.textAlign='center';
+  else if(w.justify===2)el.style.textAlign='right';
   if(w.align===0)el.style.textAlign='left';
   return el;
 }

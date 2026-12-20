@@ -7,23 +7,55 @@ permissions:
   contents: read
 jobs:
   lua:
-    name: Lua regression gate
-    runs-on: ubuntu-latest
+    name: Lua regression gate (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install Lua 5.4
+      - name: Install Lua 5.4 (Ubuntu)
+        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y lua5.4
-      - name: Syntax and all offline regression suites
+      - name: Install Lua 5.4 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = Join-Path $env:RUNNER_TEMP 'lua54'
+          New-Item -ItemType Directory -Path $bin -Force | Out-Null
+          $zip = Join-Path $env:RUNNER_TEMP 'lua54.zip'
+          curl.exe -L --fail -o $zip 'https://sourceforge.net/projects/luabinaries/files/5.4.8/Tools%20Executables/lua-5.4.8_Win64_bin.zip/download'
+          if ($LASTEXITCODE -ne 0) { throw "Lua 5.4 download failed (exit $LASTEXITCODE)" }
+          $extract = Join-Path $env:RUNNER_TEMP 'lua-extract'
+          Expand-Archive -Path $zip -DestinationPath $extract -Force
+          foreach ($name in @('lua54.exe', 'luac54.exe', 'lua54.dll')) {
+            $src = Get-ChildItem -Path $extract -Recurse -Filter $name | Select-Object -First 1
+            if (-not $src) { throw "Missing $name in Lua 5.4 archive" }
+            Copy-Item $src.FullName $bin
+          }
+          Add-Content $env:GITHUB_PATH $bin
+      - name: Syntax and all offline regression suites (Ubuntu)
+        if: runner.os == 'Linux'
         run: python3 tests/run_ci.py
-
-      - name: GUI simulator transport regression
+      - name: Syntax and all offline regression suites (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: python tests/run_ci.py
+      - name: GUI simulator transport regression (Ubuntu)
+        if: runner.os == 'Linux'
         run: python3 tests/test_gui_simulator.py
-
       - name: CI-only preview trace regression
         run: LUA_PATH='tools/native_acceptance/?.lua;AbyssalEnhanced/Scripts/?.lua;;' lua5.4 tools/native_acceptance/test-preview-trace.lua
 
       - name: Specimen lifecycle regression
         run: LUA_PATH='tools/native_acceptance/?.lua;;' lua5.4 tools/native_acceptance/test-specimen.lua
+
+      - name: GUI simulator transport regression (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: python tests/test_gui_simulator.py

@@ -2,7 +2,9 @@
 local M = {}
 local array_mt = {}
 function M.array(t) return setmetatable(t or {}, array_mt) end
-function M.try(fn, ...) local ok,v=pcall(fn,...); if ok then return v end; return nil,tostring(v) end
+-- Preserves both return values: native helpers degrade as (nil, reason) pairs
+-- and the reason must reach callers instead of a generic fallback.
+function M.try(fn, ...) local ok,a,b=pcall(fn,...); if ok then return a,b end; return nil,tostring(a) end
 function M.get(o,k) if o==nil then return nil end; return M.try(function() return o[k] end) end
 function M.valid(o) return o~=nil and M.try(function() return o:IsValid() end)==true end
 function M.unwrap(o)

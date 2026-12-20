@@ -120,11 +120,20 @@ function M.oreLabel(r)
     end
     return asset
 end
+function M.merchantLabel(asset)
+    local owner=short(asset)
+    return merchants[owner] or owner
+end
 function M.compact(r)
     local owner=short(r.owner)
     local gate=r.kind=='direct' and 'Direct / licence ?' or
         (r.eligible and ('L'..tostring(r.level)..' OK') or (r.licenceKnown and type(r.level)=='number' and ('Requires licence '..r.level) or ('L'..tostring(r.level or '?')..' / eligibility unknown')))
     local line=(r.line or 'Direct'):gsub('Supply Line ','Supply ')
     return string.format('%s | %s | %s\n  %s / %s',r.mineral,M.oreLabel(r),gate,merchants[owner] or owner,line)
+end
+function M.sourceDetail(r)
+    local function raw(v) return v==nil and '?' or tostring(v) end
+    return M.compact(r)..'\n  Pool: '..raw(r.pool)..'\n  Raw entry weight: '..raw(r.weight)..
+        ' | cost/voxel: '..raw(r.baseCost)..'\n  Reputation range: '..raw(r.repLow)..' to '..raw(r.repHigh)
 end
 return M

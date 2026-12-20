@@ -21,6 +21,11 @@ M.rows={
     mineral('Turquoise','JadeLike',2,5,2,0.25,{0.02,0.5,0.5}),
     mineral('Calcite','Rock',0,2,1,0.01,{0.8,0.8,0.8},2)
 }
+if os.getenv('ALE_SIM_STRESS')=='1' then
+    for i=1,94 do
+        M.rows[#M.rows+1]=mineral(string.format('Workshop specimen %03d with long mineral name',i),'NobleCrystal',i%9+1,i%8+1,i%4+1,0.1*i,{0.2,0.6,0.3})
+    end
+end
 M.rows[2].HeatStages={{TemperatureF=850,Effects={{Type=4,TargetMineral='Citrine'}}}}
 M.mods={Amethyst={Modifiers={{Key='MaterialGain',Value={Operation=1,Value=1.02}}}}}
 local sources={ores={},lines={},errors={}}

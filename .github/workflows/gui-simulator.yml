@@ -24,7 +24,9 @@ jobs:
       - name: Exercise production Lua through simulator
         run: python3 tests/test_gui_simulator.py
       - name: Browser interactions and screenshots
-        run: .gui-venv/bin/python tests/test_gui_browser.py
+        run: |
+          .gui-venv/bin/python tests/test_gui_browser.py
+          .gui-venv/bin/python tests/test_gui_stress.py
       - name: Upload GUI screenshots
         if: always()
         uses: actions/upload-artifact@v4
