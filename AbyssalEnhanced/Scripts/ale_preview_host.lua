@@ -548,12 +548,6 @@ function M.new(options)
     local function popRig()
         while #POOLED.rigs > 0 do
             local rig = table.remove(POOLED.rigs, 1)
-            -- Re-resolve capture and light from stored names: held proxies go
-            -- stale across verbs even when IsValid still reports true.
-            local freshCap = rig.captureName and C.try(function() return StaticFindObject(rig.captureName) end) or nil
-            if valid(freshCap) then rig.capture = freshCap end
-            local freshLight = rig.lightName and C.try(function() return StaticFindObject(rig.lightName) end) or nil
-            if valid(freshLight) then rig.light = freshLight end
             -- Partial adoption: a dead or stale capture proxy must not discard
             -- surviving display geometry (run 589d524: reject 'capture invalid'
             -- threw away 12 live mesh actors). The caller spawns a fresh
