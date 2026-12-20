@@ -476,6 +476,24 @@ function M.new(options)
         return true
     end
 
+    -- Pending-kill detection. UE marks a destroyed actor RF_PendingKill and
+    -- mirrors it in EInternalObjectFlags::PendingKill; IsValid() stays true for
+    -- such an actor until GC runs, so IsValid alone cannot tell a deferred
+    -- destroy from a live leak. UE4SS exposes HasAnyInternalFlags as a native
+    -- binding; 0x20000000 is the PendingKill internal flag it documents.
+    local PENDING_KILL_INTERNAL_FLAG = 0x20000000
+    local function pendingKill(o)
+        if not valid(o) then return false end
+        local ok, v = pcall(function() return o:HasAnyInternalFlags(PENDING_KILL_INTERNAL_FLAG) end)
+        return ok and v == true
+    end
+
+    -- Destroy surfaces tried in order until one reports the actor gone or
+    -- pending-kill. K2_DestroyActor is the BlueprintCallable wrapper; some
+    -- bindings expose DestroyActor/Destroy instead. Each is pcall-gated and
+    -- recorded so the evidence names which surface actually moved the actor.
+    local DESTROY_SURFACES = { 'K2_DestroyActor', 'DestroyActor', 'Destroy' }
+
     -- Release a slot's dedicated native resources. Idempotent; never touches the
     -- game's shared resources. Mod-owned display actors are destroyed with the
     -- capture actor so no preview geometry leaks into the world.
@@ -483,42 +501,65 @@ function M.new(options)
         local slot = H.slots[id]
         if not slot then return end
         H.slots[id] = nil
-        -- Destroy every owned actor and verify each handle actually died: a
-        -- silently-failed destroy would leak geometry into the world, and the
-        -- caller must see that instead of trusting the call. The failure string
-        -- carries which surface was missing or raised, so the evidence names
-        -- the broken capability instead of guessing at it.
+        -- Destroy every owned actor and verify each handle actually died. A
+        -- silently-failed destroy would leak geometry into the world, so the
+        -- caller must see survivors instead of trusting the call. A pending-kill
+        -- actor is destroyed-but-deferred (purges on GC), NOT a survivor; only an
+        -- actor still fully alive after every surface counts as a survivor. The
+        -- failure string carries which surfaces were tried, the post-destroy
+        -- state tally and any raised error, so the evidence names the broken
+        -- capability instead of guessing at it.
         local survivors = 0
+        local deferred = 0
         local noMethod = 0
         local firstErr = nil
-        -- Name every destroy surface the engine actually exposes on one owned
-        -- actor, so the failure evidence identifies the broken capability.
+        local stateTally = {}
+        local surfaceUsed = {}
+        -- Name every destroy surface and the pending-kill read-back the engine
+        -- exposes on one owned actor, so the evidence identifies the gap.
         local diag = nil
         local first = (slot.displayActors or {})[1]
         if first and valid(first.actor) then
             local parts = {}
-            for _, n in ipairs({ 'K2_DestroyActor', 'DestroyActor' }) do
+            for _, n in ipairs(DESTROY_SURFACES) do
                 local ok, m = pcall(function() return first.actor[n] end)
                 parts[#parts + 1] = n .. '=' .. (ok and type(m) or 'err')
             end
+            local pok, ptype = pcall(function() return type(first.actor.HasAnyInternalFlags) end)
+            parts[#parts + 1] = 'HasAnyInternalFlags=' .. (pok and tostring(ptype) or 'err')
+            local pv = C.try(function() return first.actor:HasAnyInternalFlags(PENDING_KILL_INTERNAL_FLAG) end)
+            parts[#parts + 1] = 'livePendingKill=' .. tostring(pv)
             diag = table.concat(parts, ',')
         end
         local function destroy(actor)
             if not valid(actor) then return end
-            if hasMethod(actor, 'K2_DestroyActor') then
-                local ok, e = pcall(function() actor:K2_DestroyActor() end)
-                if not ok and firstErr == nil then firstErr = tostring(e) end
-            else
-                noMethod = noMethod + 1
+            local triedAny = false
+            local st = 'alive'
+            for _, surf in ipairs(DESTROY_SURFACES) do
+                if hasMethod(actor, surf) then
+                    triedAny = true
+                    local ok, e = pcall(function() actor[surf](actor) end)
+                    if not ok and firstErr == nil then firstErr = tostring(e) end
+                    surfaceUsed[surf] = (surfaceUsed[surf] or 0) + 1
+                    -- IsValid stays true for pending-kill, so read the flag.
+                    st = pendingKill(actor) and 'pending' or (valid(actor) and 'alive' or 'gone')
+                    if st ~= 'alive' then break end
+                end
             end
-            if valid(actor) then survivors = survivors + 1 end
+            if not triedAny then noMethod = noMethod + 1 end
+            stateTally[st] = (stateTally[st] or 0) + 1
+            if st == 'alive' then
+                survivors = survivors + 1
+            else
+                deferred = deferred + 1
+            end
         end
         for _, entry in ipairs(slot.displayActors or {}) do destroy(entry.actor) end
         destroy(slot.captureActor)
         destroy(slot.displayLight)
         if survivors > 0 then
-            return string.format('%d preview actors survived release (noMethod=%d, firstError=%s, surfaces=%s)',
-                survivors, noMethod, tostring(firstErr or 'none'), tostring(diag or 'none'))
+            return string.format('%d preview actors survived release (noMethod=%d, firstError=%s, states=%s, surfacesTried=%s, exposed=%s)',
+                survivors, noMethod, tostring(firstErr or 'none'), C.json(stateTally), C.json(surfaceUsed), tostring(diag or 'none'))
         end
     end
 
