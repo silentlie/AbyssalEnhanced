@@ -85,9 +85,20 @@ local function makeCaptureComp()
     captures[#captures + 1] = comp
     return comp
 end
+-- Capture-facing emulation switches for section 11: stubFacing makes spawned
+-- captures report a FIXED yaw regardless of the spawn rotation argument and
+-- discard property writes (rotation ignored, write inert); stubFacingEcho makes
+-- them echo the spawn rotation back through a writable ControlRotation.
+-- Declared before the world stub so its SpawnActor closure binds them as
+-- upvalues. Locations of spawned specimen-display actors, in spawn order.
+local stubFacing, stubFacingEcho = nil, nil
+local meshSpawns = {}
 local world = stub('World', {
     SpawnActor = function(_, class, loc, rot)
-        if class == meshActorClass then return meshActorStub(loc) end
+        if class == meshActorClass then
+            meshSpawns[#meshSpawns + 1] = loc
+            return meshActorStub(loc)
+        end
         local actor = stub('SceneCapture2D', {
             SceneCaptureComponent2D = makeCaptureComp(),
             AddComponentByClass = function(self, cls, a, b, c) return makeCaptureComp() end,
@@ -97,6 +108,19 @@ local world = stub('World', {
         actor.IsValid = function() return not dead end
         local kd = actor.K2_DestroyActor
         actor.K2_DestroyActor = function(self) dead = true; kd() end
+        if stubFacing then
+            -- Rotation ignored and property writes inert: ControlRotation reads
+            -- back the fixed yaw forever. Applied after every field write so
+            -- the discarding __newindex only affects host rotation writes.
+            local fixed = { Pitch = 0, Yaw = stubFacing, Roll = 0 }
+            setmetatable(actor, {
+                __index = function(t, k) if k == 'ControlRotation' then return fixed end return rawget(t, k) end,
+                __newindex = function() end
+            })
+        elseif stubFacingEcho then
+            -- Spawn rotation honored: the read-back matches the request.
+            actor.ControlRotation = { Pitch = 0, Yaw = (rot and rot.Yaw) or 0, Roll = 0 }
+        end
         return actor
     end
 })
@@ -268,6 +292,10 @@ assert(captureDestroyed == 1, 'slot-b capture actor not destroyed: ' .. captureD
 h.release('slot-a')
 assert(displayDestroyed == 24 and captureDestroyed == 2, 'release leaked or double-destroyed')
 assert(displayDestroyed + captureDestroyed > destroyedBefore, 'release made no progress')
+-- The post-destroy snapshot must be recorded unconditionally (the inert native
+-- destroys raise no survivor string), naming the slot it probed.
+assert(h.lastReleaseDiag ~= nil and h.lastReleaseDiag.id == 'slot-a',
+       'post-destroy diagnostic snapshot missing: ' .. tostring(h.lastReleaseDiag))
 
 -- 7. A display-material failure degrades only the display path: the slot still
 -- captures and renders, and the exact reason stays recorded on the slot.
@@ -383,5 +411,62 @@ local survErr = h10.release('imm-a')
 assert(survErr and survErr:find('survived release'),
        'release did not report surviving actors: '..tostring(survErr))
 world.SpawnActor = savedSpawn
+
+-- 11. Capture facing proof: when the engine ignores the spawn rotation and the
+-- property write is inert, the display cluster must follow the PROVEN facing
+-- (world +X, where the fixed capture actually looks) instead of the frame
+-- angle, and the bindings must name the proving surface; when the spawn
+-- rotation is honored, placement keeps the frame angle.
+meshSpawns = {}
+stubFacing = 0 -- capture provably looks along +X regardless of spawn rotation
+local h11 = Host.new()
+assert(h11.create_preview('face-a') == true)
+assert(h11.render3d({ slot = 'face-a', specimen = { gem = 'Ruby' } }) == true)
+local f11 = h11.slots['face-a'].frame
+assert(f11.provenYaw == 0, 'ignored spawn rotation did not repoint placement along +X')
+assert(f11.facingSource ~= 'none', 'facing proof missing: ' .. tostring(f11.facingSource))
+assert(math.abs(meshSpawns[1].X - (f11.anchor.X + 16)) < 0.001
+   and math.abs(meshSpawns[1].Y - f11.anchor.Y) < 0.001,
+   'cluster not placed along the proven facing')
+local b11 = h11.bindings('face-a')
+assert(b11.facing ~= 'none' and b11.provenYaw == '0.0', 'bindings lack facing evidence')
+h11.release('face-a')
+
+meshSpawns = {}
+stubFacing = nil
+stubFacingEcho = true -- spawn rotation honored: read-back matches the request
+local h11b = Host.new()
+assert(h11b.create_preview('face-b') == true)
+local f11b = h11b.slots['face-b'].frame
+assert(f11b.provenYaw == nil and f11b.facingSource:find('^spawn:') == 1,
+       'honored spawn rotation misreported: ' .. tostring(f11b.facingSource))
+h11b.release('face-b')
+stubFacingEcho = nil
+
+-- 12. The post-destroy diagnostic must survive an armed SetLifeSpan: the
+-- lifespan read-back is append-order (integer keys), which C.json rejects;
+-- encoding it threw out of release() before the snapshot landed on the host
+-- (run 50649077088: releaseErrors carried the JSON error, no diag recorded).
+local savedSpawn12 = world.SpawnActor
+world.SpawnActor = function(_, class, loc, rot)
+    if class ~= meshActorClass then
+        return stub('SceneCapture2D', { SceneCaptureComponent2D = makeCaptureComp(),
+                                        K2_DestroyActor = function() end })
+    end
+    local actor = meshActorStub(loc)
+    -- Inert direct destroy, as on this build: only the lifespan surface remains.
+    actor.K2_DestroyActor = function() end
+    actor.SetLifeSpan = function(self, s) self.LifeSpan = s end
+    return actor
+end
+local h12 = Host.new()
+assert(h12.create_preview('life-a') == true)
+assert(h12.render3d({ slot = 'life-a', specimen = { gem = 'Ruby' } }) == true)
+local ok12, res12 = pcall(function() return h12.release('life-a') end)
+assert(ok12, 'release threw on scheduled lifespans: '..tostring(res12))
+assert(h12.lastReleaseDiag ~= nil, 'post-destroy diagnostic missing after armed lifespan')
+assert(tostring(h12.lastReleaseDiag.lifespanReadbacks) ~= '',
+       'lifespan read-back not recorded in diagnostic')
+world.SpawnActor = savedSpawn12
 
 print('Native render host contract, degradation, specimen-specific rendering and pipeline integration passed')
