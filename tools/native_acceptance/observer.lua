@@ -343,6 +343,8 @@ if ciOut and ciOut~='' then
                             if slot then
                                 out.displayActors=slot.displayActors and #slot.displayActors or 0
                                 out.displayError=slot.displayError or 'none'
+                                out.captureSource=slot.captureSource or 'none'
+                                out.displaySource=slot.displaySource or 'none'
                                 local capt=slot.capture
                                 local cok,cm=pcall(function() return capt and capt.CaptureScene end)
                                 out.captureScene=cok and (cm~=nil and 'present' or 'absent') or 'indexError'
@@ -386,14 +388,22 @@ if ciOut and ciOut~='' then
                             if #missing>0 then return nil,table.concat(missing,',')..' unresolved for '..tostring(n) end
                             local sok,actor,ae=pcall(function() return w:SpawnActor(actorCls,{X=16,Y=0,Z=0},{Pitch=0,Yaw=0,Roll=0}) end)
                             if not sok or not C.valid(actor) then return nil,'spawn:'..tostring(ae or actor) end
-                            local cok,comp,ce=pcall(function() return actor:AddComponentByClass(compCls,false,{X=0,Y=0,Z=0},true) end)
-                            if not cok or not C.valid(comp) then return nil,'component:'..tostring(ce or comp) end
+                            -- Prefer the actor-owned root component, like production.
+                            local comp,pok=pcall(function() return actor.StaticMeshComponent end)
+                            local src='owned'
+                            if not pok or not C.valid(comp) then
+                                src='added'
+                                local cok,added,ce=pcall(function() return actor:AddComponentByClass(compCls,false,{X=0,Y=0,Z=0},true) end)
+                                if not cok or not C.valid(added) then return nil,'component:'..tostring(ce or added) end
+                                comp=added
+                            end
                             local bok,se,sse=pcall(function() comp:SetStaticMesh(mesh); comp:SetMaterial(0,mat); return true end)
                             if not bok or not se then return nil,'bind:'..tostring(sse or se) end
-                            local rm=pcall(function() return comp:GetMaterial(0) end)
-                            local bound= rm and (C.valid(rm) and tostring(rm:GetFullName()) or 'nil') or 'readError'
+                            local rmk,rmv=pcall(function() return comp:GetMaterial(0) end)
+                            local bound= not rmk and 'readError'
+                                or (C.valid(rmv) and tostring(rmv:GetFullName()) or 'nil')
                             pcall(function() actor:K2_DestroyActor() end)
-                            return 'spawned,bound='..bound
+                            return 'spawned,src='..src..',bound='..bound
                         end)
                         -- Mesh-capture viability: does a per-specimen gem material
                         -- (MI_<MineralName>) actually exist for the preview specimens,
