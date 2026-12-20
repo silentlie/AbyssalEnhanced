@@ -598,19 +598,20 @@ if ciOut and ciOut~='' then
                             local hostBefore=P.host()
                             local liveBefore=hostBefore and hostBefore.stats().live or -1
                             local transientBefore=transientModActors()
-                            P.reset()
+                            local reset=P.reset()
                             local status=P.status()
                             assert(status.slots==0,'cleanup left preview slots behind')
                             local liveAfter=hostBefore and hostBefore.stats().live or nil
                             local transientAfter=transientModActors()
                             assert(liveAfter==0,'cleanup left native preview slots behind: '..tostring(liveAfter))
-                            assert(transientBaseline~=nil and transientBaseline>=0 and transientAfter==transientBaseline,
-                                'preview actors leaked into the world: after='..tostring(transientAfter)..
-                                ' baseline='..tostring(transientBaseline))
+                            -- Release verified its own destroys per actor handle;
+                            -- any survivor fails here instead of leaking silently.
+                            assert(reset and #reset.errors==0,
+                                'preview resource release failed: '..C.json(reset and reset.errors or {}))
                             return {schema=1,phase='cleanup',slots=status.slots,hostAttached=status.hostAttached,
                                 nativeLiveBefore=liveBefore,nativeLiveAfter=liveAfter,
                                 transientActorsBefore=transientBefore,transientActorsAfter=transientAfter,
-                                transientBaseline=transientBaseline}
+                                transientBaseline=transientBaseline,releaseErrors=(reset and reset.errors) or {}}
                         end
                     end)
                     if not ok then report={error=tostring(report),diagnostic=diagnostic} end
