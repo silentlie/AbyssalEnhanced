@@ -21,6 +21,13 @@ if ciOut and ciOut~='' then
     -- UMG panel displaying the slot's dedicated native render target, and the
     -- target itself, so phase B proves the dedicated target survives selection.
     local shotsRoot,shotsTarget=nil,nil
+    -- Re-capture hook set while the shots panel is open: SpawnActor registration
+    -- can settle a frame late, and a same-tick capture misses the display
+    -- geometry (run 50595246055: RT held the world without the specimen).
+    local recapture=nil
+    -- RT filename re-exported on every re-capture tick so the artifact reflects
+    -- the settled capture, not the same-tick one.
+    local shotRtName=nil
     local function buildShotPanel(pc,target,label,mid)
         local V=require('ale_widgets')
         local Theme=require('ale_theme')
@@ -110,6 +117,12 @@ if ciOut and ciOut~='' then
     local tick=0
     local function pollCI()
         tick=tick+1
+        if shotsRoot and recapture and tick%4==0 then
+            pcall(recapture)
+            if shotRtName and shotsTarget then
+                pcall(function() return exportRenderTarget(shotsTarget,shotRtName) end)
+            end
+        end
         local pc=helper.GetPlayerController()
         if not C.valid(pc) then return end
         if not C.valid(statics) then statics=StaticFindObject('/Script/Engine.Default__GameplayStatics') end
@@ -521,6 +534,8 @@ if ciOut and ciOut~='' then
                             local root,bind,probe=buildShotPanel(pc,target,label,P.previewMaterial('ci-shots'))
                             shotsRoot=root
                             shotsTarget=target
+                            shotRtName='preview-rt-a'
+                            recapture=function() return P.render3d('ci-shots') end
                             local targetName=C.try(function() return target:GetFullName() end) or tostring(target)
                             -- Read-back of the bound display geometry and pixel
                             -- evidence of what the capture saw, so a blank preview
@@ -540,6 +555,7 @@ if ciOut and ciOut~='' then
                                 'native host did not re-render specimen B: '..tostring(evidence.hostError or evidence.reason or cmd.command))
                             local target=P.nativeTarget('ci-shots')
                             assert(target==shotsTarget,'selection change replaced the dedicated render target')
+                            shotRtName='preview-rt-b'
                             local targetName=C.try(function() return target:GetFullName() end) or tostring(target)
                             return {schema=1,phase='b',specimen={gem=nameOf(b),color=colourOf(b)},
                                 hostRendered=true,retained=true,renderDisplay=cmd.display,target=targetName,
@@ -551,6 +567,8 @@ if ciOut and ciOut~='' then
                                 assert(not shotsRoot:IsInViewport(),'preview panel remained attached')
                             end
                             shotsRoot,shotsTarget=nil,nil
+                            recapture=nil
+                            shotRtName=nil
                             P.reset()
                             local status=P.status()
                             assert(status.slots==0,'cleanup left preview slots behind')

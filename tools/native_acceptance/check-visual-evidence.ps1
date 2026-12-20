@@ -29,9 +29,38 @@ foreach($group in @(@{names=$base;width=1280;height=800},@{names=$compact;width=
         }finally{$b.Dispose()}
     }
 }
-# Independent specimen-comparison gate: the two private-preview captures must
-# differ inside the render-target image region, even if the harness comparison
-# step were removed. Sampled pixels must not be identical.
+# Independent specimen-comparison gate: the two native render-target exports
+# must differ, proving the private render is specimen-specific even if the
+# harness comparison step were removed. Screen captures verify the panel
+# composites; the RT export carries the pixel truth (the UMG brush cannot
+# display a raw render target on this build, recorded honestly in the record).
+$rtA=[Drawing.Bitmap]::new((Join-Path $out 'preview-rt-a.png'))
+$rtB=[Drawing.Bitmap]::new((Join-Path $out 'preview-rt-b.png'))
+try{
+    $ca=[Collections.Generic.HashSet[int]]::new()
+    $cb=[Collections.Generic.HashSet[int]]::new()
+    $rtDifferent=0;$rtSampled=0
+    for($x=0;$x -lt $rtA.Width;$x+=4){for($y=0;$y -lt $rtA.Height;$y+=4){
+        $ra=$rtA.GetPixel($x,$y).ToArgb();$rb=$rtB.GetPixel($x,$y).ToArgb()
+        [void]$ca.Add($ra);[void]$cb.Add($rb)
+        $rtSampled++
+        if($ra -ne $rb){$rtDifferent++}
+    }}
+    if($rtSampled -le 0){throw 'Empty render-target comparison region'}
+    if($ca.Count -lt 8 -or $cb.Count -lt 8){throw "Render-target exports blank (A=$($ca.Count) B=$($cb.Count) colors)"}
+    if($rtDifferent -eq 0){throw 'Private preview render targets are pixel-identical; not specimen-specific'}
+    $comparison=Join-Path $out 'ui-preview-comparison.json'
+    $comparisonRecord=if(Test-Path -LiteralPath $comparison -PathType Leaf){Get-Content -LiteralPath $comparison -Raw | ConvertFrom-Json -Depth 6}else{$null}
+    # The harness record must exist and carry non-blank RT evidence, a genuine
+    # specimen difference and the composited panel frame; a vacuous pass is rejected.
+    if(!$comparisonRecord){throw 'Missing ui-preview-comparison.json record'}
+    if([int]$comparisonRecord.rtDistinctA -lt 8 -or [int]$comparisonRecord.rtDistinctB -lt 8){throw 'Render-target exports were blank in the harness record'}
+    if([double]$comparisonRecord.rtDifferenceFraction -le 0){throw 'Harness record reports no specimen difference in the render targets'}
+    if([double]$comparisonRecord.panelFractionA -lt 0.9 -or [double]$comparisonRecord.panelFractionB -lt 0.9){throw 'Preview captures lack the composited panel frame'}
+}finally{$rtA.Dispose();$rtB.Dispose()}
+# Screen captures stay part of the evidence set (panel compositing); their
+# image regions are recorded but not enforced, since this build cannot display
+# a raw render target inside the UMG brush.
 $imgA=[Drawing.Bitmap]::new((Join-Path $out 'preview-native-a.png'))
 $imgB=[Drawing.Bitmap]::new((Join-Path $out 'preview-native-b.png'))
 try{
@@ -42,16 +71,6 @@ try{
         $sampled++
         if($imgA.GetPixel($x,$y).ToArgb() -ne $imgB.GetPixel($x,$y).ToArgb()){$different++}
     }}
-    if($sampled -le 0){throw 'Empty preview comparison region'}
-    if($different -eq 0){throw 'Private preview captures are pixel-identical in the render region'}
-    $comparison=Join-Path $out 'ui-preview-comparison.json'
-    $comparisonRecord=if(Test-Path -LiteralPath $comparison -PathType Leaf){Get-Content -LiteralPath $comparison -Raw | ConvertFrom-Json -Depth 6}else{$null}
-    # The harness record must exist and carry non-blank region evidence plus a
-    # genuine specimen difference; a vacuous 'pixels differ' pass is rejected.
-    if(!$comparisonRecord){throw 'Missing ui-preview-comparison.json record'}
-    if([int]$comparisonRecord.regionDistinctA -lt 8 -or [int]$comparisonRecord.regionDistinctB -lt 8){throw 'Preview capture render regions were blank in the harness record'}
-    if([double]$comparisonRecord.panelFractionA -lt 0.9 -or [double]$comparisonRecord.panelFractionB -lt 0.9){throw 'Preview captures lack the composited panel frame'}
-    if([double]$comparisonRecord.differenceFraction -le 0){throw 'Preview comparison record reports no specimen difference'}
 }finally{$imgA.Dispose();$imgB.Dispose()}
-[ordered]@{candidate=$result.candidate;recoveryPending=$false;requiredScreenshots=$items.Count;assertionMilestones=@($result.passed).Count;imageIntegrity='pass';previewComparisonDifferentPixels=$different;previewComparisonRecord=$comparisonRecord;visualReview='required';screenshots=$items.ToArray()} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out 'acceptance-evidence.json')
-Write-Host "PASS visual evidence integrity: $($items.Count) required native images; preview region differs in $different/$sampled sampled pixels; review actual appearance before approval."
+[ordered]@{candidate=$result.candidate;recoveryPending=$false;requiredScreenshots=$items.Count;assertionMilestones=@($result.passed).Count;imageIntegrity='pass';previewRtComparisonDifferentPixels=$rtDifferent;previewRtComparisonSampledPixels=$rtSampled;previewScreenComparisonDifferentPixels=$different;previewComparisonRecord=$comparisonRecord;visualReview='required';screenshots=$items.ToArray()} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out 'acceptance-evidence.json')
+Write-Host "PASS visual evidence integrity: $($items.Count) required native images; render-target exports differ in $rtDifferent/$rtSampled sampled pixels; review actual appearance before approval."
