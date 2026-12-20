@@ -62,15 +62,6 @@ if ciOut and ciOut~='' then
         return root,display
     end
     local gate=specimen.new(function(value) frame=value end)
-    -- Best-effort pixel evidence of what a capture actually saw: export the
-    -- slot's render target to disk. A capability gap degrades to a recorded
-    -- reason; the export is never fatal to the shot phase.
-    local function exportRenderTarget(obj,name)
-        local lib=StaticFindObject('/Script/Engine.Default__KismetRenderingLibrary')
-        if not C.valid(lib) then return 'library unavailable' end
-        local ok,err=pcall(function() return lib:ExportRenderTarget(obj,ciOut..'/'..name..'.png') end)
-        return ok and 'ok' or ('error:'..tostring(err))
-    end
     local tick=0
     local function pollCI()
         tick=tick+1
@@ -491,8 +482,7 @@ if ciOut and ciOut~='' then
                             -- is diagnosable from the artifact alone.
                             return {schema=1,phase='a',specimen={gem=nameOf(a),color=colourOf(a)},
                                 hostRendered=true,display='panel',binding=bind,renderDisplay=cmd.display,target=targetName,
-                                geometry=P.bindings('ci-shots'),rtExport=exportRenderTarget(target,'preview-rt-a'),
-                                diagnostic=diagnostic}
+                                geometry=P.bindings('ci-shots'),diagnostic=diagnostic}
                         elseif n==731 then
                             -- Phase B: selection change; specimen B through the SAME
                             -- dedicated camera and render target.
@@ -507,7 +497,7 @@ if ciOut and ciOut~='' then
                             local targetName=C.try(function() return target:GetFullName() end) or tostring(target)
                             return {schema=1,phase='b',specimen={gem=nameOf(b),color=colourOf(b)},
                                 hostRendered=true,retained=true,renderDisplay=cmd.display,target=targetName,
-                                geometry=P.bindings('ci-shots'),rtExport=exportRenderTarget(target,'preview-rt-b')}
+                                geometry=P.bindings('ci-shots')}
                         else
                             -- Cleanup: panel removed, every slot released.
                             if shotsRoot and C.valid(shotsRoot) then
