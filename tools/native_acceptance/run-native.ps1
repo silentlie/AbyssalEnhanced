@@ -909,14 +909,6 @@ public static class ALEWin {
     # verified per handle; world transient counts stay informational context.
     if($shotsClose.nativeLiveAfter -ne 0){throw "Cleanup left native preview slots behind: $($shotsClose.nativeLiveAfter)"}
     Write-Host "Cleanup evidence: nativeLive $($shotsClose.nativeLiveBefore)->$($shotsClose.nativeLiveAfter), releaseErrors=$(@($shotsClose.releaseErrors).Count), transient actors $($shotsClose.transientActorsBefore)->$($shotsClose.transientActorsAfter) (baseline $($shotsClose.transientBaseline))"
-    # Settled world check: destroyed actors purge on GC, so immediate counts
-    # cannot distinguish deferred from leaked. Wait out the settle window and
-    # require the transient count to return to the phase-A baseline.
-    Start-Sleep -Seconds 8
-    $settled=Invoke-PreviewCommand 733 'previewshots'
-    if($settled.nativeLiveAfter -ne 0){throw "Cleanup left native preview slots behind after settle: $($settled.nativeLiveAfter)"}
-    if($settled.transientAfter -ne $settled.transientBaseline){throw "Preview actors still in world after settle: after=$($settled.transientAfter) baseline=$($settled.transientBaseline)"}
-    Write-Host "Settled cleanup: nativeLive=$($settled.nativeLiveAfter), transient actors $($settled.transientAfter)/baseline $($settled.transientBaseline)"
     Render-State 734 $false
     # The observer re-exports the RT on every re-capture tick while the panel is
     # open; wait until both exports stop changing so the comparison reads the
@@ -988,6 +980,15 @@ public static class ALEWin {
             Pass 'Private 3D preview screenshot comparison verified'
         } finally {$rtA.Dispose();$rtB.Dispose()}
     } finally {$imgA.Dispose();$imgB.Dispose()}
+    # Settled world check LAST: destroyed actors purge on GC, so immediate counts
+    # cannot distinguish deferred from leaked. Wait out the settle window and
+    # require the transient count to return to the phase-A baseline. Running it
+    # after the comparison lets one run carry rendering AND cleanup evidence.
+    Start-Sleep -Seconds 8
+    $settled=Invoke-PreviewCommand 733 'previewshots'
+    if($settled.nativeLiveAfter -ne 0){throw "Cleanup left native preview slots behind after settle: $($settled.nativeLiveAfter)"}
+    if($settled.transientAfter -ne $settled.transientBaseline){throw "Preview actors still in world after settle: after=$($settled.transientAfter) baseline=$($settled.transientBaseline)"}
+    Write-Host "Settled cleanup: nativeLive=$($settled.nativeLiveAfter), transient actors $($settled.transientAfter)/baseline $($settled.transientBaseline)"
 } catch {
     Write-Warning $_.Exception.Message
     if ($script:gameProcess) { try { Shot 'failure' } catch { Write-Warning "Failure screenshot unavailable: $_" } }
