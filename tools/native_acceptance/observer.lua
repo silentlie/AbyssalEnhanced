@@ -126,7 +126,10 @@ if ciOut and ciOut~='' then
         if type(each)~='function' then return -1 end
         each(function(o)
             local nm=C.try(function() return o:GetFullName() end)
-            if not nm or not nm:find('/Engine/Transient',1,true) then return end
+            -- Runtime-spawned actors outer on the persistent level; widget-tree
+            -- objects sit under /Engine/Transient. Both are scanned; class match
+            -- keeps the count to preview actor kinds only.
+            if not nm or not (nm:find(':PersistentLevel.',1,true) or nm:find('/Engine/Transient',1,true)) then return end
             local cls=C.try(function() local c=o:GetClass(); return c and c:GetFullName() end)
             if cls and (cls:find('SceneCapture2D',1,true) or cls:find('StaticMeshActor',1,true)
                 or cls:find('PointLight',1,true)) then n=n+1 end
@@ -601,7 +604,7 @@ if ciOut and ciOut~='' then
                             local liveAfter=hostBefore and hostBefore.stats().live or nil
                             local transientAfter=transientModActors()
                             assert(liveAfter==0,'cleanup left native preview slots behind: '..tostring(liveAfter))
-                            assert(transientBaseline~=nil and transientAfter==transientBaseline,
+                            assert(transientBaseline~=nil and transientBaseline>=0 and transientAfter==transientBaseline,
                                 'preview actors leaked into the world: after='..tostring(transientAfter)..
                                 ' baseline='..tostring(transientBaseline))
                             return {schema=1,phase='cleanup',slots=status.slots,hostAttached=status.hostAttached,
