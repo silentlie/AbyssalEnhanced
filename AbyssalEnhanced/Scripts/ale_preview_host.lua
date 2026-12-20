@@ -254,6 +254,55 @@ function M.new(options)
                 { Pitch = 0, Yaw = math.deg(frame.angle), Roll = 0 })
         end)
         if not valid(actor) then return nil, err or 'capture actor spawn failed' end
+        -- Facing proof: this engine may ignore the spawn rotation argument,
+        -- leaving the capture looking along world +X while the display cluster
+        -- sits at the frame angle (evidence: settled RT exports held only the
+        -- world). Read the rotation back from whichever surface reports it;
+        -- when it does not match the requested yaw, property-write
+        -- ControlRotation (property writes stick on this surface where method
+        -- calls are TrivialObjects) and re-read. Placement follows the PROVEN
+        -- facing so the specimen always lands inside the capture frustum.
+        local function readRot(a)
+            -- Rotation members are plain numbers on this surface, so validity
+            -- is a numeric-Yaw shape check, not IsValid().
+            local function rotLike(r)
+                if r == nil or r == false then return false end
+                local ok, y = pcall(function() return r.Yaw end)
+                return ok and type(y) == 'number'
+            end
+            local r = C.try(function() return a.ControlRotation end)
+            if rotLike(r) then return r, 'property' end
+            r = C.try(function() return a:K2_GetActorRotation() end)
+            if rotLike(r) then return r, 'k2' end
+            r = C.try(function() return a:GetActorRotation() end)
+            if rotLike(r) then return r, 'getter' end
+            return nil, 'none'
+        end
+        local wantYaw = math.deg(frame.angle)
+        local got, src = readRot(actor)
+        local function yawOf(r)
+            if r == nil or r == false then return nil end
+            local ok, y = pcall(function() return r.Yaw end)
+            return (ok and type(y) == 'number') and y or nil
+        end
+        local function matches(r) local y = yawOf(r); return y ~= nil and math.abs(y - wantYaw) < 1.0 end
+        if not matches(got) then
+            local wok = try(function()
+                actor.ControlRotation = { Pitch = 0, Yaw = wantYaw, Roll = 0 }
+                return true
+            end)
+            if wok then got, src = readRot(actor) end
+            frame.facingSource = (wok and matches(got)) and ('property:' .. src)
+                or (wok and 'write-noop') or 'write-failed'
+        else
+            frame.facingSource = 'spawn:' .. src
+        end
+        -- When the read-back proves the capture looks along +X (spawn rotation
+        -- ignored and the property write did not take), the cluster must sit
+        -- along +X too; otherwise keep the frame angle. A read-back that never
+        -- reports keeps today's placement and records the gap as evidence.
+        local ry = yawOf(got)
+        frame.provenYaw = (ry ~= nil and math.abs(ry) < 1.0 and math.abs(wantYaw) >= 1.0) and 0 or nil
         return actor, frame
     end
 
@@ -310,15 +359,19 @@ function M.new(options)
         local actors = C.array()
         local firstErr = nil
         local frame = slot.frame
+        -- Placement follows the capture's PROVEN facing (see createCapture):
+        -- when the engine ignored the spawn rotation the cluster sits along
+        -- world +X, where the fixed camera actually looks.
+        local angle = frame.provenYaw or frame.angle
         for _, offset in ipairs(DISPLAY_OFFSETS) do
             -- Every display actor sits around the slot's own anchor, rotated
             -- with the capture vantage, so concurrent slots never share a
             -- capture volume (capture isolation).
-            local placed = rotateXZ(offset, frame.angle)
+            local placed = rotateXZ(offset, angle)
             local loc = { X = frame.anchor.X + placed.X, Y = frame.anchor.Y + placed.Y, Z = frame.anchor.Z + placed.Z }
             local actor, err = try(function()
                 return world:SpawnActor(actorClass, loc,
-                    { Pitch = 0, Yaw = math.deg(frame.angle), Roll = 0 })
+                    { Pitch = 0, Yaw = math.deg(angle), Roll = 0 })
             end)
             if not valid(actor) then
                 firstErr = firstErr or ('display spawn failed: ' .. tostring(err))
@@ -353,7 +406,7 @@ function M.new(options)
         -- display cluster makes the specimen silhouette readable in captures.
         local lightCls = findObject(POINT_LIGHT_CLASS) or loadAsset(POINT_LIGHT_CLASS)
         if valid(lightCls) then
-            local lit = rotateXZ({ X = 48, Y = 0, Z = 48 }, frame.angle)
+            local lit = rotateXZ({ X = 48, Y = 0, Z = 48 }, angle)
             local light = try(function()
                 return world:SpawnActor(lightCls,
                     { X = frame.anchor.X + lit.X, Y = frame.anchor.Y + lit.Y, Z = frame.anchor.Z + lit.Z },
@@ -608,12 +661,14 @@ function M.new(options)
                 hasWorld = rd(function() return probeActor:GetWorld() ~= nil end),
                 hasLevel = rd(function() return probeActor:GetLevel() ~= nil end),
                 surfaceUsed = C.json(surfaceUsed),
-                lifespanReadbacks = C.json(lifespanReadback),
+                -- lifespanReadback carries integer keys (append order); C.json
+                -- rejects those, so concat instead of encoding.
+                lifespanReadbacks = table.concat(lifespanReadback, ','),
             }
         end
         if survivors > 0 then
             return string.format('%d preview actors survived release (noMethod=%d, scheduled=%d, firstError=%s, states=%s, surfacesTried=%s, lifespanReadback=%s, exposed=%s)',
-                survivors, noMethod, scheduled, tostring(firstErr or 'none'), C.json(stateTally), C.json(surfaceUsed), C.json(lifespanReadback), tostring(diag or 'none'))
+                survivors, noMethod, scheduled, tostring(firstErr or 'none'), C.json(stateTally), C.json(surfaceUsed), table.concat(lifespanReadback, ','), tostring(diag or 'none'))
         end
     end
 
@@ -679,6 +734,11 @@ function M.new(options)
                 anchor = frame.anchor and fmtVec(frame.anchor) or 'nil',
                 vantage = frame.vantage and fmtVec(frame.vantage) or 'nil',
                 yaw = frame.angle and string.format('%.1f', math.deg(frame.angle)) or 'nil',
+                -- Which surface proved the capture's facing, and the angle the
+                -- placement actually followed (provenYaw nil = frame angle).
+                facing = frame.facingSource or 'none',
+                provenYaw = frame.provenYaw ~= nil and string.format('%.1f', math.deg(frame.provenYaw))
+                    or (frame.angle and string.format('%.1f', math.deg(frame.angle)) or 'nil'),
                 light = slot.displayLight and 'present' or 'absent',
                 meshProbe = {prop = probe(function() return comp.StaticMesh end),
                              fn = probe(function() return comp:GetStaticMesh() end)}}
