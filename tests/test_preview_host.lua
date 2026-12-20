@@ -412,6 +412,9 @@ assert(math.abs(meshSpawns[1].X - (f10.anchor.X + 16)) < 0.001
    'cluster not placed at the first unrotated offset around its own anchor')
 local b10 = h10.bindings('face-a')
 assert(b10.facing ~= 'none', 'bindings lack facing evidence')
+local e10 = h10.slots['face-a'].displayActors[1]
+assert(e10.scale ~= 'none' and e10.actor.Scale3D and e10.actor.Scale3D.X == 8,
+       'display rig not scaled for the silhouette floor: ' .. tostring(e10.scale))
 h10.release('face-a')
 
 meshSpawns = {}
