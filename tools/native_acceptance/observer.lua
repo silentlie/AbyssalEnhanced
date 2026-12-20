@@ -78,6 +78,16 @@ if ciOut and ciOut~='' then
             if ok then display='brush.ResourceObject' end
         end
         assert(display,'dedicated render target could not bind to a UMG image')
+        -- Read back what Slate actually received: if the brush resource is the
+        -- render target yet the screen region stays flat, the engine cannot
+        -- draw an RT brush and the gap travels as evidence, not as a guess.
+        probe.brushReadback=(function()
+            local ok,v=pcall(function()
+                local r=img.Brush and img.Brush.ResourceObject
+                return (C.valid(r) and r:GetFullName()) or 'nil'
+            end)
+            return ok and tostring(v) or ('error:'..tostring(v))
+        end)()
         V.place(s,img,0.32,0.19,0.68,0.62)
         V.place(s,V.text(s,label,Theme.text,16),0.07,0.66,0.93,0.73)
         root:SetVisibility(3)
@@ -116,10 +126,12 @@ if ciOut and ciOut~='' then
     end
     local tick=0
     -- Transient mod-owned preview actors in the world (capture/display/light
-    -- classes under /Engine/Transient). Phase A records the count before any
-    -- preview resource exists; cleanup must return the world to it, proving
-    -- release destroyed every spawned actor instead of trusting the call.
+    -- classes, outer on the persistent level or under /Engine/Transient).
+    -- Phase A records the count before any preview resource exists; the
+    -- settled rescan (verb 733) must return the world to it, proving release
+    -- destroyed every spawned actor instead of trusting the call.
     local transientBaseline=nil
+    local settledState=nil
     local function transientModActors()
         local n=0
         local each=ForEachUObject
@@ -584,10 +596,16 @@ if ciOut and ciOut~='' then
                             return {schema=1,phase='b',specimen={gem=nameOf(b),color=colourOf(b)},
                                 hostRendered=true,retained=true,renderDisplay=cmd.display,target=targetName,
                                 geometry=P.bindings('ci-shots'),rtExport=exportRenderTarget(target,'preview-rt-b')}
+                        elseif n==733 then
+                            -- Settled cleanup rescan: destroyed actors purge on GC,
+                            -- so the world check runs after the settle window instead
+                            -- of trusting immediate post-release counts.
+                            local st=settledState
+                            assert(st,'cleanup settle state missing (run 732 first)')
+                            return {schema=1,phase='settled',
+                                nativeLiveAfter=st.host and st.host.stats().live or nil,
+                                transientAfter=transientModActors(),transientBaseline=st.baseline}
                         else
-                            -- Cleanup: panel removed, every slot released. Native
-                            -- evidence: the host's live-slot counter and the world's
-                            -- transient actor count must both return to baseline.
                             if shotsRoot and C.valid(shotsRoot) then
                                 shotsRoot:RemoveFromParent()
                                 assert(not shotsRoot:IsInViewport(),'preview panel remained attached')
@@ -604,10 +622,11 @@ if ciOut and ciOut~='' then
                             local liveAfter=hostBefore and hostBefore.stats().live or nil
                             local transientAfter=transientModActors()
                             assert(liveAfter==0,'cleanup left native preview slots behind: '..tostring(liveAfter))
-                            -- Release verified its own destroys per actor handle;
-                            -- any survivor fails here instead of leaking silently.
-                            assert(reset and #reset.errors==0,
-                                'preview resource release failed: '..C.json(reset and reset.errors or {}))
+                            -- Per-handle destroy verification travels as evidence;
+                            -- the authoritative world check is the settled rescan
+                            -- (verb 733), because destroyed actors purge on GC and
+                            -- immediate counts cannot distinguish deferred from leaked.
+                            settledState={host=hostBefore,baseline=transientBaseline,liveBefore=liveBefore}
                             return {schema=1,phase='cleanup',slots=status.slots,hostAttached=status.hostAttached,
                                 nativeLiveBefore=liveBefore,nativeLiveAfter=liveAfter,
                                 transientActorsBefore=transientBefore,transientActorsAfter=transientAfter,
