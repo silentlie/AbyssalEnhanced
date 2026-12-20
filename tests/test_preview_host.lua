@@ -43,7 +43,9 @@ local function makeMeshComp()
             if failBind then error('bind boom') end
             self.material = mat
         end,
-        GetMaterial = function(self, idx) return self.material end
+        GetMaterial = function(self, idx) return self.material end,
+        -- Registration read-back surface: spawned roots report as registered.
+        IsRegistered = function(self) return true end
     })
     displayComps[#displayComps + 1] = comp
     return comp
@@ -422,6 +424,8 @@ assert(e10.scale ~= 'none' and e10.actor.Scale3D and e10.actor.Scale3D.X == 8,
        'display rig not scaled for the silhouette floor: ' .. tostring(e10.scale))
 assert(b10.capturePlacement == 'k2' and b10.captureLoc ~= 'nil',
        'capture placement not proven through the K2_ surface: ' .. tostring(b10.capturePlacement))
+assert(b10.registered == 'true',
+       'display root registration not proven: ' .. tostring(b10.registered))
 h10.release('face-a')
 
 meshSpawns = {}
@@ -442,8 +446,18 @@ stubFacingEcho = nil
 local savedSpawn11 = world.SpawnActor
 world.SpawnActor = function(_, class, loc, rot)
     if class ~= meshActorClass then
-        return stub('SceneCapture2D', { SceneCaptureComponent2D = makeCaptureComp(),
+        -- Inert direct destroy, as on this build; hiding via bHidden also
+        -- invalidates the capture so pooled bundles carry a dead capture into
+        -- the next host and partial adoption is exercised here too.
+        local capStub = stub('SceneCapture2D', { SceneCaptureComponent2D = makeCaptureComp(),
                                         K2_DestroyActor = function() end })
+        local capDead = false
+        capStub.IsValid = function() return not capDead end
+        setmetatable(capStub, { __newindex = function(t, k, v)
+            if k == 'bHidden' then capDead = (v == true) end
+            rawset(t, k, v)
+        end })
+        return capStub
     end
     local actor = meshActorStub(loc)
     -- Inert direct destroy, as on this build: only the lifespan surface remains.
@@ -469,8 +483,17 @@ local savedSpawn12 = world.SpawnActor
 world.SpawnActor = function(_, class, loc, rot)
     if class ~= meshActorClass then
         -- No destroy surface at all: the capture survives release, as on this
-        -- build where every direct surface is inert.
-        return stub('SceneCapture2D', { SceneCaptureComponent2D = makeCaptureComp() })
+        -- build where every direct surface is inert. Hiding it via bHidden also
+        -- invalidates it, mirroring run 589d524's 'capture invalid' rejection so
+        -- partial adoption (fresh capture around surviving displays) is proven.
+        local capStub = stub('SceneCapture2D', { SceneCaptureComponent2D = makeCaptureComp() })
+        local capDead = false
+        capStub.IsValid = function() return not capDead end
+        setmetatable(capStub, { __newindex = function(t, k, v)
+            if k == 'bHidden' then capDead = (v == true) end
+            rawset(t, k, v)
+        end })
+        return capStub
     end
     local actor = meshActorStub(loc)
     actor.K2_DestroyActor = function() end
@@ -483,14 +506,18 @@ local rel12 = h12.release('pool-a')
 assert(rel12 == nil, 'pooled-and-hidden release must not report survivors: ' .. tostring(rel12))
 assert(h12.lastReleaseDiag ~= nil and h12.lastReleaseDiag.hiddenReadback == 'proven',
        'hide read-back missing: ' .. tostring(h12.lastReleaseDiag and h12.lastReleaseDiag.hiddenReadback))
--- A fresh host (the pipeline recreates the host across resets) adopts the rig.
+-- A fresh host (the pipeline recreates the host across resets) adopts the rig's
+-- surviving displays and spawns a fresh capture around them: ZERO new display
+-- actors, exactly one new capture.
 local compsBefore = #displayComps
 local capBefore = #captures
 local h12b = Host.new()
 assert(h12b.create_preview('pool-b') == true)
 assert(h12b.render3d({ slot = 'pool-b', specimen = { gem = 'Amethyst' } }) == true)
-assert(#displayComps == compsBefore and #captures == capBefore,
-       'rig reuse spawned new actors: comps '..#displayComps..' caps '..#captures)
+assert(#displayComps == compsBefore,
+       'partial adoption spawned new display actors: ' .. #displayComps)
+assert(#captures == capBefore + 1,
+       'partial adoption must spawn exactly one fresh capture: ' .. #captures)
 local b12 = h12b.bindings('pool-b')
 assert(b12 and b12.actors == 12 and b12.meshActors == 12
        and b12.material == 'MI_Amethyst',
