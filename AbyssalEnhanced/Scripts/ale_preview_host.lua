@@ -176,21 +176,30 @@ function M.new(options)
         return actor
     end
 
-    -- Attach a SceneCaptureComponent2D to the capture actor and point it at the
-    -- slot's dedicated render target.
+    -- Bind the slot's dedicated render target to the capture component. An
+    -- ASceneCapture2D owns its SceneCaptureComponent2D root; the owned
+    -- component is preferred because a component added at runtime may never
+    -- join the scene (an unregistered duplicate captures nothing). The owned
+    -- member is read as a property; a component is only added if absent.
     local function attachCapture(actor, rt)
-        local cls = findObject(SCENE_CAPTURE_CLASS) or loadAsset(SCENE_CAPTURE_CLASS)
-        if not valid(cls) then return nil, 'scene capture class unavailable' end
-        local comp, err = try(function()
-            return actor:AddComponentByClass(cls, false, { X = 0, Y = 0, Z = 0 }, true)
-        end)
-        if not valid(comp) then return nil, err or 'scene capture component unavailable' end
-        local ok = try(function()
+        local comp, source = nil, 'owned'
+        local ok = pcall(function() comp = actor.SceneCaptureComponent2D end)
+        if not ok or not valid(comp) then
+            source = 'added'
+            local cls = findObject(SCENE_CAPTURE_CLASS) or loadAsset(SCENE_CAPTURE_CLASS)
+            if not valid(cls) then return nil, 'scene capture class unavailable' end
+            local err
+            comp, err = try(function()
+                return actor:AddComponentByClass(cls, false, { X = 0, Y = 0, Z = 0 }, true)
+            end)
+            if not valid(comp) then return nil, err or 'scene capture component unavailable' end
+        end
+        local bound = try(function()
             comp.TextureTarget = rt
             return true
         end)
-        if not ok then return nil, 'render target binding failed' end
-        return comp
+        if not bound then return nil, 'render target binding failed' end
+        return comp, source
     end
 
     -- Spawn the slot's specimen-display actors in front of the fixed camera.
@@ -216,11 +225,18 @@ function M.new(options)
             if not valid(actor) then
                 firstErr = firstErr or ('display spawn failed: ' .. tostring(err))
             else
-                local comp, cerr = try(function()
-                    return actor:AddComponentByClass(compClass, false, { X = 0, Y = 0, Z = 0 }, true)
-                end)
+                -- A StaticMeshActor owns its StaticMeshComponent root; prefer it
+                -- over a runtime-added component (which may never join the scene).
+                local comp, source, cerr = nil, 'owned', nil
+                local pok = pcall(function() comp = actor.StaticMeshComponent end)
+                if not pok or not valid(comp) then
+                    source = 'added'
+                    comp, cerr = try(function()
+                        return actor:AddComponentByClass(compClass, false, { X = 0, Y = 0, Z = 0 }, true)
+                    end)
+                end
                 if valid(comp) then
-                    actors[#actors + 1] = { actor = actor, component = comp }
+                    actors[#actors + 1] = { actor = actor, component = comp, source = source }
                 else
                     firstErr = firstErr or ('display component failed: ' .. tostring(cerr))
                 end
@@ -228,6 +244,7 @@ function M.new(options)
         end
         if #actors == 0 then return nil, firstErr or 'specimen display spawn failed' end
         slot.displayActors = actors
+        slot.displaySource = actors[1].source
         return #actors, nil
     end
 
@@ -262,9 +279,10 @@ function M.new(options)
             H.degraded = H.degraded + 1
             return nil, actorErr
         end
-        local comp, compErr = attachCapture(actor, rt)
-        if not valid(comp) then H.degraded = H.degraded + 1; return nil, compErr end
-        H.slots[id] = { renderTarget = rt, captureActor = actor, capture = comp, specimen = nil }
+        local comp, source = attachCapture(actor, rt)
+        if not valid(comp) then H.degraded = H.degraded + 1; return nil, source end
+        H.slots[id] = { renderTarget = rt, captureActor = actor, capture = comp,
+                        captureSource = source, specimen = nil }
         H.created = H.created + 1
         return true
     end

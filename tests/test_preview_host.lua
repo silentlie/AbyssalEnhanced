@@ -31,20 +31,24 @@ local displayComps = {}
 local displayDestroyed = 0
 local failBind = false
 local meshActorClass = stub('StaticMeshActor class')
+local function makeMeshComp()
+    local comp = stub('StaticMeshComponent', {
+        SetStaticMesh = function(self, mesh) self.mesh = mesh end,
+        SetMaterial = function(self, idx, mat)
+            if failBind then error('bind boom') end
+            self.material = mat
+        end,
+        GetMaterial = function(self, idx) return self.material end
+    })
+    displayComps[#displayComps + 1] = comp
+    return comp
+end
+-- Spawned actors OWN their root component (as the real engine does); the host
+-- prefers the owned component over a runtime-added duplicate.
 local function meshActorStub()
     return stub('StaticMeshActor', {
-        AddComponentByClass = function(self, cls, a, loc, d)
-            local comp = stub('StaticMeshComponent', {
-                SetStaticMesh = function(self, mesh) self.mesh = mesh end,
-                SetMaterial = function(self, idx, mat)
-                    if failBind then error('bind boom') end
-                    self.material = mat
-                end,
-                GetMaterial = function(self, idx) return self.material end
-            })
-            displayComps[#displayComps + 1] = comp
-            return comp
-        end,
+        StaticMeshComponent = makeMeshComp(),
+        AddComponentByClass = function(self, cls, a, loc, d) return makeMeshComp() end,
         K2_DestroyActor = function() displayDestroyed = displayDestroyed + 1 end
     })
 end
@@ -53,18 +57,20 @@ end
 -- distinguished by the resolved class (identity comparison).
 local captures = {}
 local captureDestroyed = 0
+local function makeCaptureComp()
+    local comp = stub('SceneCaptureComponent2D', {
+        TextureTarget = nil,
+        CaptureScene = function(self) self.captured = (self.captured or 0) + 1 end
+    })
+    captures[#captures + 1] = comp
+    return comp
+end
 local world = stub('World', {
     SpawnActor = function(_, class, loc, rot)
         if class == meshActorClass then return meshActorStub() end
         local actor = stub('SceneCapture2D', {
-            AddComponentByClass = function(self, cls, a, b, c)
-                local comp = stub('SceneCaptureComponent2D', {
-                    TextureTarget = nil,
-                    CaptureScene = function(self) self.captured = (self.captured or 0) + 1 end
-                })
-                captures[#captures + 1] = comp
-                return comp
-            end,
+            SceneCaptureComponent2D = makeCaptureComp(),
+            AddComponentByClass = function(self, cls, a, b, c) return makeCaptureComp() end,
             K2_DestroyActor = function() captureDestroyed = captureDestroyed + 1 end
         })
         return actor
@@ -102,6 +108,8 @@ assert(h.create_preview('slot-a') == true, 'create_preview failed')
 assert(#targets == 1 and #captures == 1, 'native resources not created')
 assert(targets[1].SizeX == 256 and targets[1].SizeY == 256, 'target size wrong')
 assert(#displayComps == 0, 'display geometry must not spawn before a render')
+assert(h.slots['slot-a'].captureSource == 'owned',
+       'capture should bind the actor-owned component: ' .. tostring(h.slots['slot-a'].captureSource))
 
 -- 2. render3d captures the scene and binds the specimen's own material to the
 -- mod-owned display geometry in front of the fixed camera.
@@ -120,6 +128,8 @@ assert(cmd.display and cmd.display.actors == 12 and cmd.display.bound == 12,
        'display counters missing: ' .. tostring(cmd.display))
 assert(cmd.display.updateResource == 'ok' and targets[1].updates == 1,
        'capture not pushed to the bound texture: ' .. tostring(cmd.display.updateResource))
+assert(h.slots['slot-a'].displaySource == 'owned',
+       'display should use the actor-owned component: ' .. tostring(h.slots['slot-a'].displaySource))
 
 -- 3. Specimen-specific: a second slot renders a different specimen's material;
 -- a selection change re-binds the same display geometry in place (no respawn).
