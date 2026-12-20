@@ -52,7 +52,7 @@ end
 -- prefers the owned component over a runtime-added duplicate. The spawn
 -- location is kept so placement read-back can be proven.
 local function meshActorStub(loc)
-    return stub('StaticMeshActor', {
+    local actor = stub('StaticMeshActor', {
         StaticMeshComponent = makeMeshComp(),
         AddComponentByClass = function(self, cls, a, loc2, d) return makeMeshComp() end,
         -- The engine reflects positions as IsValid-carrying vectors; mirror that
@@ -64,6 +64,13 @@ local function meshActorStub(loc)
         end,
         K2_DestroyActor = function() displayDestroyed = displayDestroyed + 1 end
     })
+    -- Destroyed actors go invalid, as the engine does: release can verify its
+    -- destroys instead of trusting the call.
+    local dead = false
+    actor.IsValid = function() return not dead end
+    local kd = actor.K2_DestroyActor
+    actor.K2_DestroyActor = function(self) dead = true; kd() end
+    return actor
 end
 
 -- World spawns either the dedicated capture actor or specimen-display actors,
@@ -86,6 +93,10 @@ local world = stub('World', {
             AddComponentByClass = function(self, cls, a, b, c) return makeCaptureComp() end,
             K2_DestroyActor = function() captureDestroyed = captureDestroyed + 1 end
         })
+        local dead = false
+        actor.IsValid = function() return not dead end
+        local kd = actor.K2_DestroyActor
+        actor.K2_DestroyActor = function(self) dead = true; kd() end
         return actor
     end
 })
@@ -354,5 +365,23 @@ local ba = iso1.bindings('iso-a')
 assert(ba and ba.anchor ~= 'nil' and ba.vantage ~= 'nil' and ba.yaw ~= 'nil',
        'placement frame missing from bindings read-back')
 assert(ba.ownerLoc ~= 'nil', 'owner location read-back missing')
+
+-- 10. Release verifies its own destroys: actors that survive destroy are
+-- reported to the caller instead of silently leaking into the world.
+local savedSpawn = world.SpawnActor
+world.SpawnActor = function(_, class, loc, rot)
+    if class ~= meshActorClass then
+        return stub('SceneCapture2D', { SceneCaptureComponent2D = makeCaptureComp(),
+                                        K2_DestroyActor = function() end })
+    end
+    return meshActorStub(loc)
+end
+local h10 = Host.new()
+assert(h10.create_preview('imm-a') == true)
+assert(h10.render3d({ slot = 'imm-a', specimen = { gem = 'Ruby' } }) == true)
+local survErr = h10.release('imm-a')
+assert(survErr and survErr:find('survived release'),
+       'release did not report surviving actors: '..tostring(survErr))
+world.SpawnActor = savedSpawn
 
 print('Native render host contract, degradation, specimen-specific rendering and pipeline integration passed')
