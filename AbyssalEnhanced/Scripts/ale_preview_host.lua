@@ -61,14 +61,10 @@ local DISPLAY_OFFSETS = {
 local MATERIAL_LIBRARY_CLASS = '/Script/Engine.Default__KismetMaterialLibrary'
 local ITEM_SHOW_PARENT = '/Game/AGCMC/UIMisc/Material/M_ItemShow.M_ItemShow'
 
--- FName may be absent from this engine's Lua surface; parameter names are then
--- passed as plain strings, which the binding accepts on some engines. A real
--- failure still degrades with its recorded reason.
-local function fname(s)
-    if type(FName) == 'function' then return FName(s) end
-    return s
-end
-
+-- The engine's Lua surface does not expose FName, and passing plain strings as
+-- UFunction parameter names crashes it natively (two cert runs exited at the
+-- first preview claim), so the display material stays capability-gated on FName
+-- and degrades with a recorded reason instead.
 local function valid(o)
     if o == nil or o == false then return false end
     if type(o) ~= 'table' and type(o) ~= 'userdata' then return false end
@@ -124,18 +120,19 @@ end
 -- exact reason. Never touches the game's shared render target or materials.
 local function makePreviewMaterial(ctx, rt)
     if not valid(ctx) then return nil, 'world unavailable for display material' end
+    if type(FName) ~= 'function' then return nil, 'FName unavailable' end
     local lib = findObject(MATERIAL_LIBRARY_CLASS) or loadAsset(MATERIAL_LIBRARY_CLASS)
     if not valid(lib) then return nil, 'material library unavailable' end
     local parent = findObject(ITEM_SHOW_PARENT) or loadAsset(ITEM_SHOW_PARENT)
     if not valid(parent) then return nil, 'item-show parent material unavailable' end
     local mid, err = try(function()
-        return lib:CreateDynamicMaterialInstance(ctx, parent, fname('ale-preview-display'), 0)
+        return lib:CreateDynamicMaterialInstance(ctx, parent, FName('ale-preview-display'), 0)
     end)
     if not valid(mid) then return nil, err or 'dynamic material creation failed' end
     local failures = nil
     for _, param in ipairs({ 'Texture', 'TextureSample' }) do
         local ok = try(function()
-            mid:SetTextureParameterValue(fname(param), rt)
+            mid:SetTextureParameterValue(FName(param), rt)
             return true
         end)
         if not ok then
