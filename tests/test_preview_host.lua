@@ -394,60 +394,42 @@ assert(ba and ba.anchor ~= 'nil' and ba.vantage ~= 'nil' and ba.yaw ~= 'nil',
        'placement frame missing from bindings read-back')
 assert(ba.ownerLoc ~= 'nil', 'owner location read-back missing')
 
--- 10. Release verifies its own destroys: actors that survive destroy are
--- reported to the caller instead of silently leaking into the world.
-local savedSpawn = world.SpawnActor
-world.SpawnActor = function(_, class, loc, rot)
-    if class ~= meshActorClass then
-        return stub('SceneCapture2D', { SceneCaptureComponent2D = makeCaptureComp(),
-                                        K2_DestroyActor = function() end })
-    end
-    return meshActorStub(loc)
-end
-local h10 = Host.new()
-assert(h10.create_preview('imm-a') == true)
-assert(h10.render3d({ slot = 'imm-a', specimen = { gem = 'Ruby' } }) == true)
-local survErr = h10.release('imm-a')
-assert(survErr and survErr:find('survived release'),
-       'release did not report surviving actors: '..tostring(survErr))
-world.SpawnActor = savedSpawn
-
--- 11. Capture facing proof: when the engine ignores the spawn rotation and the
--- property write is inert, the display cluster must follow the PROVEN facing
--- (world +X, where the fixed capture actually looks) instead of the frame
--- angle, and the bindings must name the proving surface; when the spawn
--- rotation is honored, placement keeps the frame angle.
+-- 10. Capture facing evidence + unrotated placement: this engine reports no
+-- rotation surface (run 50653198981: ControlRotation property, K2_GetActorRotation
+-- and GetActorRotation all silent), so placement cannot follow a proven facing;
+-- the offsets span every azimuth unrotated and the bindings name what the probe
+-- saw instead of guessing.
 meshSpawns = {}
 stubFacing = 0 -- capture provably looks along +X regardless of spawn rotation
-local h11 = Host.new()
-assert(h11.create_preview('face-a') == true)
-assert(h11.render3d({ slot = 'face-a', specimen = { gem = 'Ruby' } }) == true)
-local f11 = h11.slots['face-a'].frame
-assert(f11.provenYaw == 0, 'ignored spawn rotation did not repoint placement along +X')
-assert(f11.facingSource ~= 'none', 'facing proof missing: ' .. tostring(f11.facingSource))
-assert(math.abs(meshSpawns[1].X - (f11.anchor.X + 16)) < 0.001
-   and math.abs(meshSpawns[1].Y - f11.anchor.Y) < 0.001,
-   'cluster not placed along the proven facing')
-local b11 = h11.bindings('face-a')
-assert(b11.facing ~= 'none' and b11.provenYaw == '0.0', 'bindings lack facing evidence')
-h11.release('face-a')
+local h10 = Host.new()
+assert(h10.create_preview('face-a') == true)
+assert(h10.render3d({ slot = 'face-a', specimen = { gem = 'Ruby' } }) == true)
+local f10 = h10.slots['face-a'].frame
+assert(f10.facingSource ~= 'none', 'facing probe missing: ' .. tostring(f10.facingSource))
+assert(math.abs(meshSpawns[1].X - (f10.anchor.X + 16)) < 0.001
+   and math.abs(meshSpawns[1].Y - f10.anchor.Y) < 0.001
+   and math.abs(meshSpawns[1].Z - f10.anchor.Z) < 0.001,
+   'cluster not placed at the first unrotated offset around its own anchor')
+local b10 = h10.bindings('face-a')
+assert(b10.facing ~= 'none', 'bindings lack facing evidence')
+h10.release('face-a')
 
 meshSpawns = {}
 stubFacing = nil
 stubFacingEcho = true -- spawn rotation honored: read-back matches the request
-local h11b = Host.new()
-assert(h11b.create_preview('face-b') == true)
-local f11b = h11b.slots['face-b'].frame
-assert(f11b.provenYaw == nil and f11b.facingSource:find('^spawn:') == 1,
-       'honored spawn rotation misreported: ' .. tostring(f11b.facingSource))
-h11b.release('face-b')
+local h10b = Host.new()
+assert(h10b.create_preview('face-b') == true)
+local f10b = h10b.slots['face-b'].frame
+assert(f10b.facingSource:find('^spawn:') == 1,
+       'honored spawn rotation misreported: ' .. tostring(f10b.facingSource))
+h10b.release('face-b')
 stubFacingEcho = nil
 
--- 12. The post-destroy diagnostic must survive an armed SetLifeSpan: the
+-- 11. The post-destroy diagnostic must survive an armed SetLifeSpan: the
 -- lifespan read-back is append-order (integer keys), which C.json rejects;
 -- encoding it threw out of release() before the snapshot landed on the host
 -- (run 50649077088: releaseErrors carried the JSON error, no diag recorded).
-local savedSpawn12 = world.SpawnActor
+local savedSpawn11 = world.SpawnActor
 world.SpawnActor = function(_, class, loc, rot)
     if class ~= meshActorClass then
         return stub('SceneCapture2D', { SceneCaptureComponent2D = makeCaptureComp(),
@@ -459,14 +441,51 @@ world.SpawnActor = function(_, class, loc, rot)
     actor.SetLifeSpan = function(self, s) self.LifeSpan = s end
     return actor
 end
-local h12 = Host.new()
-assert(h12.create_preview('life-a') == true)
-assert(h12.render3d({ slot = 'life-a', specimen = { gem = 'Ruby' } }) == true)
-local ok12, res12 = pcall(function() return h12.release('life-a') end)
-assert(ok12, 'release threw on scheduled lifespans: '..tostring(res12))
-assert(h12.lastReleaseDiag ~= nil, 'post-destroy diagnostic missing after armed lifespan')
-assert(tostring(h12.lastReleaseDiag.lifespanReadbacks) ~= '',
+local h11 = Host.new()
+assert(h11.create_preview('life-a') == true)
+assert(h11.render3d({ slot = 'life-a', specimen = { gem = 'Ruby' } }) == true)
+local ok11, res11 = pcall(function() return h11.release('life-a') end)
+assert(ok11, 'release threw on scheduled lifespans: '..tostring(res11))
+assert(h11.lastReleaseDiag ~= nil, 'post-destroy diagnostic missing after armed lifespan')
+assert(tostring(h11.lastReleaseDiag.lifespanReadbacks) ~= '',
        'lifespan read-back not recorded in diagnostic')
+world.SpawnActor = savedSpawn11
+
+-- 12. Destroy surfaces are inert on this build (run 50653198981: all four
+-- callable, zero flags afterwards), so release retains surviving geometry as a
+-- reusable rig instead of leaking: a later host adopts the rig with ZERO new
+-- actors, and the hide read-back proves whether the retained rig stays hidden.
+local savedSpawn12 = world.SpawnActor
+world.SpawnActor = function(_, class, loc, rot)
+    if class ~= meshActorClass then
+        -- No destroy surface at all: the capture survives release, as on this
+        -- build where every direct surface is inert.
+        return stub('SceneCapture2D', { SceneCaptureComponent2D = makeCaptureComp() })
+    end
+    local actor = meshActorStub(loc)
+    actor.K2_DestroyActor = function() end
+    return actor
+end
+local h12 = Host.new()
+assert(h12.create_preview('pool-a') == true)
+assert(h12.render3d({ slot = 'pool-a', specimen = { gem = 'Ruby' } }) == true)
+local rel12 = h12.release('pool-a')
+assert(rel12 == nil, 'pooled-and-hidden release must not report survivors: ' .. tostring(rel12))
+assert(h12.lastReleaseDiag ~= nil and h12.lastReleaseDiag.hiddenReadback == 'proven',
+       'hide read-back missing: ' .. tostring(h12.lastReleaseDiag and h12.lastReleaseDiag.hiddenReadback))
+-- A fresh host (the pipeline recreates the host across resets) adopts the rig.
+local compsBefore = #displayComps
+local capBefore = #captures
+local h12b = Host.new()
+assert(h12b.create_preview('pool-b') == true)
+assert(h12b.render3d({ slot = 'pool-b', specimen = { gem = 'Amethyst' } }) == true)
+assert(#displayComps == compsBefore and #captures == capBefore,
+       'rig reuse spawned new actors: comps '..#displayComps..' caps '..#captures)
+local b12 = h12b.bindings('pool-b')
+assert(b12 and b12.actors == 12 and b12.meshActors == 12
+       and b12.material == 'MI_Amethyst',
+       'adopted rig not re-bound to the new specimen: ' .. tostring(b12))
+h12b.release('pool-b')
 world.SpawnActor = savedSpawn12
 
 print('Native render host contract, degradation, specimen-specific rendering and pipeline integration passed')
