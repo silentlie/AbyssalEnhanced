@@ -485,12 +485,31 @@ function M.new(options)
         H.slots[id] = nil
         -- Destroy every owned actor and verify each handle actually died: a
         -- silently-failed destroy would leak geometry into the world, and the
-        -- caller must see that instead of trusting the call.
+        -- caller must see that instead of trusting the call. The failure string
+        -- carries which surface was missing or raised, so the evidence names
+        -- the broken capability instead of guessing at it.
         local survivors = 0
+        local noMethod = 0
+        local firstErr = nil
+        -- Name every destroy surface the engine actually exposes on one owned
+        -- actor, so the failure evidence identifies the broken capability.
+        local diag = nil
+        local first = (slot.displayActors or {})[1]
+        if first and valid(first.actor) then
+            local parts = {}
+            for _, n in ipairs({ 'K2_DestroyActor', 'DestroyActor' }) do
+                local ok, m = pcall(function() return first.actor[n] end)
+                parts[#parts + 1] = n .. '=' .. (ok and type(m) or 'err')
+            end
+            diag = table.concat(parts, ',')
+        end
         local function destroy(actor)
             if not valid(actor) then return end
             if hasMethod(actor, 'K2_DestroyActor') then
-                try(function() actor:K2_DestroyActor() end)
+                local ok, e = pcall(function() actor:K2_DestroyActor() end)
+                if not ok and firstErr == nil then firstErr = tostring(e) end
+            else
+                noMethod = noMethod + 1
             end
             if valid(actor) then survivors = survivors + 1 end
         end
@@ -498,7 +517,8 @@ function M.new(options)
         destroy(slot.captureActor)
         destroy(slot.displayLight)
         if survivors > 0 then
-            return string.format('%d preview actors survived release', survivors)
+            return string.format('%d preview actors survived release (noMethod=%d, firstError=%s, surfaces=%s)',
+                survivors, noMethod, tostring(firstErr or 'none'), tostring(diag or 'none'))
         end
     end
 
