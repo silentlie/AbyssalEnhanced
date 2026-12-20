@@ -760,9 +760,26 @@ public static class ALEWin {
         for($x=$x0;$x -lt $x1;$x+=7){for($y=$y0;$y -lt $y1;$y+=7){[void]$colors.Add($bmp.GetPixel($x,$y).ToArgb())}}
         return $colors.Count
     }
+    # Panel-presence signature: the mod panel paints an opaque Theme.panel
+    # background (rgb 29211E) across its frame; the band left of the gem image
+    # is pure panel background when the panel composites, world pixels when it
+    # does not. Guards against comparing two game-world views (the vacuous pass).
+    function PanelFraction([Drawing.Bitmap]$bmp) {
+        $x0=[int]($bmp.Width*0.10);$x1=[int]($bmp.Width*0.30)
+        $y0=[int]($bmp.Height*0.25);$y1=[int]($bmp.Height*0.55)
+        $hit=0;$total=0
+        for($x=$x0;$x -lt $x1;$x+=7){for($y=$y0;$y -lt $y1;$y+=7){
+            $total++;$p=$bmp.GetPixel($x,$y)
+            if([Math]::Abs($p.R-41)-le 8 -and [Math]::Abs($p.G-33)-le 8 -and [Math]::Abs($p.B-30)-le 8){$hit++}
+        }}
+        if($total -eq 0){return 0.0}
+        return [Math]::Round($hit/$total,3)
+    }
     # Screenshot synchronisation: retry until the render-target image region
-    # actually shows content (>= 8 distinct sampled colors), so an occluded or
-    # not-yet-composited preview panel can never pass as evidence.
+    # actually shows content (>= 8 distinct sampled colors) AND the panel frame
+    # composites (panel background >= 90% of its left-margin band), so an
+    # occluded, absent or not-yet-composited preview panel can never pass as
+    # evidence.
     function CapturePreview([string]$name) {
         for($attempt=1;$attempt -le 10;$attempt++){
             $r=Bounds
@@ -771,16 +788,17 @@ public static class ALEWin {
             try{ $g.CopyFromScreen($r.Left,$r.Top,0,0,$b.Size) } finally { $g.Dispose() }
             if([ALEWin]::GetForegroundWindow() -ne $script:gameWindowHandle){$b.Dispose();Start-Sleep -Milliseconds 500;continue}
             $colors=RegionColors $b
-            if($colors -ge 8){
+            $panel=PanelFraction $b
+            if($colors -ge 8 -and $panel -ge 0.9){
                 $b.Save((Join-Path $out "$name.png"),[Drawing.Imaging.ImageFormat]::Png)
-                [ordered]@{attempt=$attempt;regionColors=$colors} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $out "capture-$name.json")
+                [ordered]@{attempt=$attempt;regionColors=$colors;panelFraction=$panel} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $out "capture-$name.json")
                 Record-Visual $name $b $Licence
-                return $colors
+                return @{region=$colors;panel=$panel}
             }
             $b.Dispose()
             Start-Sleep -Seconds 3
         }
-        throw "Preview capture $($name): render-target region stayed blank after 10 attempts"
+        throw "Preview capture $($name): panel frame or render region not composited after 10 attempts"
     }
     function Select-PreviewControl([double]$x,[double]$y) {
         $area=Bounds
@@ -848,10 +866,6 @@ public static class ALEWin {
     # World rendering ON for the shots: the dedicated capture must actually
     # render the scene; under world suppression the capture target stays flat
     # and the pixel comparison cannot distinguish specimens. Restored after.
-    # Close the game's inventory so the preview panel is not occluded in the
-    # shots; CapturePreview still fails loudly if the panel never composites.
-    Key 73
-    Start-Sleep -Seconds 2
     Render-State 733 $true
     $shotsA=Invoke-PreviewCommand 730 'previewshots'
     if($shotsA.phase -ne 'a' -or $shotsA.hostRendered -ne $true){throw "Preview shot phase A incomplete: $($shotsA | ConvertTo-Json -Compress -Depth 6)"}
@@ -860,9 +874,10 @@ public static class ALEWin {
     if(!$ga -or !$ga.mesh -or !$ga.material){throw "Phase A display geometry read-back missing: $($shotsA | ConvertTo-Json -Compress -Depth 6)"}
     if($ga.mesh -notmatch 'SM_Cut_RoundBrilliant'){throw "Phase A mesh read-back unexpected: $($ga.mesh)"}
     if($ga.material -notmatch ('MI_' + [regex]::Escape([string]$shotsA.specimen.gem))){throw "Phase A material read-back unexpected: $($ga.material)"}
+    if([string]$shotsA.rtExport -notmatch '^ok'){throw "Phase A render-target export failed: $($shotsA.rtExport)"}
     Write-Host "Preview shot A: specimen=$($shotsA.specimen.gem) target=$($shotsA.target) geometry=$($ga.mesh)+$($ga.material) rtExport=$($shotsA.rtExport)"
     $rcA=CapturePreview 'preview-native-a'
-    Write-Host "Preview shot A captured with $rcA region colors"
+    Write-Host "Preview shot A captured with $($rcA.region) region colors, panel=$($rcA.panel)"
     $shotsB=Invoke-PreviewCommand 731 'previewshots'
     if($shotsB.phase -ne 'b' -or $shotsB.hostRendered -ne $true -or $shotsB.retained -ne $true){throw "Preview shot phase B incomplete: $($shotsB | ConvertTo-Json -Compress -Depth 6)"}
     if($shotsB.specimen.gem -eq $shotsA.specimen.gem){throw 'Phase B rendered the same specimen as phase A'}
@@ -870,9 +885,10 @@ public static class ALEWin {
     if(!$gb -or !$gb.material){throw "Phase B display geometry read-back missing: $($shotsB | ConvertTo-Json -Compress -Depth 6)"}
     if($gb.material -eq $ga.material){throw "Selection change did not swap the specimen material: $($ga.material)"}
     if($gb.material -notmatch ('MI_' + [regex]::Escape([string]$shotsB.specimen.gem))){throw "Phase B material read-back unexpected: $($gb.material)"}
+    if([string]$shotsB.rtExport -notmatch '^ok'){throw "Phase B render-target export failed: $($shotsB.rtExport)"}
     Write-Host "Preview shot B: specimen=$($shotsB.specimen.gem) retained=$($shotsB.retained) geometry=$($gb.mesh)+$($gb.material) rtExport=$($shotsB.rtExport)"
     $rcB=CapturePreview 'preview-native-b'
-    Write-Host "Preview shot B captured with $rcB region colors"
+    Write-Host "Preview shot B captured with $($rcB.region) region colors, panel=$($rcB.panel)"
     $shotsClose=Invoke-PreviewCommand 732 'previewshots'
     if($shotsClose.phase -ne 'cleanup' -or $shotsClose.slots -ne 0){throw "Preview shot cleanup failed: $($shotsClose | ConvertTo-Json -Compress -Depth 6)"}
     Render-State 734 $false
@@ -900,6 +916,7 @@ public static class ALEWin {
             targetA=$shotsA.target;targetB=$shotsB.target;region='image-only';
             sampledPixels=$sampled;differentPixels=$different;
             regionDistinctA=$distinctA;regionDistinctB=$distinctB;
+            panelFractionA=$rcA.panel;panelFractionB=$rcB.panel;
             differenceFraction=[Math]::Round($fraction,4)} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'ui-preview-comparison.json')
         Write-Host "Preview screenshot comparison (image region): $different/$sampled sampled pixels differ ($([Math]::Round($fraction*100,2))%)"
         if($fraction -lt 0.005){throw 'Preview captures are pixel-identical in the render region; the private 3D render is not visibly specimen-specific'}

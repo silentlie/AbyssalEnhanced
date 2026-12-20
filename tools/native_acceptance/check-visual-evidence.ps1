@@ -50,6 +50,7 @@ try{
     # genuine specimen difference; a vacuous 'pixels differ' pass is rejected.
     if(!$comparisonRecord){throw 'Missing ui-preview-comparison.json record'}
     if([int]$comparisonRecord.regionDistinctA -lt 8 -or [int]$comparisonRecord.regionDistinctB -lt 8){throw 'Preview capture render regions were blank in the harness record'}
+    if([double]$comparisonRecord.panelFractionA -lt 0.9 -or [double]$comparisonRecord.panelFractionB -lt 0.9){throw 'Preview captures lack the composited panel frame'}
     if([double]$comparisonRecord.differenceFraction -le 0){throw 'Preview comparison record reports no specimen difference'}
 }finally{$imgA.Dispose();$imgB.Dispose()}
 [ordered]@{candidate=$result.candidate;recoveryPending=$false;requiredScreenshots=$items.Count;assertionMilestones=@($result.passed).Count;imageIntegrity='pass';previewComparisonDifferentPixels=$different;previewComparisonRecord=$comparisonRecord;visualReview='required';screenshots=$items.ToArray()} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out 'acceptance-evidence.json')
