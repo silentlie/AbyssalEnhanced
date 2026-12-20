@@ -63,6 +63,17 @@ local DISPLAY_OFFSETS = {
 -- on this engine).
 local ANCHOR_RADIUS = 1024
 local VANTAGE_OFFSET = { X = 0, Y = 0, Z = 0 }
+
+-- Run 50653198981 proved every destroy surface inert on this build: all four
+-- callable, zero destruction flags afterwards, and LifeSpan reads back as a
+-- TrivialObject (never armed). Released geometry therefore cannot be destroyed;
+-- it is retained here as reusable rig bundles and reused by the next claim
+-- instead of leaking fresh actors per session. Module scope: the pool outlives
+-- pipeline resets and host instances within one game session, and dies with
+-- the process.
+local POOLED = { rigs = {} }
+local HIDE_SURFACES = { 'SetActorHiddenInGame', 'SetHidden' }
+
 local function rotateXZ(v, angle)
     local c, s = math.cos(angle), math.sin(angle)
     return { X = v.X * c - v.Y * s, Y = v.X * s + v.Y * c, Z = v.Z }
@@ -297,12 +308,12 @@ function M.new(options)
         else
             frame.facingSource = 'spawn:' .. src
         end
-        -- When the read-back proves the capture looks along +X (spawn rotation
-        -- ignored and the property write did not take), the cluster must sit
-        -- along +X too; otherwise keep the frame angle. A read-back that never
-        -- reports keeps today's placement and records the gap as evidence.
-        local ry = yawOf(got)
-        frame.provenYaw = (ry ~= nil and math.abs(ry) < 1.0 and math.abs(wantYaw) >= 1.0) and 0 or nil
+        -- Facing read-back stays as evidence only: run 50653198981 proved no
+        -- rotation surface reports on this build (ControlRotation property,
+        -- K2_GetActorRotation and GetActorRotation all silent), so placement
+        -- cannot follow a "proven" facing. The display offsets already cover
+        -- every azimuth around the vantage; the cluster is placed unrotated
+        -- and whichever way the fixed camera looks, an offset answers it.
         return actor, frame
     end
 
@@ -359,19 +370,16 @@ function M.new(options)
         local actors = C.array()
         local firstErr = nil
         local frame = slot.frame
-        -- Placement follows the capture's PROVEN facing (see createCapture):
-        -- when the engine ignored the spawn rotation the cluster sits along
-        -- world +X, where the fixed camera actually looks.
-        local angle = frame.provenYaw or frame.angle
         for _, offset in ipairs(DISPLAY_OFFSETS) do
-            -- Every display actor sits around the slot's own anchor, rotated
-            -- with the capture vantage, so concurrent slots never share a
-            -- capture volume (capture isolation).
-            local placed = rotateXZ(offset, angle)
+            -- Every display actor sits around the slot's own anchor, unrotated:
+            -- the offsets span every azimuth, so the fixed camera answers to at
+            -- least one of them whichever way it faces, and concurrent slots
+            -- never share a capture volume (capture isolation).
+            local placed = offset
             local loc = { X = frame.anchor.X + placed.X, Y = frame.anchor.Y + placed.Y, Z = frame.anchor.Z + placed.Z }
             local actor, err = try(function()
                 return world:SpawnActor(actorClass, loc,
-                    { Pitch = 0, Yaw = math.deg(angle), Roll = 0 })
+                    { Pitch = 0, Yaw = 0, Roll = 0 })
             end)
             if not valid(actor) then
                 firstErr = firstErr or ('display spawn failed: ' .. tostring(err))
@@ -405,12 +413,12 @@ function M.new(options)
         -- settled RT held only the world). A mod-owned point light above the
         -- display cluster makes the specimen silhouette readable in captures.
         local lightCls = findObject(POINT_LIGHT_CLASS) or loadAsset(POINT_LIGHT_CLASS)
-        if valid(lightCls) then
-            local lit = rotateXZ({ X = 48, Y = 0, Z = 48 }, angle)
+        if not slot.displayLight and valid(lightCls) then
+            -- Directly above the cluster centre: lights every azimuth offset.
             local light = try(function()
                 return world:SpawnActor(lightCls,
-                    { X = frame.anchor.X + lit.X, Y = frame.anchor.Y + lit.Y, Z = frame.anchor.Z + lit.Z },
-                    { Pitch = 0, Yaw = math.deg(frame.angle), Roll = 0 })
+                    { X = frame.anchor.X, Y = frame.anchor.Y, Z = frame.anchor.Z + 48 },
+                    { Pitch = 0, Yaw = 0, Roll = 0 })
             end)
             if valid(light) then slot.displayLight = light end
         end
@@ -445,11 +453,55 @@ function M.new(options)
         return applied, nil
     end
 
+    -- Hide or reveal an owned actor for pooling/reuse. The read-back decides
+    -- what proved: a method that raised or a property write that did not stick
+    -- leaves the actor visible and is reported as inert instead of assumed.
+    local function hideActor(actor, hidden)
+        if not valid(actor) then return 'invalid' end
+        local v = hidden and true or false
+        for _, surf in ipairs(HIDE_SURFACES) do
+            if hasMethod(actor, surf) then try(function() actor[surf](actor, v) end) end
+        end
+        try(function() actor.bHidden = v end)
+        local rb = C.try(function() return actor.bHidden end)
+        local ib = C.try(function() return actor:IsHidden() end)
+        if rb == v or ib == v then return 'proven' end
+        return 'inert'
+    end
+
+    -- Take the next reusable rig bundle (capture + display group + light +
+    -- frame). The frame travels with the rig so a reused capture keeps its own
+    -- anchor sector and capture isolation survives reuse. Discards bundles
+    -- whose parts died in the meantime.
+    local function popRig()
+        while #POOLED.rigs > 0 do
+            local rig = table.remove(POOLED.rigs, 1)
+            local ok = valid(rig.capture)
+            if ok and rig.displays and #rig.displays > 0 then
+                for _, e in ipairs(rig.displays) do
+                    if not valid(e.actor) or not valid(e.component) then ok = false; break end
+                end
+            end
+            if ok then return rig end
+        end
+        return nil
+    end
+
     function H.create_preview(id)
         if H.slots[id] then return true end
         local rt, rtErr = createTarget()
         if not rt then H.degraded = H.degraded + 1; return nil, rtErr end
-        local actor, frame = createCapture(id)
+        -- Reuse a retained rig when the engine cannot destroy: zero new actors
+        -- per session. The rig carries its own frame, so the reused capture
+        -- keeps its anchor sector (capture isolation survives reuse).
+        local rig = popRig()
+        local actor, frame
+        if rig then
+            actor, frame = rig.capture, rig.frame
+            hideActor(actor, false)
+        else
+            actor, frame = createCapture(id)
+        end
         if not valid(actor) then
             -- Release the orphaned target before degrading; never leak native resources.
             H.degraded = H.degraded + 1
@@ -459,6 +511,18 @@ function M.new(options)
         if not valid(comp) then H.degraded = H.degraded + 1; return nil, source end
         H.slots[id] = { renderTarget = rt, captureActor = actor, capture = comp,
                         captureSource = source, specimen = nil, frame = frame }
+        local slot = H.slots[id]
+        if rig then
+            if #rig.displays > 0 then
+                for _, e in ipairs(rig.displays) do hideActor(e.actor, false) end
+                slot.displayActors = rig.displays
+                slot.displaySource = rig.displays[1].source
+            end
+            if valid(rig.light) then
+                hideActor(rig.light, false)
+                slot.displayLight = rig.light
+            end
+        end
         -- Display material for the bound image widget. A failure here degrades
         -- only the display path (the caller falls back to a direct texture
         -- binding); the capture itself is unaffected.
@@ -598,7 +662,7 @@ function M.new(options)
             diag = table.concat(parts, ',')
         end
         local function destroy(actor)
-            if not valid(actor) then return end
+            if not valid(actor) then return nil end
             local triedAny = false
             local st = 'alive'
             for _, surf in ipairs(DESTROY_SURFACES) do
@@ -636,10 +700,56 @@ function M.new(options)
             else
                 deferred = deferred + 1
             end
+            return st
         end
-        for _, entry in ipairs(slot.displayActors or {}) do destroy(entry.actor) end
-        destroy(slot.captureActor)
-        destroy(slot.displayLight)
+        -- Only actors that survived EVERY surface with no destruction signal are
+        -- pool candidates: pending/gone/scheduled actors are on their way out of
+        -- the world and must not be reused.
+        local aliveDisplays = {}
+        for _, entry in ipairs(slot.displayActors or {}) do
+            if destroy(entry.actor) == 'alive' then aliveDisplays[#aliveDisplays + 1] = entry end
+        end
+        local capSt = destroy(slot.captureActor)
+        local lightSt = destroy(slot.displayLight)
+        -- Destroy surfaces are inert on this build (run 50653198981: all four
+        -- callable, zero destruction flags afterwards, LifeSpan reads back as a
+        -- TrivialObject), so surviving geometry is retained as a reusable rig
+        -- bundle instead of leaking fresh actors per session. Hide best-effort;
+        -- the read-back names whether hiding proved or the retained rig stays
+        -- visible, and an unhide-able rig is reported to the caller either way.
+        local hideProof = 'none'
+        local pooledCount = 0
+        local function poolHide(actor)
+            if valid(actor) then
+                local hp = hideActor(actor, true)
+                if hp == 'inert' then hideProof = 'inert' elseif hideProof == 'none' then hideProof = hp end
+                return true
+            end
+            return false
+        end
+        local rig = { frame = slot.frame, displays = {}, light = nil, capture = nil }
+        for _, entry in ipairs(aliveDisplays) do
+            poolHide(entry.actor)
+            rig.displays[#rig.displays + 1] = entry
+            pooledCount = pooledCount + 1
+        end
+        if capSt == 'alive' and poolHide(slot.captureActor) then
+            rig.capture = slot.captureActor
+            pooledCount = pooledCount + 1
+        end
+        if lightSt == 'alive' and poolHide(slot.displayLight) then
+            rig.light = slot.displayLight
+            pooledCount = pooledCount + 1
+        end
+        if pooledCount > 0 then
+            POOLED.rigs[#POOLED.rigs + 1] = rig
+            -- Retained rigs are bounded reuse, not leaks; the settled rescan is
+            -- the authoritative world check. Move the tally off "alive" so the
+            -- evidence reads as retained, and clear survivors accordingly.
+            stateTally.pooled = pooledCount
+            stateTally.alive = nil
+            survivors = 0
+        end
         -- Post-destroy evidence, recorded unconditionally. The inert destroys
         -- raise no error, so the survivor string below never fires and the
         -- lifespan read-backs are lost; snapshot one owned actor's real state
@@ -664,7 +774,11 @@ function M.new(options)
                 -- lifespanReadback carries integer keys (append order); C.json
                 -- rejects those, so concat instead of encoding.
                 lifespanReadbacks = table.concat(lifespanReadback, ','),
+                hiddenReadback = hideProof,
             }
+        end
+        if hideProof == 'inert' and pooledCount > 0 then
+            return string.format('%d preview actors retained pooled but still visible (hide surfaces inert)', pooledCount)
         end
         if survivors > 0 then
             return string.format('%d preview actors survived release (noMethod=%d, scheduled=%d, firstError=%s, states=%s, surfacesTried=%s, lifespanReadback=%s, exposed=%s)',
@@ -734,11 +848,9 @@ function M.new(options)
                 anchor = frame.anchor and fmtVec(frame.anchor) or 'nil',
                 vantage = frame.vantage and fmtVec(frame.vantage) or 'nil',
                 yaw = frame.angle and string.format('%.1f', math.deg(frame.angle)) or 'nil',
-                -- Which surface proved the capture's facing, and the angle the
-                -- placement actually followed (provenYaw nil = frame angle).
+                -- Which surface proved the capture's facing (evidence only;
+                -- placement is unrotated because no surface reports here).
                 facing = frame.facingSource or 'none',
-                provenYaw = frame.provenYaw ~= nil and string.format('%.1f', math.deg(frame.provenYaw))
-                    or (frame.angle and string.format('%.1f', math.deg(frame.angle)) or 'nil'),
                 light = slot.displayLight and 'present' or 'absent',
                 meshProbe = {prop = probe(function() return comp.StaticMesh end),
                              fn = probe(function() return comp:GetStaticMesh() end)}}
