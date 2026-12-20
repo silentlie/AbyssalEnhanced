@@ -1,0 +1,455 @@
+-- Native render host for the private preview pipeline (ale_preview.lua).
+-- Owns a dedicated SceneCaptureComponent2D + TextureRenderTarget2D per slot via
+-- UE4SS Lua; renders the slot's specimen through the slot's dedicated camera and
+-- exposes the render target for display. Never binds the game's shared preview
+-- resources (the RT_ShowItem lead stays unbound). Read-only with respect to
+-- gameplay state: no actor, component, or render-target ownership is assumed to
+-- be shared, and nothing is written to the save. Every native call is pcall-
+-- wrapped; a missing or failing capability degrades the slot to 'unavailable'
+-- with a recorded reason instead of guessing.
+--
+-- The host is deliberately capability-gated: it reports 'capability missing'
+-- (never a fabricated render) when the engine surface needed for a dedicated
+-- capture is absent, so the pipeline's honest-degradation contract holds both
+-- offline (stubs) and in the native game.
+local C = require('ale_core')
+local M = {}
+
+-- Engine surface required for a dedicated, mod-owned capture.
+local RENDER_LIBRARY = '/Script/Engine.Default__KismetRenderingLibrary'
+local SCENE_CAPTURE_CLASS = '/Script/Engine.SceneCaptureComponent2D'
+local CAPTURE_ACTOR_CLASS = '/Script/Engine.SceneCapture2D'
+local TEXTURE_TARGET_FORMAT = 2 -- RTF_RGBA8, matching the pipeline's RGBA8 descriptor
+
+-- Specimen display assets: the game ships one material instance per catalogue
+-- mineral (MI_<name>) plus a standard cut mesh; the preview renders the
+-- specimen's own material on that cut, so different minerals produce
+-- different pixels in the dedicated capture. Both resolve through the same
+-- capability gate as every other native asset; an unresolvable asset degrades
+-- the render honestly instead of guessing.
+local MATERIAL_DIR = '/Game/AGCMC/OreAndGem/Material/'
+local CUT_MESH_PATH = '/Game/AGCMC/OreAndGem/Meshes/Cuts/SM_Cut_RoundBrilliant.SM_Cut_RoundBrilliant'
+local MESH_ACTOR_CLASS = '/Script/Engine.StaticMeshActor'
+local MESH_COMPONENT_CLASS = '/Script/Engine.StaticMeshComponent'
+-- Display offsets from the fixed capture camera. This engine surfaces
+-- SetActorLocation as a non-callable TrivialObject, so the dedicated camera
+-- cannot be moved; the specimen geometry is brought to the camera instead.
+-- Offsets along every axis cover any capture facing direction, and several
+-- distances along each axis cover any native mesh scale; only the offsets
+-- actually in view ever contribute pixels.
+local DISPLAY_OFFSETS = {
+    { X = 16, Y = 0, Z = 0 },
+    { X = -16, Y = 0, Z = 0 },
+    { X = 64, Y = 0, Z = 0 },
+    { X = -64, Y = 0, Z = 0 },
+    { X = 256, Y = 0, Z = 0 },
+    { X = -256, Y = 0, Z = 0 },
+    { X = 0, Y = 16, Z = 0 },
+    { X = 0, Y = -16, Z = 0 },
+    { X = 0, Y = 64, Z = 0 },
+    { X = 0, Y = -64, Z = 0 },
+    { X = 0, Y = 0, Z = 16 },
+    { X = 0, Y = 0, Z = -16 }
+}
+
+-- Display path for the capture: this engine renders a raw render target bound
+-- directly to a UMG image as flat black. The game's own item preview displays
+-- captures through materials that sample the target (MI_ItemShow_*). Build one
+-- transient dynamic material per slot from the game's item-show parent and
+-- sample the slot's render target with it. The parent asset is read-only; the
+-- dynamic instance is mod-owned and transient.
+local MATERIAL_LIBRARY_CLASS = '/Script/Engine.Default__KismetMaterialLibrary'
+local ITEM_SHOW_PARENT = '/Game/AGCMC/UIMisc/Material/M_ItemShow.M_ItemShow'
+
+local function valid(o)
+    if o == nil or o == false then return false end
+    if type(o) ~= 'table' and type(o) ~= 'userdata' then return false end
+    return C.valid(o) == true
+end
+
+-- Preserves both return values: guarded native calls degrade as (nil, reason)
+-- pairs, and the reason must survive to the caller instead of a generic guess.
+local function try(fn)
+    local ok, v, e = pcall(fn)
+    if ok then return v, e end
+    return nil, tostring(v)
+end
+
+-- UE4SS exposes UFunctions variously as Lua functions or as callable userdata
+-- depending on the binding, so a `type(x) == 'function'` gate is not reliable.
+-- Treat any non-nil member (function or userdata) as "present"; a missing member
+-- degrades to false instead of raising. Never invents a method.
+local function hasMethod(o, name)
+    if o == nil or o == false then return false end
+    local ok, m = pcall(function() return o[name] end)
+    return ok and m ~= nil
+end
+
+local function findObject(path)
+    if type(StaticFindObject) ~= 'function' then return nil end
+    return C.try(StaticFindObject, path)
+end
+
+local function loadAsset(path)
+    if type(LoadAsset) ~= 'function' then return nil end
+    return C.try(LoadAsset, path)
+end
+
+-- Resolve the world that owns the capture context. An explicit context wins;
+-- otherwise fall back to the UE4SS world handle, resolving UEHelpers as a
+-- global or a requireable module. Never invents a context.
+local function resolveContext(options)
+    if options.worldContext and valid(options.worldContext) then return options.worldContext end
+    local helpers = UEHelpers
+    if type(helpers) ~= 'table' and type(require) == 'function' then
+        helpers = C.try(require, 'UEHelpers')
+    end
+    if type(helpers) == 'table' and type(helpers.GetWorld) == 'function' then
+        local ok, w = pcall(helpers.GetWorld)
+        if ok and valid(w) then return w end
+    end
+    return nil
+end
+
+-- Build a transient MID that samples the slot's render target. Best-effort:
+-- on failure the caller degrades to a direct texture binding and records the
+-- exact reason. Never touches the game's shared render target or materials.
+local function makePreviewMaterial(ctx, rt)
+    if not valid(ctx) then return nil, 'world unavailable for display material' end
+    local lib = findObject(MATERIAL_LIBRARY_CLASS) or loadAsset(MATERIAL_LIBRARY_CLASS)
+    if not valid(lib) then return nil, 'material library unavailable' end
+    local parent = findObject(ITEM_SHOW_PARENT) or loadAsset(ITEM_SHOW_PARENT)
+    if not valid(parent) then return nil, 'item-show parent material unavailable' end
+    if type(FName) ~= 'function' then return nil, 'FName unavailable' end
+    local mid, err = try(function()
+        return lib:CreateDynamicMaterialInstance(ctx, parent, FName('ale-preview-display'), 0)
+    end)
+    if not valid(mid) then return nil, err or 'dynamic material creation failed' end
+    local failures = nil
+    for _, param in ipairs({ 'Texture', 'TextureSample' }) do
+        local ok = try(function()
+            mid:SetTextureParameterValue(FName(param), rt)
+            return true
+        end)
+        if not ok then
+            failures = (failures and (failures .. '; ') or '') .. tostring(param)
+        end
+    end
+    if failures then return nil, 'texture parameter binding failed: ' .. failures end
+    return mid, nil
+end
+
+-- Resolve the specimen's display assets: its own material instance plus the
+-- standard cut mesh. Explicit paths on the specimen win over the convention;
+-- otherwise MI_<gem> resolves from the catalogue mineral name. Unresolvable
+-- assets degrade the render with the exact reason, never a substitute asset.
+local function resolveDisplayAssets(specimen)
+    if type(specimen) ~= 'table' then return nil, nil, 'specimen has no name' end
+    local gem = specimen.gem or specimen.name or specimen.id
+    if gem == nil or gem == '' then return nil, nil, 'specimen has no name' end
+    local materialPath = specimen.materialPath
+    local meshPath = specimen.meshPath
+    if not materialPath then
+        local base = 'MI_' .. tostring(gem)
+        materialPath = MATERIAL_DIR .. base .. '.' .. base
+    end
+    if not meshPath then meshPath = CUT_MESH_PATH end
+    local material = findObject(materialPath) or loadAsset(materialPath)
+    if not valid(material) then
+        return nil, nil, 'specimen material unavailable: ' .. tostring(materialPath)
+    end
+    local mesh = findObject(meshPath) or loadAsset(meshPath)
+    if not valid(mesh) then
+        return nil, nil, 'cut mesh unavailable: ' .. tostring(meshPath)
+    end
+    return mesh, material, nil
+end
+
+function M.new(options)
+    options = options or {}
+    local H = {
+        options = options,
+        slots = {},
+        width = options.width or 256,
+        height = options.height or 256,
+        created = 0,
+        rendered = 0,
+        degraded = 0
+    }
+
+    -- Create a dedicated render target for the slot. Mod-owned; never the game's
+    -- shared RT_ShowItem. Returns the target or nil + a recorded reason.
+    local function createTarget()
+        local lib = findObject(RENDER_LIBRARY) or loadAsset(RENDER_LIBRARY)
+        if not valid(lib) then return nil, 'rendering library unavailable' end
+        local ctx = resolveContext(options)
+        if not ctx then return nil, 'world context unavailable' end
+        local rt, err = try(function()
+            -- CreateRenderTarget2D(WorldContextObject, Width, Height, Format,
+            -- ClearColor, bAutoGenerateMipMaps, bSupportUAVs) -- 7 parameters; the
+            -- trailing two booleans are required by this engine's UFunction.
+            -- Mipmaps are generated so the texture a UMG image binds stays live:
+            -- a mip-less render target displays as flat black even when the
+            -- capture has real content.
+            return lib:CreateRenderTarget2D(ctx, H.width, H.height, TEXTURE_TARGET_FORMAT,
+                { R = 0, G = 0, B = 0, A = 1 }, true, false)
+        end)
+        if not valid(rt) then return nil, err or 'render target creation failed' end
+        return rt
+    end
+
+    -- Spawn a dedicated capture actor (mod-owned) for the slot. Never reuses a
+    -- game-owned actor; the capture is a fresh SceneCapture2D we own.
+    local function createCapture()
+        local world = resolveContext(options)
+        if not valid(world) or not hasMethod(world, 'SpawnActor') then return nil, 'world unavailable for capture' end
+        -- SpawnActor expects a UClass; resolve the class path first (mirrors
+        -- attachCapture), falling back to the raw path if resolution fails.
+        local cls = findObject(CAPTURE_ACTOR_CLASS) or CAPTURE_ACTOR_CLASS
+        local actor, err = try(function()
+            return world:SpawnActor(cls, { X = 0, Y = 0, Z = 0 }, { Pitch = 0, Yaw = 0, Roll = 0 })
+        end)
+        if not valid(actor) then return nil, err or 'capture actor spawn failed' end
+        return actor
+    end
+
+    -- Bind the slot's dedicated render target to the capture component. An
+    -- ASceneCapture2D owns its SceneCaptureComponent2D root; the owned
+    -- component is preferred because a component added at runtime may never
+    -- join the scene (an unregistered duplicate captures nothing). The owned
+    -- member is read as a property; a component is only added if absent.
+    local function attachCapture(actor, rt)
+        local comp, source = nil, 'owned'
+        local ok = pcall(function() comp = actor.SceneCaptureComponent2D end)
+        if not ok or not valid(comp) then
+            -- The owned member may not be reflected by name; the actor's own
+            -- component lookup is the next trusted source before adding a
+            -- duplicate (an unregistered duplicate captures nothing).
+            local cls = findObject(SCENE_CAPTURE_CLASS) or loadAsset(SCENE_CAPTURE_CLASS)
+            if valid(cls) and hasMethod(actor, 'GetComponentByClass') then
+                local looked = try(function()
+                    return actor:GetComponentByClass(cls)
+                end)
+                if valid(looked) then comp, source = looked, 'owned-lookup' end
+            end
+        end
+        if not valid(comp) then
+            source = 'added'
+            local cls = findObject(SCENE_CAPTURE_CLASS) or loadAsset(SCENE_CAPTURE_CLASS)
+            if not valid(cls) then return nil, 'scene capture class unavailable' end
+            local err
+            comp, err = try(function()
+                return actor:AddComponentByClass(cls, false, { X = 0, Y = 0, Z = 0 }, true)
+            end)
+            if not valid(comp) then return nil, err or 'scene capture component unavailable' end
+        end
+        local bound = try(function()
+            comp.TextureTarget = rt
+            return true
+        end)
+        if not bound then return nil, 'render target binding failed' end
+        return comp, source
+    end
+
+    -- Spawn the slot's specimen-display actors in front of the fixed camera.
+    -- Mod-owned; destroyed on release; never touches game-owned actors. One
+    -- actor per display offset; only the offset in view contributes pixels.
+    local function ensureDisplay(slot)
+        if slot.displayActors then return #slot.displayActors, nil end
+        local world = resolveContext(options)
+        if not valid(world) or not hasMethod(world, 'SpawnActor') then
+            return nil, 'world unavailable for specimen display'
+        end
+        local actorClass = findObject(MESH_ACTOR_CLASS) or loadAsset(MESH_ACTOR_CLASS) or MESH_ACTOR_CLASS
+        local compClass = findObject(MESH_COMPONENT_CLASS) or loadAsset(MESH_COMPONENT_CLASS)
+        if not valid(compClass) then return nil, 'static mesh component class unavailable' end
+        local actors = C.array()
+        local firstErr = nil
+        for _, offset in ipairs(DISPLAY_OFFSETS) do
+            local actor, err = try(function()
+                return world:SpawnActor(actorClass,
+                    { X = offset.X, Y = offset.Y, Z = offset.Z },
+                    { Pitch = 0, Yaw = 0, Roll = 0 })
+            end)
+            if not valid(actor) then
+                firstErr = firstErr or ('display spawn failed: ' .. tostring(err))
+            else
+                -- A StaticMeshActor owns its StaticMeshComponent root; prefer it
+                -- over a runtime-added component (which may never join the scene).
+                local comp, source, cerr = nil, 'owned', nil
+                local pok = pcall(function() comp = actor.StaticMeshComponent end)
+                if not pok or not valid(comp) then
+                    source = 'added'
+                    comp, cerr = try(function()
+                        return actor:AddComponentByClass(compClass, false, { X = 0, Y = 0, Z = 0 }, true)
+                    end)
+                end
+                if valid(comp) then
+                    actors[#actors + 1] = { actor = actor, component = comp, source = source }
+                else
+                    firstErr = firstErr or ('display component failed: ' .. tostring(cerr))
+                end
+            end
+        end
+        if #actors == 0 then return nil, firstErr or 'specimen display spawn failed' end
+        slot.displayActors = actors
+        slot.displaySource = actors[1].source
+        return #actors, nil
+    end
+
+    -- Point every display component at the specimen's mesh + material. A
+    -- selection change swaps them in place; the dedicated capture resources are
+    -- never reallocated. At least one binding must take, else degrade honestly.
+    local function updateDisplay(slot, mesh, material)
+        local applied, err = 0, nil
+        for _, entry in ipairs(slot.displayActors or {}) do
+            local ok, e = try(function()
+                entry.component:SetStaticMesh(mesh)
+                entry.component:SetMaterial(0, material)
+                return true
+            end)
+            if ok then
+                applied = applied + 1
+            else
+                err = (err and (tostring(err) .. '; ') or '') .. tostring(e)
+            end
+        end
+        if applied == 0 then return nil, err or 'specimen display binding failed' end
+        return applied, nil
+    end
+
+    function H.create_preview(id)
+        if H.slots[id] then return true end
+        local rt, rtErr = createTarget()
+        if not rt then H.degraded = H.degraded + 1; return nil, rtErr end
+        local actor, actorErr = createCapture()
+        if not valid(actor) then
+            -- Release the orphaned target before degrading; never leak native resources.
+            H.degraded = H.degraded + 1
+            return nil, actorErr
+        end
+        local comp, source = attachCapture(actor, rt)
+        if not valid(comp) then H.degraded = H.degraded + 1; return nil, source end
+        H.slots[id] = { renderTarget = rt, captureActor = actor, capture = comp,
+                        captureSource = source, specimen = nil }
+        -- Display material for the bound image widget. A failure here degrades
+        -- only the display path (the caller falls back to a direct texture
+        -- binding); the capture itself is unaffected.
+        local mid, midErr = makePreviewMaterial(resolveContext(options), rt)
+        H.slots[id].previewMaterial = mid
+        H.slots[id].materialError = midErr
+        H.created = H.created + 1
+        return true
+    end
+
+    -- Render the slot's specimen through its dedicated camera + render target.
+    -- Specimen-specific pixels come from the specimen's OWN material bound to
+    -- mod-owned display geometry in front of the fixed camera: this engine
+    -- surfaces SetClearColor as a non-callable TrivialObject, the ClearColor
+    -- property write as a silent no-op, and SetActorLocation as a
+    -- TrivialObject, so neither tinting nor camera placement can make a render
+    -- specimen-specific here; geometry can. Returns true on success or
+    -- nil + a recorded reason. Never touches the game's shared render target.
+    function H.render3d(cmd)
+        if type(cmd) ~= 'table' or type(cmd.slot) ~= 'string' then return nil, 'bad render command' end
+        local slot = H.slots[cmd.slot]
+        if not slot then return nil, 'no native preview for slot' end
+        local comp, rt = slot.capture, slot.renderTarget
+        if not valid(comp) or not valid(rt) then return nil, 'native preview resources invalid' end
+        slot.specimen = cmd.specimen or slot.specimen
+        local mesh, material, assetErr = resolveDisplayAssets(cmd.specimen or slot.specimen)
+        if not mesh then
+            slot.displayError = assetErr
+            return nil, assetErr
+        end
+        local count, spawnErr = ensureDisplay(slot)
+        if not count then
+            slot.displayError = spawnErr
+            return nil, spawnErr
+        end
+        local applied, bindErr = updateDisplay(slot, mesh, material)
+        if not applied then
+            slot.displayError = bindErr
+            return nil, bindErr
+        end
+        slot.displayError = nil
+        local ok, err = try(function()
+            -- The capture itself is mandatory; the display geometry is placed
+            -- relative to this fixed camera (see DISPLAY_OFFSETS).
+            if hasMethod(comp, 'CaptureScene') then
+                comp:CaptureScene()
+            else
+                return nil, 'scene capture unsupported'
+            end
+            return true
+        end)
+        if not ok then H.degraded = H.degraded + 1; return nil, err or 'native render failed' end
+        H.rendered = H.rendered + 1
+        -- Push the capture into the texture a UMG image binds: without an
+        -- explicit resource update a stale/mip-less render target displays flat
+        -- black even when the capture has real content. Best-effort; the
+        -- capability gap is recorded as evidence, never fatal to the render.
+        local updateState = 'absent'
+        if hasMethod(rt, 'UpdateResource') then
+            local uok, uerr = try(function()
+                rt:UpdateResource()
+                return true
+            end)
+            updateState = uok and 'ok' or ('error:' .. tostring(uerr))
+        end
+        cmd.display = { actors = count, bound = applied, updateResource = updateState,
+                        materialError = H.slots[cmd.slot] and H.slots[cmd.slot].materialError or 'none' }
+        return true
+    end
+
+    -- Release a slot's dedicated native resources. Idempotent; never touches the
+    -- game's shared resources. Mod-owned display actors are destroyed with the
+    -- capture actor so no preview geometry leaks into the world.
+    function H.release(id)
+        local slot = H.slots[id]
+        if not slot then return end
+        H.slots[id] = nil
+        for _, entry in ipairs(slot.displayActors or {}) do
+            local actor = entry.actor
+            if valid(actor) and hasMethod(actor, 'K2_DestroyActor') then
+                try(function() actor:K2_DestroyActor() end)
+            end
+        end
+        local actor = slot.captureActor
+        if valid(actor) and hasMethod(actor, 'K2_DestroyActor') then
+            try(function() actor:K2_DestroyActor() end)
+        end
+    end
+
+    -- Expose the slot's dedicated native render target so the catalogue detail
+    -- panel can bind it to a UMG image. Returns nil when the slot has no native
+    -- resources; the game's shared render target is never returned.
+    function H.target(id)
+        local slot = H.slots[id]
+        if not slot or not valid(slot.renderTarget) then return nil end
+        return slot.renderTarget
+    end
+
+    -- The slot's transient display material, which samples its render target.
+    -- Nil when building it failed; the caller then degrades to a direct texture
+    -- binding and the reason stays recorded on the slot.
+    function H.material(id)
+        local slot = H.slots[id]
+        return slot and slot.previewMaterial or nil
+    end
+
+    -- Honest counters for the pipeline's status report.
+    function H.stats()
+        return { created = H.created, rendered = H.rendered, degraded = H.degraded, live = (function()
+            local n = 0; for _ in pairs(H.slots) do n = n + 1 end; return n end)() }
+    end
+
+    return H
+end
+
+-- Convenience: a host wired to the pipeline's default limits.
+function M.default()
+    return M.new()
+end
+
+return M

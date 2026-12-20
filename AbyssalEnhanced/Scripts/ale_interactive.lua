@@ -29,6 +29,50 @@ local function gemPreviewColour(s,colour)
     if s.gemBase then pcall(function() s.gemBase:SetColorAndOpacity(base) end) end
     if s.gemSymbol then pcall(function() s.gemSymbol:SetColorAndOpacity(colour) end) end
 end
+-- Render the selected mineral through the private preview pipeline and bind the
+-- slot's dedicated native render target to the detail-panel gem image. Honest:
+-- when no native host is attached (offline, or capability missing) the static
+-- tinted sphere remains and nothing is invented. Never binds the game's shared
+-- render target; the slot owns its dedicated camera and target.
+-- One stable slot serves the detail panel: selection changes re-bind the same
+-- dedicated geometry in place. Per-row slots would spawn display actors for
+-- every row ever clicked and never release them, starving the game loop.
+local PREVIEW_SLOT='catalogue-detail'
+local function renderGemPreview(s,r)
+    if not r then return end
+    local ok,P=pcall(require,'ale_preview')
+    if not ok then return end
+    local pipe=P.default()
+    local id=PREVIEW_SLOT
+    local colour=(r.Color and type(r.Color.R)=='number') and {R=r.Color.R,G=r.Color.G,B=r.Color.B,A=1} or {R=0.35,G=0.35,B=0.35,A=1}
+    if pipe.claim(id,'catalogue://preview',{gem=C.name(r),color=colour})~=true then return end
+    local cmd=pipe.render3d(id,{gem=C.name(r),color=colour})
+    if cmd.command~='draw3d' or not cmd.hostRendered then return end
+    local target=pipe.nativeTarget(id)
+    if not target then return end
+    -- The game displays captures through materials that sample the target; a
+    -- raw render target bound straight to a brush renders flat black in this
+    -- engine. Prefer the slot's transient dynamic material, falling back to
+    -- the direct texture binding when it is unavailable.
+    local mid=pipe.previewMaterial(id)
+    if s.gemBase then
+        pcall(function()
+            if mid and C.valid(mid) then
+                local ok=pcall(function() s.gemBase:SetBrushFromMaterial(mid) end)
+                if ok then return end
+            end
+            local ok=pcall(function() s.gemBase:SetBrushFromTexture(target) end)
+            if ok then return end
+            -- Native-verified fallback: assign the render target straight onto
+            -- the image's Slate brush resource (the method surface above is
+            -- absent in this engine; the brush path renders real capture content).
+            local brush=s.gemBase.Brush
+            brush.ResourceObject=target
+            brush.DrawAs=3
+            s.gemBase:SetBrush(brush)
+        end)
+    end
+end
 local function details(s)
     detailMode(s,'details')
     local r=chosen(s)
@@ -39,6 +83,7 @@ local function details(s)
         local colour={R=r.Color.R,G=r.Color.G,B=r.Color.B,A=1}
         gemPreviewColour(s,colour)
     else gemPreviewColour(s,{R=0.2,G=0.2,B=0.2,A=1}) end
+    renderGemPreview(s,r)
 end
 local function updateStatus(s)
     local pinned=s.compareId and Plan.find(s.model.rows,s.compareId)
@@ -115,6 +160,15 @@ function M.close()
     local function attempt(fn) local ok,e=pcall(fn); if not ok then errors[#errors+1]=tostring(e) end end
     if s.timer then attempt(function() CancelDelayedAction(s.timer) end) end
     if s.root and C.valid(s.root) then attempt(function() s.root:RemoveFromParent() end) end
+    -- Release the detail-panel preview slot so closing the catalogue destroys
+    -- its display geometry instead of leaking it into the world.
+    attempt(function()
+        local ok,P=pcall(require,'ale_preview')
+        if ok and type(P)=='table' and P.default then
+            local pipe=P.default()
+            if pipe and pipe.release then pipe.release(PREVIEW_SLOT) end
+        end
+    end)
     if s.ownsInput and C.valid(s.pc) then
         attempt(function() s.lib:SetInputMode_GameOnly(s.pc,true) end)
         attempt(function() s.pc.bShowMouseCursor=s.oldCursor end)

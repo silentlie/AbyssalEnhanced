@@ -9,4 +9,10 @@ assert(#C.search({r,r2,{id='Hidden',bHideInCodex=true,GemRank=1}},'',{gems=true}
 assert(C.json(C.array())=='[]' and C.json({})=='{}' and C.json({a=false,b=0})=='{"a":false,"b":0}')
 assert(C.json('a\n"\\')=='"a\\n\\"\\\\"')
 assert(C.detail(r,{}):find('850 F',1,true))
+-- try preserves (value, reason) degradation pairs for honest diagnostics.
+local v1,e1=C.try(function() return nil,'because' end)
+assert(v1==nil and e1=='because')
+local v2,e2=C.try(function() error('boom') end)
+assert(v2==nil and e2:find('boom'))
+assert(C.try(function() return 'ok','extra' end)=='ok')
 print('Core tests passed')

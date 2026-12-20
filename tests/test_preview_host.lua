@@ -1,0 +1,263 @@
+-- Native render host contract: dedicated per-slot capture resources, honest
+-- degradation, specimen-specific rendering through mod-owned display geometry,
+-- and pipeline integration. Pure Lua with a stubbed UE4SS render surface; no
+-- game runtime required.
+local C = require('ale_core')
+
+-- Stub UE4SS objects carry IsValid/GetFullName like the real remote objects.
+local function stub(name, fields)
+    fields = fields or {}
+    fields.IsValid = function() return true end
+    fields.GetFullName = function() return name end
+    return fields
+end
+
+-- Rendering library: CreateRenderTarget2D returns the slot's dedicated target.
+local targets = {}
+local lib = stub('KismetRenderingLibrary', {
+    CreateRenderTarget2D = function(_, ctx, w, h, fmt, clear, srgb)
+        local rt = stub('TextureRenderTarget2D', {
+            SizeX = w, SizeY = h, ClearColor = clear,
+            UpdateResource = function(self) self.updates = (self.updates or 0) + 1 end
+        })
+        targets[#targets + 1] = rt
+        return rt
+    end
+})
+
+-- Every spawned specimen-display component records its mesh/material binding;
+-- destruction is counted so release can be proven not to leak preview actors.
+local displayComps = {}
+local displayDestroyed = 0
+local failBind = false
+local meshActorClass = stub('StaticMeshActor class')
+local function makeMeshComp()
+    local comp = stub('StaticMeshComponent', {
+        SetStaticMesh = function(self, mesh) self.mesh = mesh end,
+        SetMaterial = function(self, idx, mat)
+            if failBind then error('bind boom') end
+            self.material = mat
+        end,
+        GetMaterial = function(self, idx) return self.material end
+    })
+    displayComps[#displayComps + 1] = comp
+    return comp
+end
+-- Spawned actors OWN their root component (as the real engine does); the host
+-- prefers the owned component over a runtime-added duplicate.
+local function meshActorStub()
+    return stub('StaticMeshActor', {
+        StaticMeshComponent = makeMeshComp(),
+        AddComponentByClass = function(self, cls, a, loc, d) return makeMeshComp() end,
+        K2_DestroyActor = function() displayDestroyed = displayDestroyed + 1 end
+    })
+end
+
+-- World spawns either the dedicated capture actor or specimen-display actors,
+-- distinguished by the resolved class (identity comparison).
+local captures = {}
+local captureDestroyed = 0
+local function makeCaptureComp()
+    local comp = stub('SceneCaptureComponent2D', {
+        TextureTarget = nil,
+        CaptureScene = function(self) self.captured = (self.captured or 0) + 1 end
+    })
+    captures[#captures + 1] = comp
+    return comp
+end
+local world = stub('World', {
+    SpawnActor = function(_, class, loc, rot)
+        if class == meshActorClass then return meshActorStub() end
+        local actor = stub('SceneCapture2D', {
+            SceneCaptureComponent2D = makeCaptureComp(),
+            AddComponentByClass = function(self, cls, a, b, c) return makeCaptureComp() end,
+            K2_DestroyActor = function() captureDestroyed = captureDestroyed + 1 end
+        })
+        return actor
+    end
+})
+
+local captureClass = stub('SceneCaptureComponent2D class')
+local meshCompClass = stub('StaticMeshComponent class')
+local cutMesh = stub('SM_Cut_RoundBrilliant')
+
+-- Material surface: a dynamic material library builds transient MIDs from the
+-- game's item-show parent; each MID records its texture parameters.
+local mids = {}
+local matlib = stub('KismetMaterialLibrary', {
+    CreateDynamicMaterialInstance = function(_, ctx, parent, name, extra)
+        local mid = stub('MaterialInstanceDynamic', {
+            parent = parent,
+            params = {},
+            SetTextureParameterValue = function(self, pname, tex)
+                self.params[pname.Name] = tex
+            end
+        })
+        mids[#mids + 1] = mid
+        return mid
+    end
+})
+local itemShowParent = stub('M_ItemShow')
+FName = function(s) return { Name = s } end
+
+-- Engine surface: rendering library, capture/mesh classes, per-mineral material
+-- instances (MI_<name>) and the standard cut mesh resolve; nothing else does.
+-- Only minerals the test actually renders resolve, so an unshipped specimen
+-- degrades honestly instead of silently binding.
+local knownMaterials = { Amethyst = true, Ruby = true, Sapphire = true, Emerald = true }
+local function engineSurface(path)
+    if path:find('KismetRenderingLibrary', 1, true) then return lib end
+    if path:find('KismetMaterialLibrary', 1, true) then return matlib end
+    if path:match('^/Game/AGCMC/UIMisc/Material/M_ItemShow%.') then return itemShowParent end
+    if path:find('/Script/Engine.SceneCaptureComponent2D', 1, true) then return captureClass end
+    if path:find('/Script/Engine.StaticMeshComponent', 1, true) then return meshCompClass end
+    if path:find('/Script/Engine.StaticMeshActor', 1, true) then return meshActorClass end
+    local mi = path:match('^/Game/AGCMC/OreAndGem/Material/(MI_[%w%-_]+)%.')
+    if mi and knownMaterials[mi:match('^MI_(.+)$')] then return stub(mi) end
+    if path:find('SM_Cut_RoundBrilliant', 1, true) then return cutMesh end
+    return nil
+end
+StaticFindObject = engineSurface
+UEHelpers = { GetWorld = function() return world end }
+
+local Host = require('ale_preview_host')
+
+-- 1. Dedicated capture resources are created per slot and are mod-owned. The
+-- specimen display geometry is spawned lazily on first render.
+local h = Host.new()
+assert(h.create_preview('slot-a') == true, 'create_preview failed')
+assert(#targets == 1 and #captures == 1, 'native resources not created')
+assert(targets[1].SizeX == 256 and targets[1].SizeY == 256, 'target size wrong')
+assert(#displayComps == 0, 'display geometry must not spawn before a render')
+assert(h.slots['slot-a'].captureSource == 'owned',
+       'capture should bind the actor-owned component: ' .. tostring(h.slots['slot-a'].captureSource))
+assert(h.material('slot-a') ~= nil and h.slots['slot-a'].materialError == nil,
+       'display material not built: ' .. tostring(h.slots['slot-a'].materialError))
+assert(mids[1].params.Texture ~= nil or mids[1].params.TextureSample ~= nil,
+       'display material samples nothing')
+
+-- 2. render3d captures the scene and binds the specimen's own material to the
+-- mod-owned display geometry in front of the fixed camera.
+local cmd = { slot = 'slot-a', camera = { position = {x=0,y=0,z=4}, target = {x=0,y=0,z=0} },
+              specimen = { gem = 'Amethyst', color = { R = 0.5, G = 0.1, B = 0.9 } } }
+assert(h.render3d(cmd) == true, 'render3d failed')
+assert(captures[1].captured == 1, 'scene not captured')
+assert(#displayComps == 12, 'expected one display actor per offset, got ' .. #displayComps)
+for i = 1, 12 do
+    assert(displayComps[i].mesh == cutMesh, 'display mesh not bound on component ' .. i)
+    assert(displayComps[i].material ~= nil
+        and displayComps[i].material:GetFullName() == 'MI_Amethyst',
+        'specimen material not bound on component ' .. i)
+end
+assert(cmd.display and cmd.display.actors == 12 and cmd.display.bound == 12,
+       'display counters missing: ' .. tostring(cmd.display))
+assert(cmd.display.updateResource == 'ok' and targets[1].updates == 1,
+       'capture not pushed to the bound texture: ' .. tostring(cmd.display.updateResource))
+assert(h.slots['slot-a'].displaySource == 'owned',
+       'display should use the actor-owned component: ' .. tostring(h.slots['slot-a'].displaySource))
+
+-- 3. Specimen-specific: a second slot renders a different specimen's material;
+-- a selection change re-binds the same display geometry in place (no respawn).
+assert(h.create_preview('slot-b') == true, 'second slot failed')
+assert(h.render3d({ slot = 'slot-b', specimen = { gem = 'Ruby' } }) == true)
+assert(#displayComps == 24, 'second slot must spawn its own display geometry')
+assert(displayComps[13].material:GetFullName() == 'MI_Ruby', 'slot-b not bound to Ruby')
+assert(displayComps[1].material:GetFullName() == 'MI_Amethyst', 'slot-a binding disturbed')
+assert(h.render3d({ slot = 'slot-a', specimen = { gem = 'Sapphire' } }) == true)
+assert(#displayComps == 24, 'selection change must not respawn display geometry')
+assert(displayComps[1].material:GetFullName() == 'MI_Sapphire', 'selection change not re-bound')
+assert(captures[1].captured == 2 and captures[2].captured == 1, 'capture counts wrong')
+
+-- 4. Honest degradation: a missing capability returns nil + a recorded reason.
+local h2 = Host.new()
+StaticFindObject = function() return nil end
+local ok, reason = h2.create_preview('no-cap')
+assert(ok == nil and type(reason) == 'string' and reason ~= '', 'missing capability not reported honestly')
+StaticFindObject = engineSurface
+
+-- 5. Pipeline integration: the host drives draw3d commands to hostRendered.
+local P = require('ale_preview')
+local pipe = P.new({ maxSlots = 4 })
+local h3 = Host.new()
+assert(pipe.attach(h3) == true, 'attach failed')
+assert(pipe.claim('gem-x', '/Game/AGCMC/Items/SM_Amethyst', { gem = 'Amethyst', color = { R = 1, G = 0, B = 0 } }) == true)
+local r = pipe.render3d('gem-x')
+assert(r.command == 'draw3d' and r.hostRendered == true, 'pipeline did not render through host')
+assert(r.hostError == nil, 'unexpected host error: ' .. tostring(r.hostError))
+assert(r.display and r.display.bound > 0, 'pipeline render carried no display evidence')
+
+-- 6. A failing host capability is caught, not propagated.
+local bad = P.new({ maxSlots = 2 })
+bad.attach({ create_preview = function() return true end,
+             render3d = function() error('render boom') end })
+bad.claim('b1', 'src', { gem = 'Garnet' })
+local rb = bad.render3d('b1')
+assert(rb.command == 'draw3d' and rb.hostRendered == false and rb.hostError:find('render boom'))
+
+-- 6b. Degradation reasons survive: a host returning (nil, reason) without
+-- raising surfaces the exact reason, never a generic fallback.
+local degrading = P.new({ maxSlots = 2 })
+degrading.attach({ create_preview = function() return true end,
+                   render3d = function() return nil, 'scene capture unsupported' end })
+degrading.claim('d1', 'src', { gem = 'Diamond' })
+local rd = degrading.render3d('d1')
+assert(rd.command == 'draw3d' and rd.hostRendered == false)
+assert(rd.hostError == 'scene capture unsupported', 'reason truncated: ' .. tostring(rd.hostError))
+-- Creation reasons propagate through the claim placeholder as well.
+local nocap = P.new({ maxSlots = 2 })
+nocap.attach({ create_preview = function() return nil, 'world context unavailable' end })
+nocap.claim('d2', 'src')
+local rd2 = nocap.render3d('d2')
+assert(rd2.command == 'placeholder' and rd2.reason == 'unavailable')
+assert(rd2.detail == 'world context unavailable', 'creation reason truncated: ' .. tostring(rd2.detail))
+
+-- 6c. An unresolvable specimen material degrades honestly and never captures:
+-- no substitute asset, no fabricated pixels.
+local h4 = Host.new()
+assert(h4.create_preview('slot-c') == true)
+local totalBefore = 0
+for _, comp in ipairs(captures) do totalBefore = totalBefore + (comp.captured or 0) end
+local ok4, reason4 = h4.render3d({ slot = 'slot-c', specimen = { gem = 'Ghost' } })
+assert(ok4 == nil and reason4:find('specimen material unavailable'),
+       'missing material not reported honestly: ' .. tostring(reason4))
+local totalAfter = 0
+for _, comp in ipairs(captures) do totalAfter = totalAfter + (comp.captured or 0) end
+assert(totalAfter == totalBefore, 'a degraded render must not capture')
+
+-- 6d. Display binding failure degrades honestly with the exact native reason.
+failBind = true
+local h5 = Host.new()
+assert(h5.create_preview('slot-d') == true)
+local ok5, reason5 = h5.render3d({ slot = 'slot-d', specimen = { gem = 'Emerald' } })
+failBind = false
+assert(ok5 == nil and reason5:find('bind boom'),
+       'binding failure not reported honestly: ' .. tostring(reason5))
+
+-- 6e. Release destroys the slot's display actors and capture actor; it is
+-- idempotent and never leaks preview geometry into the world.
+local destroyedBefore = displayDestroyed + captureDestroyed
+h.release('slot-b')
+h.release('slot-b')
+assert(displayDestroyed == 12, 'slot-b display actors not destroyed: ' .. displayDestroyed)
+assert(captureDestroyed == 1, 'slot-b capture actor not destroyed: ' .. captureDestroyed)
+h.release('slot-a')
+assert(displayDestroyed == 24 and captureDestroyed == 2, 'release leaked or double-destroyed')
+assert(displayDestroyed + captureDestroyed > destroyedBefore, 'release made no progress')
+
+-- 7. A display-material failure degrades only the display path: the slot still
+-- captures and renders, and the exact reason stays recorded on the slot.
+local noMatLib = function(path)
+    if path:find('KismetMaterialLibrary', 1, true) then return nil end
+    return engineSurface(path)
+end
+StaticFindObject = noMatLib
+local h6 = Host.new()
+assert(h6.create_preview('slot-e') == true)
+assert(h6.material('slot-e') == nil
+       and h6.slots['slot-e'].materialError == 'material library unavailable',
+       'display-material degradation not recorded: ' .. tostring(h6.slots['slot-e'].materialError))
+assert(h6.render3d({ slot = 'slot-e', specimen = { gem = 'Amethyst' } }) == true,
+       'render must not depend on the display material')
+StaticFindObject = engineSurface
+
+print('Native render host contract, degradation, specimen-specific rendering and pipeline integration passed')
