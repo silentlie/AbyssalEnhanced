@@ -41,6 +41,19 @@ function Read-State {
     }
     return $null
 }
+function Write-Command([string]$cmd) {
+    # The game-side observer reads command.txt; a transient file lock (leftover
+    # process, AV scan) must not kill the run - retry briefly before failing.
+    for ($i=0; $i -lt 8; $i++) {
+        try {
+            Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii -ErrorAction Stop
+            return
+        } catch {
+            Start-Sleep -Milliseconds 250
+        }
+    }
+    throw "command.txt could not be written after retries"
+}
 function Wait-State($description,[scriptblock]$predicate,[int]$seconds=60,[object[]]$arguments=@()) {
     $until = (Get-Date).AddSeconds($seconds)
     do {
@@ -146,7 +159,7 @@ function Key([byte]$key) {
 function Render-State([int]$seq,[bool]$enabled) {
     $verb=if ($enabled) {'renderon'} else {'renderoff'}
     $cmd="$seq $verb"
-    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Write-Command $cmd
     Wait-State "World $verb" {param($state,$expectedCommand,$expectedValue) $state.command -eq $expectedCommand -and $state.worldRendering -eq $expectedValue} 120 @($cmd,$enabled) | Out-Null
 }
 function Probe-Viewport($name) {
@@ -258,7 +271,7 @@ function Read-Ledger([string]$button,[string]$label) {
 }
 function Set-Resolution([int]$seq,[string]$verb,[int]$width,[int]$height) {
     $cmd="$seq $verb"
-    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Write-Command $cmd
     Wait-State "Resolution command $verb" {param($state,$wanted) $state.command -eq $wanted} 30 @($cmd) | Out-Null
     $deadline=(Get-Date).AddSeconds(35)
     do {
@@ -273,7 +286,7 @@ function Set-Resolution([int]$seq,[string]$verb,[int]$width,[int]$height) {
 function Pause-State([int]$seq,[bool]$pause) {
     $verb = if ($pause) {'pause'} else {'resume'}
     $cmd = "$seq $verb"
-    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Write-Command $cmd
     Wait-State "Gameplay $verb" {param($state,$expectedCommand,$expectedValue) $state.command -eq $expectedCommand -and $state.paused -eq $expectedValue} 30 @($cmd,$pause) | Out-Null
 }
 try {
@@ -418,7 +431,7 @@ public static class ALEWin {
     $auditErrorPath=Join-Path $out 'ui-native-audit-error.json'
     if((Test-Path -LiteralPath $auditPath) -or (Test-Path -LiteralPath $auditErrorPath)){throw 'Stale audit evidence in run directory'}
     $cmd='300 uiaudit'
-    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Write-Command $cmd
     Wait-State 'Production native UI audit command' {param($s,$expected) $s.command -eq $expected} 180 @($cmd) | Out-Null
     if(Test-Path -LiteralPath $auditErrorPath){
         $failure=Get-Content -LiteralPath $auditErrorPath -Raw | ConvertFrom-Json
@@ -450,7 +463,7 @@ public static class ALEWin {
     Pass 'Fresh native metadata report validated (no asset loads, widget construction or mutations by audit)'
     # Research uses direct native readers, independently of the GUI.
     $cmd='301 snapshot'
-    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Write-Command $cmd
     Wait-State 'Direct runtime data snapshot' {param($state,$expectedCommand) $state.command -eq $expectedCommand} 150 @($cmd) | Out-Null
     $summary=Get-Content -LiteralPath (Join-Path $out 'runtime-summary.json') -Raw | ConvertFrom-Json
     Write-Host ('Runtime research summary: '+($summary | ConvertTo-Json -Depth 6 -Compress))
@@ -474,7 +487,7 @@ public static class ALEWin {
     # against the real supply report and the real player licence. Fabricated
     # unlocks fail the run; the available count must match the direct scenario.
     $cmd='304 unlockaudit'
-    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Write-Command $cmd
     Wait-State 'Mineral unlock audit' {param($s,$expected) $s.command -eq $expected} 150 @($cmd) | Out-Null
     $unlock=Get-Content -LiteralPath (Join-Path $out 'ui-unlock-audit.json') -Raw | ConvertFrom-Json -Depth 100
     if($unlock.error){throw "Unlock audit failed: $($unlock.error)"}
@@ -489,16 +502,16 @@ public static class ALEWin {
     if($ua.counts.missing -gt 0){Write-Warning "Unlock audit advisory: $($ua.counts.missing) eligible minerals not marked available"}
     Pass 'Mineral unlock restrictions validated against genuine game state'
     $cmd='302 resourceprobe'
-    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Write-Command $cmd
     Wait-State 'Read-only native UI resource discovery' {param($s,$expected) $s.command -eq $expected} 150 @($cmd) | Out-Null
     $resources=Get-Content -LiteralPath (Join-Path $out 'resource-report.json') -Raw | ConvertFrom-Json
     Write-Host ('Resource discovery: '+([ordered]@{counts=$resources.counts;mineralTextureCount=$resources.mineralTextureCount;loadedGemTextureCount=$resources.loadedGemTextureCount;loadedUICandidateCount=$resources.loadedUICandidateCount;previewAttached=$resources.previewAttached;samples=$resources.samples;errors=$resources.errors}|ConvertTo-Json -Depth 8 -Compress))
     if($resources.previewAttached){Start-Sleep -Seconds 4;Shot 'resource-preview'}
     $cmd='303 resourceclose'
-    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Write-Command $cmd
     Wait-State 'Remove isolated resource preview' {param($s,$expected) $s.command -eq $expected} 30 @($cmd) | Out-Null
     $cmd='400 survey'
-    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Write-Command $cmd
     Wait-State 'Full loaded UI texture and font survey' {param($s,$expected) $s.command -eq $expected} 150 @($cmd) | Out-Null
     $survey=Get-Content -LiteralPath (Join-Path $out 'ui-resource-survey.json') -Raw | ConvertFrom-Json
     if($survey.error){throw "Resource survey failed: $($survey.error)"}
@@ -511,7 +524,7 @@ public static class ALEWin {
     Write-Host ('Loaded native fonts: '+($survey.fonts|ConvertTo-Json -Depth 5 -Compress))
     Write-Host ('Existing text widget font usage: '+($survey.fontUse|ConvertTo-Json -Depth 5 -Compress))
     $cmd='401 fontpage'
-    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Write-Command $cmd
     Wait-State 'Font specimen gallery' {param($s,$expected) $s.command -eq $expected} 40 @($cmd) | Out-Null
     $fontReport=Get-Content -LiteralPath (Join-Path $out 'ui-font-specimens.json') -Raw|ConvertFrom-Json
     if($fontReport.error){throw "Font specimen failed: $($fontReport.error)"}
@@ -519,7 +532,7 @@ public static class ALEWin {
     $tileCount=0;$okCount=0
     for($page=1;$page -le $survey.pages;$page++){
         $cmd="$($page+500) assetpage"
-        Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+        Write-Command $cmd
         Wait-State "Texture gallery page $page" {param($s,$expected) $s.command -eq $expected} 60 @($cmd) | Out-Null
         $pageReport=Get-Content -LiteralPath (Join-Path $out ("ui-gallery-{0:D2}.json" -f $page)) -Raw|ConvertFrom-Json
         if($pageReport.error){throw "Gallery page $page failed: $($pageReport.error)"}
@@ -531,7 +544,7 @@ public static class ALEWin {
     Write-Host "Gallery evidence: $okCount/$tileCount texture bindings; $($survey.pages) screenshots"
     Pass 'Complete paginated UI resource gallery'
     $cmd='402 surveyclose'
-    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Write-Command $cmd
     Wait-State 'Close resource survey' {param($s,$expected) $s.command -eq $expected} 30 @($cmd) | Out-Null
     Start-Sleep -Seconds 8
     Shot '01-workshop'
@@ -691,7 +704,7 @@ public static class ALEWin {
     # and after the game's normal Inventory shortcut (I, visible on the native HUD).
     # Do not invoke a game selection or spawn any actors; original fixture is recovered.
     $cmd='701 previewscan'
-    Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+    Write-Command $cmd
     Wait-State 'Item preview baseline discovery' {param($s,$expected) $s.command -eq $expected} 180 @($cmd) | Out-Null
     $baseline=Get-Content -LiteralPath (Join-Path $out 'ui-preview-baseline.json') -Raw | ConvertFrom-Json -Depth 100
     if($baseline.error -or $baseline.metadataOnly -ne $true -or $baseline.visited -le 0 -or !$baseline.assets.target){throw "Preview baseline invalid: $($baseline.error)"}
@@ -700,7 +713,7 @@ public static class ALEWin {
     Shot 'preview-native-inventory'
     try {
         $cmd='702 previewopen'
-        Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+        Write-Command $cmd
         Wait-State 'Item preview material binding experiment' {param($s,$expected) $s.command -eq $expected} 180 @($cmd) | Out-Null
         $preview=Get-Content -LiteralPath (Join-Path $out 'ui-preview-probe.json') -Raw | ConvertFrom-Json -Depth 100
         Write-Host ("Preview trace: baseline producers=$(@($baseline.producers).Count), active producers=$(@($preview.producers).Count), baseline consumers=$(@($baseline.consumers).Count), active consumers=$(@($preview.consumers).Count)")
@@ -713,7 +726,7 @@ public static class ALEWin {
         Pass 'Mod-owned UMG item-preview material reference verified'
     } finally {
         $cmd='703 previewclose'
-        Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $cmd -Encoding ascii
+        Write-Command $cmd
         Wait-State 'Close temporary preview' {param($s,$expected) $s.command -eq $expected} 30 @($cmd) | Out-Null
         $closed=Get-Content -LiteralPath (Join-Path $out 'ui-preview-close.json') -Raw | ConvertFrom-Json
         if($closed.closed -ne $true){throw "Temporary preview cleanup failed: $($closed.error)"}
@@ -721,7 +734,7 @@ public static class ALEWin {
     }
     function Invoke-PreviewCommand([int]$number,[string]$verb) {
         $line="$number $verb"
-        Set-Content -LiteralPath (Join-Path $out 'command.txt') -Value $line -Encoding ascii
+        Write-Command $line
         Wait-State "Phase 1B $line" {param($s,$want) $s.command -eq $want} 150 @($line) | Out-Null
         $data=Get-Content -LiteralPath (Join-Path $out "ui-preview-$number.json") -Raw | ConvertFrom-Json -Depth 100
         if($data.error){throw $data.error}
