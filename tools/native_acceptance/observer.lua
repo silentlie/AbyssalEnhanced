@@ -677,6 +677,7 @@ if ciOut and ciOut~='' then
                                 transientActorsBefore=transientBefore,transientActorsAfter=transientAfter,
                                 pendingKillExcludedBefore=pendingBefore,pendingKillExcludedAfter=pendingAfter,
                                 flagTallyBefore=tallyBefore,flagTallyAfter=tallyAfter,
+                                lastReleaseDiag=(hostBefore and hostBefore.lastReleaseDiag) or nil,
                                 transientBaseline=transientBaseline,releaseErrors=(reset and reset.errors) or {}}
                         end
                     end)
