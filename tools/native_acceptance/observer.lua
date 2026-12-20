@@ -384,12 +384,12 @@ if ciOut and ciOut~='' then
                             if not C.valid(mesh) then missing[#missing+1]='mesh' end
                             if not C.valid(mat) then missing[#missing+1]='material' end
                             if #missing>0 then return nil,table.concat(missing,',')..' unresolved for '..tostring(n) end
-                            local actor,ae=pcall(function() return w:SpawnActor(actorCls,{X=16,Y=0,Z=0},{Pitch=0,Yaw=0,Roll=0}) end)
-                            if not C.valid(actor) then return nil,'spawn:'..tostring(ae) end
-                            local comp,ce=pcall(function() return actor:AddComponentByClass(compCls,false,{X=0,Y=0,Z=0},true) end)
-                            if not C.valid(comp) then return nil,'component:'..tostring(ce) end
-                            local se,sse=pcall(function() comp:SetStaticMesh(mesh); comp:SetMaterial(0,mat); return true end)
-                            if not se then return nil,'bind:'..tostring(sse) end
+                            local sok,actor,ae=pcall(function() return w:SpawnActor(actorCls,{X=16,Y=0,Z=0},{Pitch=0,Yaw=0,Roll=0}) end)
+                            if not sok or not C.valid(actor) then return nil,'spawn:'..tostring(ae or actor) end
+                            local cok,comp,ce=pcall(function() return actor:AddComponentByClass(compCls,false,{X=0,Y=0,Z=0},true) end)
+                            if not cok or not C.valid(comp) then return nil,'component:'..tostring(ce or comp) end
+                            local bok,se,sse=pcall(function() comp:SetStaticMesh(mesh); comp:SetMaterial(0,mat); return true end)
+                            if not bok or not se then return nil,'bind:'..tostring(sse or se) end
                             local rm=pcall(function() return comp:GetMaterial(0) end)
                             local bound= rm and (C.valid(rm) and tostring(rm:GetFullName()) or 'nil') or 'readError'
                             pcall(function() actor:K2_DestroyActor() end)
