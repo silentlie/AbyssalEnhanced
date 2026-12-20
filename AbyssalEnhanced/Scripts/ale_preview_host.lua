@@ -539,11 +539,23 @@ function M.new(options)
         while #POOLED.rigs > 0 do
             local rig = table.remove(POOLED.rigs, 1)
             local ok = valid(rig.capture)
-            if ok and rig.displays and #rig.displays > 0 then
-                for _, e in ipairs(rig.displays) do
-                    if not valid(e.actor) or not valid(e.component) then ok = false; break end
+            local reject = nil
+            if not ok then
+                reject = 'capture invalid'
+            elseif rig.displays and #rig.displays > 0 then
+                for idx, e in ipairs(rig.displays) do
+                    if not valid(e.actor) or not valid(e.component) then
+                        ok = false
+                        reject = ('display %d: actor=%s component=%s'):format(idx,
+                            tostring(valid(e.actor)), tostring(valid(e.component)))
+                        break
+                    end
                 end
             end
+            -- Record why a bundle was discarded: cross-verb proxy staleness and
+            -- genuine death look identical otherwise (run fa9390a/e19e267: pool
+            -- stayed at 1 and phase A spawned fresh).
+            if not ok then H.lastPop = { poolN = #POOLED.rigs + 1, reject = reject } end
             if ok then return rig end
         end
         return nil
