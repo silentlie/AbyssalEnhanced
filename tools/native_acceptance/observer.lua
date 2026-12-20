@@ -80,13 +80,13 @@ if ciOut and ciOut~='' then
             function() return lib:ExportRenderTarget(obj,path,ctx) end,
             function() return lib:ExportRenderTarget(obj,path,nil,0) end
         }
-        local lastErr=nil
+        local errs={}
         for i,shape in ipairs(shapes) do
             local ok,err=pcall(shape)
             if ok then return 'ok:'..tostring(i) end
-            lastErr=err
+            errs[#errs+1]=tostring(err):gsub('%s+',' '):sub(1,50)
         end
-        return 'error:'..tostring(lastErr)
+        return 'error:'..table.concat(errs,' | ')
     end
     local tick=0
     local function pollCI()
