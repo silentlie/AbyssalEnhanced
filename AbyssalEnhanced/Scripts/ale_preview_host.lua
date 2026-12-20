@@ -19,6 +19,7 @@ local M = {}
 local RENDER_LIBRARY = '/Script/Engine.Default__KismetRenderingLibrary'
 local SCENE_CAPTURE_CLASS = '/Script/Engine.SceneCaptureComponent2D'
 local CAPTURE_ACTOR_CLASS = '/Script/Engine.SceneCapture2D'
+local POINT_LIGHT_CLASS = '/Script/Engine.PointLight'
 local TEXTURE_TARGET_FORMAT = 2 -- RTF_RGBA8, matching the pipeline's RGBA8 descriptor
 
 -- Specimen display assets: the game ships one material instance per catalogue
@@ -299,6 +300,10 @@ function M.new(options)
                     end)
                 end
                 if valid(comp) then
+                    -- Runtime-spawned actors can finish registering a frame
+                    -- late; force registration so the capture scene includes
+                    -- the specimen instead of only the world behind it.
+                    try(function() return actor:RegisterAllComponents() end)
                     actors[#actors + 1] = { actor = actor, component = comp, source = source }
                 else
                     firstErr = firstErr or ('display component failed: ' .. tostring(cerr))
@@ -308,6 +313,17 @@ function M.new(options)
         if #actors == 0 then return nil, firstErr or 'specimen display spawn failed' end
         slot.displayActors = actors
         slot.displaySource = actors[1].source
+        -- The CI interior is night-dark; an unlit specimen renders black-on-
+        -- black and vanishes from the capture (runs 50595246055/50597249494:
+        -- settled RT held only the world). A mod-owned point light above the
+        -- display cluster makes the specimen silhouette readable in captures.
+        local lightCls = findObject(POINT_LIGHT_CLASS) or loadAsset(POINT_LIGHT_CLASS)
+        if valid(lightCls) then
+            local light = try(function()
+                return world:SpawnActor(lightCls, { X = 48, Y = 0, Z = 48 }, { Pitch = 0, Yaw = 0, Roll = 0 })
+            end)
+            if valid(light) then slot.displayLight = light end
+        end
         return #actors, nil
     end
 
@@ -440,6 +456,10 @@ function M.new(options)
         if valid(actor) and hasMethod(actor, 'K2_DestroyActor') then
             try(function() actor:K2_DestroyActor() end)
         end
+        local light = slot.displayLight
+        if valid(light) and hasMethod(light, 'K2_DestroyActor') then
+            try(function() light:K2_DestroyActor() end)
+        end
     end
 
     -- Expose the slot's dedicated native render target so the catalogue detail
@@ -476,8 +496,21 @@ function M.new(options)
         for _, entry in ipairs(slot.displayActors or {}) do
             if valid(meshReadback(entry.component)) then stuck = stuck + 1 end
         end
+        -- Placement diagnostics: bounding box and owner position tell whether
+        -- the specimen sits inside the capture frustum at all, so a missing
+        -- silhouette is explained instead of guessed at.
+        local function fmtVec(v)
+            if not valid(v) then return 'nil' end
+            return string.format('%.0f,%.0f,%.0f', v.X or 0, v.Y or 0, v.Z or 0)
+        end
+        local box = C.try(function() return comp:GetBoundingBox() end)
+        local ownerLoc = C.try(function() return entry.actor:GetActorLocation() end)
         return {mesh = name(mesh), material = name(C.try(function() return comp:GetMaterial(0) end)),
                 actors = #slot.displayActors, meshActors = stuck,
+                displayBox = (valid(box) and valid(box.Min) and valid(box.Max))
+                    and (fmtVec(box.Min)..'..'..fmtVec(box.Max)) or 'unavailable',
+                ownerLoc = fmtVec(ownerLoc),
+                light = slot.displayLight and 'present' or 'absent',
                 meshProbe = {prop = probe(function() return comp.StaticMesh end),
                              fn = probe(function() return comp:GetStaticMesh() end)}}
     end

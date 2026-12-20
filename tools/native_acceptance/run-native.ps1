@@ -885,7 +885,7 @@ public static class ALEWin {
     if(!$ga -or !$ga.mesh -or !$ga.material){throw "Phase A display geometry read-back missing: $($shotsA | ConvertTo-Json -Compress -Depth 6)"}
     if($ga.mesh -notmatch 'SM_Cut_RoundBrilliant'){throw "Phase A mesh read-back unexpected: $($ga.mesh)"}
     if($ga.material -notmatch ('MI_' + [regex]::Escape([string]$shotsA.specimen.gem))){throw "Phase A material read-back unexpected: $($ga.material)"}
-    Write-Host "Preview shot A: specimen=$($shotsA.specimen.gem) target=$($shotsA.target) geometry=$($ga.mesh)+$($ga.material) rtExport=$($shotsA.rtExport)"
+    Write-Host "Preview shot A: specimen=$($shotsA.specimen.gem) target=$($shotsA.target) geometry=$($ga.mesh)+$($ga.material) box=$($ga.displayBox) at=$($ga.ownerLoc) light=$($ga.light) rtExport=$($shotsA.rtExport)"
     # Both RT exports are collected BEFORE any screen gate so specimen pixel
     # evidence exists in artifacts even when a screen check fails.
     $shotsB=Invoke-PreviewCommand 731 'previewshots'
@@ -895,7 +895,7 @@ public static class ALEWin {
     if(!$gb -or !$gb.material){throw "Phase B display geometry read-back missing: $($shotsB | ConvertTo-Json -Compress -Depth 6)"}
     if($gb.material -eq $ga.material){throw "Selection change did not swap the specimen material: $($ga.material)"}
     if($gb.material -notmatch ('MI_' + [regex]::Escape([string]$shotsB.specimen.gem))){throw "Phase B material read-back unexpected: $($gb.material)"}
-    Write-Host "Preview shot B: specimen=$($shotsB.specimen.gem) retained=$($shotsB.retained) geometry=$($gb.mesh)+$($gb.material) rtExport=$($shotsB.rtExport)"
+    Write-Host "Preview shot B: specimen=$($shotsB.specimen.gem) retained=$($shotsB.retained) geometry=$($gb.mesh)+$($gb.material) box=$($gb.displayBox) at=$($gb.ownerLoc) light=$($gb.light) rtExport=$($shotsB.rtExport)"
     $rcA=CapturePreview 'preview-native-a'
     Write-Host "Preview shot A captured with $($rcA.region) region colors, panel=$($rcA.panel)"
     $rcB=CapturePreview 'preview-native-b'
@@ -953,7 +953,7 @@ public static class ALEWin {
             }}
             $rtFraction=$rtDifferent/$rtSampled
             if($ca.Count -lt 8 -or $cb.Count -lt 8){throw "Render-target exports blank (A=$($ca.Count) B=$($cb.Count) colors)"}
-            if($rtFraction -le 0){throw 'Render-target exports are pixel-identical; the private render is not specimen-specific'}
+            if($rtFraction -lt 0.02){throw "Render-target exports differ by only $rtDifferent/$rtSampled pixels ($([Math]::Round($rtFraction*100,2))%); below the 2% specimen-silhouette floor, so the captures do not prove specimen-specific rendering"}
             $distinctA=RegionColors $imgA;$distinctB=RegionColors $imgB
             [ordered]@{candidate=$expectedCandidate;specimenA=$shotsA.specimen.gem;specimenB=$shotsB.specimen.gem;
                 targetA=$shotsA.target;targetB=$shotsB.target;region='image-only';

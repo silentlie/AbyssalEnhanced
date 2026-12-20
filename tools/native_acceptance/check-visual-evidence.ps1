@@ -48,7 +48,8 @@ try{
     }}
     if($rtSampled -le 0){throw 'Empty render-target comparison region'}
     if($ca.Count -lt 8 -or $cb.Count -lt 8){throw "Render-target exports blank (A=$($ca.Count) B=$($cb.Count) colors)"}
-    if($rtDifferent -eq 0){throw 'Private preview render targets are pixel-identical; not specimen-specific'}
+    $rtFraction=$rtDifferent/$rtSampled
+    if($rtFraction -lt 0.02){throw 'Private preview render targets differ below the 2% specimen-silhouette floor; not specimen-specific'}
     $comparison=Join-Path $out 'ui-preview-comparison.json'
     $comparisonRecord=if(Test-Path -LiteralPath $comparison -PathType Leaf){Get-Content -LiteralPath $comparison -Raw | ConvertFrom-Json -Depth 6}else{$null}
     # The harness record must exist and carry non-blank RT evidence, a genuine
