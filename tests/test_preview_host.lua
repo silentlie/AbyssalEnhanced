@@ -1,6 +1,7 @@
 -- Native render host contract: dedicated per-slot capture resources, honest
--- degradation, specimen-specific rendering, and pipeline integration. Pure Lua
--- with a stubbed UE4SS render surface; no game runtime required.
+-- degradation, specimen-specific rendering through mod-owned display geometry,
+-- and pipeline integration. Pure Lua with a stubbed UE4SS render surface; no
+-- game runtime required.
 local C = require('ale_core')
 
 -- Stub UE4SS objects carry IsValid/GetFullName like the real remote objects.
@@ -11,86 +12,130 @@ local function stub(name, fields)
     return fields
 end
 
--- Rendering library: CreateRenderTarget2D returns a target that records its
--- clear colour so specimen-specific tinting can be asserted.
+-- Rendering library: CreateRenderTarget2D returns the slot's dedicated target.
 local targets = {}
 local lib = stub('KismetRenderingLibrary', {
     CreateRenderTarget2D = function(_, ctx, w, h, fmt, clear, srgb)
         local rt = stub('TextureRenderTarget2D', {
-            SizeX = w, SizeY = h, ClearColor = clear,
-            SetClearColor = function(self, colour) self.ClearColor = colour end
+            SizeX = w, SizeY = h, ClearColor = clear
         })
         targets[#targets + 1] = rt
         return rt
     end
 })
 
--- World spawns a dedicated capture actor; the actor adds a scene-capture
--- component that records its bound target and captures.
+-- Every spawned specimen-display component records its mesh/material binding;
+-- destruction is counted so release can be proven not to leak preview actors.
+local displayComps = {}
+local displayDestroyed = 0
+local failBind = false
+local meshActorClass = stub('StaticMeshActor class')
+local function meshActorStub()
+    return stub('StaticMeshActor', {
+        AddComponentByClass = function(self, cls, a, loc, d)
+            local comp = stub('StaticMeshComponent', {
+                SetStaticMesh = function(self, mesh) self.mesh = mesh end,
+                SetMaterial = function(self, idx, mat)
+                    if failBind then error('bind boom') end
+                    self.material = mat
+                end,
+                GetMaterial = function(self, idx) return self.material end
+            })
+            displayComps[#displayComps + 1] = comp
+            return comp
+        end,
+        K2_DestroyActor = function() displayDestroyed = displayDestroyed + 1 end
+    })
+end
+
+-- World spawns either the dedicated capture actor or specimen-display actors,
+-- distinguished by the resolved class (identity comparison).
 local captures = {}
+local captureDestroyed = 0
 local world = stub('World', {
     SpawnActor = function(_, class, loc, rot)
+        if class == meshActorClass then return meshActorStub() end
         local actor = stub('SceneCapture2D', {
             AddComponentByClass = function(self, cls, a, b, c)
                 local comp = stub('SceneCaptureComponent2D', {
                     TextureTarget = nil,
-                    CaptureScene = function(self) self.captured = (self.captured or 0) + 1 end,
-                    SetActorEyesViewPoint = function() end
+                    CaptureScene = function(self) self.captured = (self.captured or 0) + 1 end
                 })
                 captures[#captures + 1] = comp
                 return comp
             end,
-            SetActorLocation = function(self, loc) self.lastLocation = loc end,
-            K2_DestroyActor = function() end
+            K2_DestroyActor = function() captureDestroyed = captureDestroyed + 1 end
         })
         return actor
     end
 })
 
 local captureClass = stub('SceneCaptureComponent2D class')
+local meshCompClass = stub('StaticMeshComponent class')
+local cutMesh = stub('SM_Cut_RoundBrilliant')
 
--- Engine surface: only the rendering library and capture class resolve.
-function StaticFindObject(path)
+-- Engine surface: rendering library, capture/mesh classes, per-mineral material
+-- instances (MI_<name>) and the standard cut mesh resolve; nothing else does.
+-- Only minerals the test actually renders resolve, so an unshipped specimen
+-- degrades honestly instead of silently binding.
+local knownMaterials = { Amethyst = true, Ruby = true, Sapphire = true, Emerald = true }
+local function engineSurface(path)
     if path:find('KismetRenderingLibrary', 1, true) then return lib end
-    if path:find('SceneCaptureComponent2D', 1, true) then return captureClass end
+    if path:find('/Script/Engine.SceneCaptureComponent2D', 1, true) then return captureClass end
+    if path:find('/Script/Engine.StaticMeshComponent', 1, true) then return meshCompClass end
+    if path:find('/Script/Engine.StaticMeshActor', 1, true) then return meshActorClass end
+    local mi = path:match('^/Game/AGCMC/OreAndGem/Material/(MI_[%w%-_]+)%.')
+    if mi and knownMaterials[mi:match('^MI_(.+)$')] then return stub(mi) end
+    if path:find('SM_Cut_RoundBrilliant', 1, true) then return cutMesh end
     return nil
 end
+StaticFindObject = engineSurface
 UEHelpers = { GetWorld = function() return world end }
 
 local Host = require('ale_preview_host')
 
--- 1. Dedicated resources are created per slot and are mod-owned.
+-- 1. Dedicated capture resources are created per slot and are mod-owned. The
+-- specimen display geometry is spawned lazily on first render.
 local h = Host.new()
 assert(h.create_preview('slot-a') == true, 'create_preview failed')
 assert(#targets == 1 and #captures == 1, 'native resources not created')
 assert(targets[1].SizeX == 256 and targets[1].SizeY == 256, 'target size wrong')
+assert(#displayComps == 0, 'display geometry must not spawn before a render')
 
--- 2. render3d renders the specimen and tints the dedicated target with its colour.
+-- 2. render3d captures the scene and binds the specimen's own material to the
+-- mod-owned display geometry in front of the fixed camera.
 local cmd = { slot = 'slot-a', camera = { position = {x=0,y=0,z=4}, target = {x=0,y=0,z=0} },
               specimen = { gem = 'Amethyst', color = { R = 0.5, G = 0.1, B = 0.9 } } }
 assert(h.render3d(cmd) == true, 'render3d failed')
 assert(captures[1].captured == 1, 'scene not captured')
-assert(targets[1].ClearColor.R == 0.5 and targets[1].ClearColor.G == 0.1, 'specimen colour not applied')
--- Lowercase pipeline camera descriptors are normalised to the uppercase
--- X/Y/Z FVector fields UE4SS expects before the native call.
-local placed = h.slots['slot-a'].captureActor.lastLocation
-assert(placed and placed.X == 0 and placed.Z == 4 and placed.x == nil, 'camera vector not normalised')
+assert(#displayComps == 4, 'expected one display actor per offset, got ' .. #displayComps)
+for i = 1, 4 do
+    assert(displayComps[i].mesh == cutMesh, 'display mesh not bound on component ' .. i)
+    assert(displayComps[i].material ~= nil
+        and displayComps[i].material:GetFullName() == 'MI_Amethyst',
+        'specimen material not bound on component ' .. i)
+end
+assert(cmd.display and cmd.display.actors == 4 and cmd.display.bound == 4,
+       'display counters missing: ' .. tostring(cmd.display))
 
--- 3. Specimen-specific: a second specimen produces a different clear colour.
+-- 3. Specimen-specific: a second slot renders a different specimen's material;
+-- a selection change re-binds the same display geometry in place (no respawn).
 assert(h.create_preview('slot-b') == true, 'second slot failed')
-assert(h.render3d({ slot = 'slot-b', specimen = { gem = 'Ruby', color = { R = 0.9, G = 0.1, B = 0.1 } } }) == true)
-assert(targets[2].ClearColor.R == 0.9 and targets[1].ClearColor.R == 0.5, 'specimens not distinguishable')
+assert(h.render3d({ slot = 'slot-b', specimen = { gem = 'Ruby' } }) == true)
+assert(#displayComps == 8, 'second slot must spawn its own display geometry')
+assert(displayComps[5].material:GetFullName() == 'MI_Ruby', 'slot-b not bound to Ruby')
+assert(displayComps[1].material:GetFullName() == 'MI_Amethyst', 'slot-a binding disturbed')
+assert(h.render3d({ slot = 'slot-a', specimen = { gem = 'Sapphire' } }) == true)
+assert(#displayComps == 8, 'selection change must not respawn display geometry')
+assert(displayComps[1].material:GetFullName() == 'MI_Sapphire', 'selection change not re-bound')
+assert(captures[1].captured == 2 and captures[2].captured == 1, 'capture counts wrong')
 
 -- 4. Honest degradation: a missing capability returns nil + a recorded reason.
 local h2 = Host.new()
 StaticFindObject = function() return nil end
 local ok, reason = h2.create_preview('no-cap')
 assert(ok == nil and type(reason) == 'string' and reason ~= '', 'missing capability not reported honestly')
-StaticFindObject = function(path)
-    if path:find('KismetRenderingLibrary', 1, true) then return lib end
-    if path:find('SceneCaptureComponent2D', 1, true) then return captureClass end
-    return nil
-end
+StaticFindObject = engineSurface
 
 -- 5. Pipeline integration: the host drives draw3d commands to hostRendered.
 local P = require('ale_preview')
@@ -101,6 +146,7 @@ assert(pipe.claim('gem-x', '/Game/AGCMC/Items/SM_Amethyst', { gem = 'Amethyst', 
 local r = pipe.render3d('gem-x')
 assert(r.command == 'draw3d' and r.hostRendered == true, 'pipeline did not render through host')
 assert(r.hostError == nil, 'unexpected host error: ' .. tostring(r.hostError))
+assert(r.display and r.display.bound > 0, 'pipeline render carried no display evidence')
 
 -- 6. A failing host capability is caught, not propagated.
 local bad = P.new({ maxSlots = 2 })
@@ -126,60 +172,38 @@ nocap.claim('d2', 'src')
 local rd2 = nocap.render3d('d2')
 assert(rd2.command == 'placeholder' and rd2.reason == 'unavailable')
 assert(rd2.detail == 'world context unavailable', 'creation reason truncated: ' .. tostring(rd2.detail))
--- 6c. Camera placement failures are recorded honestly and never abort the capture.
+
+-- 6c. An unresolvable specimen material degrades honestly and never captures:
+-- no substitute asset, no fabricated pixels.
 local h4 = Host.new()
 assert(h4.create_preview('slot-c') == true)
-h4.slots['slot-c'].captureActor.SetActorLocation = function() error('loc boom') end
-assert(h4.render3d({ slot = 'slot-c', camera = { position = {x=0,y=0,z=4}, target = {x=0,y=0,z=0} },
-                    specimen = { gem = 'Emerald' } }) == true, 'placement failure must not abort the capture')
-assert(h4.slots['slot-c'].placementError and h4.slots['slot-c'].placementError:find('loc boom'),
-       'placement failure not recorded: ' .. tostring(h4.slots['slot-c'].placementError))
+local totalBefore = 0
+for _, comp in ipairs(captures) do totalBefore = totalBefore + (comp.captured or 0) end
+local ok4, reason4 = h4.render3d({ slot = 'slot-c', specimen = { gem = 'Ghost' } })
+assert(ok4 == nil and reason4:find('specimen material unavailable'),
+       'missing material not reported honestly: ' .. tostring(reason4))
+local totalAfter = 0
+for _, comp in ipairs(captures) do totalAfter = totalAfter + (comp.captured or 0) end
+assert(totalAfter == totalBefore, 'a degraded render must not capture')
 
--- 6d. Tint fallback: when the setter is absent, the property assignment tints.
-local libNoSetter = stub('KismetRenderingLibraryNoSetter', {
-    CreateRenderTarget2D = function(_, ctx, w, h, fmt, clear, srgb)
-        return stub('TextureRenderTarget2D', { SizeX = w, SizeY = h, ClearColor = clear })
-    end
-})
-StaticFindObject = function(path)
-    if path:find('KismetRenderingLibrary', 1, true) then return libNoSetter end
-    if path:find('SceneCaptureComponent2D', 1, true) then return captureClass end
-    return nil
-end
+-- 6d. Display binding failure degrades honestly with the exact native reason.
+failBind = true
 local h5 = Host.new()
-assert(h5.create_preview('slot-d') == true, 'fallback-slot creation failed')
-local rt5 = h5.slots['slot-d'].renderTarget
-assert(rt5.SetClearColor == nil, 'stub unexpectedly has a setter')
-assert(h5.render3d({ slot = 'slot-d', specimen = { gem = 'Opal', color = { R = 0.2, G = 0.9, B = 0.4 } } }) == true,
-       'property-assignment tint failed')
-assert(rt5.ClearColor.R == 0.2 and rt5.ClearColor.G == 0.9, 'fallback tint not applied')
+assert(h5.create_preview('slot-d') == true)
+local ok5, reason5 = h5.render3d({ slot = 'slot-d', specimen = { gem = 'Emerald' } })
+failBind = false
+assert(ok5 == nil and reason5:find('bind boom'),
+       'binding failure not reported honestly: ' .. tostring(reason5))
 
--- 6e. Tint absence degrades honestly: no setter and a read-only target.
-local rtNoTint = stub('TextureRenderTarget2DReadOnly', { SizeX = 256, SizeY = 256 })
-setmetatable(rtNoTint, { __newindex = function() error('read-only target') end })
-local libNoTint = stub('KismetRenderingLibraryNoTint', {
-    CreateRenderTarget2D = function() return rtNoTint end
-})
-StaticFindObject = function(path)
-    if path:find('KismetRenderingLibrary', 1, true) then return libNoTint end
-    if path:find('SceneCaptureComponent2D', 1, true) then return captureClass end
-    return nil
-end
-local h6 = Host.new()
-assert(h6.create_preview('slot-e') == true, 'untintable-slot creation failed')
-local ok6, reason6 = h6.render3d({ slot = 'slot-e', specimen = { gem = 'Onyx' } })
-assert(ok6 == nil and reason6:find('specimen tint unavailable'),
-       'tint absence not reported honestly: ' .. tostring(reason6))
-
--- Restore the standard engine surface.
-StaticFindObject = function(path)
-    if path:find('KismetRenderingLibrary', 1, true) then return lib end
-    if path:find('SceneCaptureComponent2D', 1, true) then return captureClass end
-    return nil
-end
-
--- 7. Release is idempotent and never leaks.
+-- 6e. Release destroys the slot's display actors and capture actor; it is
+-- idempotent and never leaks preview geometry into the world.
+local destroyedBefore = displayDestroyed + captureDestroyed
+h.release('slot-b')
+h.release('slot-b')
+assert(displayDestroyed == 4, 'slot-b display actors not destroyed: ' .. displayDestroyed)
+assert(captureDestroyed == 1, 'slot-b capture actor not destroyed: ' .. captureDestroyed)
 h.release('slot-a')
-h.release('slot-a')
+assert(displayDestroyed == 8 and captureDestroyed == 2, 'release leaked or double-destroyed')
+assert(displayDestroyed + captureDestroyed > destroyedBefore, 'release made no progress')
 
 print('Native render host contract, degradation, specimen-specific rendering and pipeline integration passed')

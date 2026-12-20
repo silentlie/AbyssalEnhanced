@@ -21,6 +21,29 @@ local SCENE_CAPTURE_CLASS = '/Script/Engine.SceneCaptureComponent2D'
 local CAPTURE_ACTOR_CLASS = '/Script/Engine.SceneCapture2D'
 local TEXTURE_TARGET_FORMAT = 2 -- RTF_RGBA8, matching the pipeline's RGBA8 descriptor
 
+-- Specimen display assets: the game ships one material instance per catalogue
+-- mineral (MI_<name>) plus a standard cut mesh; the preview renders the
+-- specimen's own material on that cut, so different minerals produce
+-- different pixels in the dedicated capture. Both resolve through the same
+-- capability gate as every other native asset; an unresolvable asset degrades
+-- the render honestly instead of guessing.
+local MATERIAL_DIR = '/Game/AGCMC/OreAndGem/Material/'
+local CUT_MESH_PATH = '/Game/AGCMC/OreAndGem/Meshes/Cuts/SM_Cut_RoundBrilliant.SM_Cut_RoundBrilliant'
+local MESH_ACTOR_CLASS = '/Script/Engine.StaticMeshActor'
+local MESH_COMPONENT_CLASS = '/Script/Engine.StaticMeshComponent'
+-- Display offsets from the fixed capture camera. This engine surfaces
+-- SetActorLocation as a non-callable TrivialObject, so the dedicated camera
+-- cannot be moved; the specimen geometry is brought to the camera instead.
+-- Several distances along the forward axis cover any native mesh scale and
+-- the opposite-side offset covers the capture's facing direction; only the
+-- offset actually in view ever contributes pixels.
+local DISPLAY_OFFSETS = {
+    { X = 16, Y = 0, Z = 0 },
+    { X = 64, Y = 0, Z = 0 },
+    { X = 256, Y = 0, Z = 0 },
+    { X = -16, Y = 0, Z = 0 }
+}
+
 local function valid(o)
     if o == nil or o == false then return false end
     if type(o) ~= 'table' and type(o) ~= 'userdata' then return false end
@@ -71,27 +94,30 @@ local function resolveContext(options)
     return nil
 end
 
--- Normalise a specimen's display colour to an RGBA float table (0..1). Missing
--- or malformed colour components degrade to a neutral grey, never a guess.
-local function specimenColour(specimen)
-    local r, g, b = 0.35, 0.35, 0.35
-    if type(specimen) == 'table' then
-        local col = specimen.color or specimen.Colour
-        if type(col) == 'table' then
-            if type(col.R) == 'number' then r = math.max(0, math.min(1, col.R)) end
-            if type(col.G) == 'number' then g = math.max(0, math.min(1, col.G)) end
-            if type(col.B) == 'number' then b = math.max(0, math.min(1, col.B)) end
-        end
+-- Resolve the specimen's display assets: its own material instance plus the
+-- standard cut mesh. Explicit paths on the specimen win over the convention;
+-- otherwise MI_<gem> resolves from the catalogue mineral name. Unresolvable
+-- assets degrade the render with the exact reason, never a substitute asset.
+local function resolveDisplayAssets(specimen)
+    if type(specimen) ~= 'table' then return nil, nil, 'specimen has no name' end
+    local gem = specimen.gem or specimen.name or specimen.id
+    if gem == nil or gem == '' then return nil, nil, 'specimen has no name' end
+    local materialPath = specimen.materialPath
+    local meshPath = specimen.meshPath
+    if not materialPath then
+        local base = 'MI_' .. tostring(gem)
+        materialPath = MATERIAL_DIR .. base .. '.' .. base
     end
-    return { R = r, G = g, B = b, A = 1 }
-end
-
--- UE4SS converts FVector parameters from tables using the engine's uppercase
--- field names (X/Y/Z); the pipeline's camera descriptors use lowercase x/y/z.
--- Normalise before any native call; missing components degrade to 0.
-local function toVector(t)
-    if type(t) ~= 'table' then return nil end
-    return { X = t.X or t.x or 0, Y = t.Y or t.y or 0, Z = t.Z or t.z or 0 }
+    if not meshPath then meshPath = CUT_MESH_PATH end
+    local material = findObject(materialPath) or loadAsset(materialPath)
+    if not valid(material) then
+        return nil, nil, 'specimen material unavailable: ' .. tostring(materialPath)
+    end
+    local mesh = findObject(meshPath) or loadAsset(meshPath)
+    if not valid(mesh) then
+        return nil, nil, 'cut mesh unavailable: ' .. tostring(meshPath)
+    end
+    return mesh, material, nil
 end
 
 function M.new(options)
@@ -156,6 +182,65 @@ function M.new(options)
         return comp
     end
 
+    -- Spawn the slot's specimen-display actors in front of the fixed camera.
+    -- Mod-owned; destroyed on release; never touches game-owned actors. One
+    -- actor per display offset; only the offset in view contributes pixels.
+    local function ensureDisplay(slot)
+        if slot.displayActors then return #slot.displayActors, nil end
+        local world = resolveContext(options)
+        if not valid(world) or not hasMethod(world, 'SpawnActor') then
+            return nil, 'world unavailable for specimen display'
+        end
+        local actorClass = findObject(MESH_ACTOR_CLASS) or loadAsset(MESH_ACTOR_CLASS) or MESH_ACTOR_CLASS
+        local compClass = findObject(MESH_COMPONENT_CLASS) or loadAsset(MESH_COMPONENT_CLASS)
+        if not valid(compClass) then return nil, 'static mesh component class unavailable' end
+        local actors = C.array()
+        local firstErr = nil
+        for _, offset in ipairs(DISPLAY_OFFSETS) do
+            local actor, err = try(function()
+                return world:SpawnActor(actorClass,
+                    { X = offset.X, Y = offset.Y, Z = offset.Z },
+                    { Pitch = 0, Yaw = 0, Roll = 0 })
+            end)
+            if not valid(actor) then
+                firstErr = firstErr or ('display spawn failed: ' .. tostring(err))
+            else
+                local comp, cerr = try(function()
+                    return actor:AddComponentByClass(compClass, false, { X = 0, Y = 0, Z = 0 }, true)
+                end)
+                if valid(comp) then
+                    actors[#actors + 1] = { actor = actor, component = comp }
+                else
+                    firstErr = firstErr or ('display component failed: ' .. tostring(cerr))
+                end
+            end
+        end
+        if #actors == 0 then return nil, firstErr or 'specimen display spawn failed' end
+        slot.displayActors = actors
+        return #actors, nil
+    end
+
+    -- Point every display component at the specimen's mesh + material. A
+    -- selection change swaps them in place; the dedicated capture resources are
+    -- never reallocated. At least one binding must take, else degrade honestly.
+    local function updateDisplay(slot, mesh, material)
+        local applied, err = 0, nil
+        for _, entry in ipairs(slot.displayActors or {}) do
+            local ok, e = try(function()
+                entry.component:SetStaticMesh(mesh)
+                entry.component:SetMaterial(0, material)
+                return true
+            end)
+            if ok then
+                applied = applied + 1
+            else
+                err = (err and (tostring(err) .. '; ') or '') .. tostring(e)
+            end
+        end
+        if applied == 0 then return nil, err or 'specimen display binding failed' end
+        return applied, nil
+    end
+
     function H.create_preview(id)
         if H.slots[id] then return true end
         local rt, rtErr = createTarget()
@@ -174,9 +259,12 @@ function M.new(options)
     end
 
     -- Render the slot's specimen through its dedicated camera + render target.
-    -- The camera descriptor from the pipeline is honoured for placement/aim; the
-    -- specimen's display colour re-tints the slot's dedicated render target so
-    -- two specimens produce distinguishable pixels. Returns true on success or
+    -- Specimen-specific pixels come from the specimen's OWN material bound to
+    -- mod-owned display geometry in front of the fixed camera: this engine
+    -- surfaces SetClearColor as a non-callable TrivialObject, the ClearColor
+    -- property write as a silent no-op, and SetActorLocation as a
+    -- TrivialObject, so neither tinting nor camera placement can make a render
+    -- specimen-specific here; geometry can. Returns true on success or
     -- nil + a recorded reason. Never touches the game's shared render target.
     function H.render3d(cmd)
         if type(cmd) ~= 'table' or type(cmd.slot) ~= 'string' then return nil, 'bad render command' end
@@ -185,55 +273,25 @@ function M.new(options)
         local comp, rt = slot.capture, slot.renderTarget
         if not valid(comp) or not valid(rt) then return nil, 'native preview resources invalid' end
         slot.specimen = cmd.specimen or slot.specimen
-        local colour = specimenColour(cmd.specimen or slot.specimen)
-        slot.placementError = nil
+        local mesh, material, assetErr = resolveDisplayAssets(cmd.specimen or slot.specimen)
+        if not mesh then
+            slot.displayError = assetErr
+            return nil, assetErr
+        end
+        local count, spawnErr = ensureDisplay(slot)
+        if not count then
+            slot.displayError = spawnErr
+            return nil, spawnErr
+        end
+        local applied, bindErr = updateDisplay(slot, mesh, material)
+        if not applied then
+            slot.displayError = bindErr
+            return nil, bindErr
+        end
+        slot.displayError = nil
         local ok, err = try(function()
-            -- Aim the dedicated camera at the slot target from the pipeline descriptor.
-            -- Placement is best-effort and honestly recorded on the slot; the capture
-            -- itself is mandatory. Descriptor vectors use lowercase x/y/z and are
-            -- normalised to UE4SS's uppercase X/Y/Z FVector form before the call.
-            local camera = cmd.camera
-            if type(camera) == 'table' then
-                local pos = toVector(camera.position)
-                if pos and hasMethod(slot.captureActor, 'SetActorLocation') then
-                    local lok, lerr = try(function()
-                        slot.captureActor:SetActorLocation(pos)
-                        return true
-                    end)
-                    if not lok then slot.placementError = 'SetActorLocation: ' .. tostring(lerr) end
-                end
-                -- No eyes-viewpoint aim: SceneCaptureComponent2D has no such method
-                -- (it is a PlayerController member; UE4SS surfaces it as a
-                -- non-callable TrivialObject), so aim relies on actor placement.
-            end
-            -- Re-tint this slot's dedicated render target with the specimen's display
-            -- colour so the render is specimen-specific. The clear colour is a property
-            -- of the target we own; the game's shared target is never referenced.
-            -- UE4SS surfaces the setter and the property as userdata (never a plain
-            -- Lua function/table), so type()-gates would silently skip both: attempt
-            -- the call first, then the property assignment. Tinting is mandatory -
-            -- an untinted render is not specimen-distinguishable - so degrade with
-            -- the exact reason instead of producing identical pixels.
-            local tinted, tintErr = false, nil
-            if hasMethod(rt, 'SetClearColor') then
-                local tok, terr = try(function()
-                    rt:SetClearColor(colour)
-                    return true
-                end)
-                if tok then tinted = true else tintErr = terr end
-            end
-            if not tinted then
-                local pock, perr = try(function()
-                    rt.ClearColor = colour
-                    return true
-                end)
-                if pock then
-                    tinted = true
-                else
-                    tintErr = (tintErr and (tostring(tintErr) .. '; ') or '') .. tostring(perr)
-                end
-            end
-            if not tinted then return nil, 'specimen tint unavailable: ' .. tostring(tintErr) end
+            -- The capture itself is mandatory; the display geometry is placed
+            -- relative to this fixed camera (see DISPLAY_OFFSETS).
             if hasMethod(comp, 'CaptureScene') then
                 comp:CaptureScene()
             else
@@ -243,15 +301,23 @@ function M.new(options)
         end)
         if not ok then H.degraded = H.degraded + 1; return nil, err or 'native render failed' end
         H.rendered = H.rendered + 1
+        cmd.display = { actors = count, bound = applied }
         return true
     end
 
     -- Release a slot's dedicated native resources. Idempotent; never touches the
-    -- game's shared resources.
+    -- game's shared resources. Mod-owned display actors are destroyed with the
+    -- capture actor so no preview geometry leaks into the world.
     function H.release(id)
         local slot = H.slots[id]
         if not slot then return end
         H.slots[id] = nil
+        for _, entry in ipairs(slot.displayActors or {}) do
+            local actor = entry.actor
+            if valid(actor) and hasMethod(actor, 'K2_DestroyActor') then
+                try(function() actor:K2_DestroyActor() end)
+            end
+        end
         local actor = slot.captureActor
         if valid(actor) and hasMethod(actor, 'K2_DestroyActor') then
             try(function() actor:K2_DestroyActor() end)
