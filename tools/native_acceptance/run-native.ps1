@@ -183,7 +183,15 @@ function Search-Gem($name) {
     Wait-State "Search $name" {param($state,$query) $state.ui.active -and $state.ui.query -eq $query -and $state.ui.count -gt 0} 60 @($name) | Out-Null
 }
 function Save-ComboState([string]$key,[string]$stage) {
-    $s=Read-State
+    # The ui reader can transiently return a null snapshot mid-transition;
+    # retry briefly before declaring failure so a race does not kill the run.
+    $s=$null
+    for ($i=0; $i -lt 5; $i++) {
+        $s=Read-State
+        if ($s.ok -and $s.ui -and $s.ui.filters) { break }
+        Start-Sleep -Milliseconds 400
+    }
+    if (-not ($s.ok -and $s.ui -and $s.ui.filters)) { throw "ui state unavailable reading combo '$key' ($stage)" }
     $entry=$s.ui.filters.PSObject.Properties[$key].Value
     $entry | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out "probe-combo-$key-$stage.json")
     Write-Host "Combo $key $stage $($entry | ConvertTo-Json -Compress -Depth 6)"
