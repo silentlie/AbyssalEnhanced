@@ -106,8 +106,8 @@ function M.new(limits)
         -- them. A raising host is recorded, never swallowed silently.
         local ferr=nil
         if host and type(host.release)=='function' then
-            local pok,e=pcall(function() host.release(id) end)
-            if not pok then ferr=tostring(e) end
+            local pok,r=pcall(function() return host.release(id) end)
+            if not pok then ferr=tostring(r) elseif type(r)=='string' then ferr=r end
         end
         s.state='empty'; s.source=nil; s.reason=ferr
         return true
@@ -270,13 +270,17 @@ function M.new(limits)
     end
     function P.reset()
         -- Free every slot's dedicated native resources before detaching, so a
-        -- reset never leaks preview geometry into the world.
+        -- reset never leaks preview geometry into the world; release failures
+        -- are returned instead of swallowed.
+        local errs=C.array()
         if host then
             for _,id in ipairs(order) do
-                pcall(function() host.release(id) end)
+                local pok,r=pcall(function() return host.release(id) end)
+                if not pok then errs[#errs+1]=tostring(r) elseif type(r)=='string' then errs[#errs+1]=r end
             end
         end
         slots={}; order=C.array(); dropped=0; host=nil
+        return {errors=errs}
     end
     return P
 end
