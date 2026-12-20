@@ -27,8 +27,19 @@ $recoveryCreated = $false
 $passed = [System.Collections.Generic.List[string]]::new()
 function Pass($name) { $passed.Add($name); Write-Host "PASS $name" }
 function Read-State {
-    try { Get-Content -LiteralPath (Join-Path $out 'state.json') -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop }
-    catch { $null }
+    # The observer rewrites state.json from the game thread every tick; a read
+    # that lands mid-write sees an empty or partial file. Retry briefly so a
+    # torn read never surfaces as a null snapshot to callers.
+    for ($i=0; $i -lt 6; $i++) {
+        try {
+            $json = Get-Content -LiteralPath (Join-Path $out 'state.json') -Raw -ErrorAction Stop
+            if ([string]::IsNullOrWhiteSpace($json)) { Start-Sleep -Milliseconds 150; continue }
+            $obj = ConvertFrom-Json -InputObject $json -ErrorAction Stop
+            if ($null -ne $obj) { return $obj }
+        } catch { }
+        Start-Sleep -Milliseconds 150
+    }
+    return $null
 }
 function Wait-State($description,[scriptblock]$predicate,[int]$seconds=60,[object[]]$arguments=@()) {
     $until = (Get-Date).AddSeconds($seconds)
