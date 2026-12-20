@@ -464,7 +464,8 @@ function M.new(options)
                     end
                     local scaleSource = scaleActor(actor)
                     actors[#actors + 1] = { actor = actor, component = comp, source = source,
-                                            scale = scaleSource, registered = reg }
+                                            scale = scaleSource, registered = reg,
+                                            name = C.try(function() return actor:GetFullName() end) }
                 else
                     firstErr = firstErr or ('display component failed: ' .. tostring(cerr))
                 end
@@ -547,24 +548,40 @@ function M.new(options)
     local function popRig()
         while #POOLED.rigs > 0 do
             local rig = table.remove(POOLED.rigs, 1)
+            -- Re-resolve capture and light from stored names: held proxies go
+            -- stale across verbs even when IsValid still reports true.
+            local freshCap = rig.captureName and C.try(function() return StaticFindObject(rig.captureName) end) or nil
+            if valid(freshCap) then rig.capture = freshCap end
+            local freshLight = rig.lightName and C.try(function() return StaticFindObject(rig.lightName) end) or nil
+            if valid(freshLight) then rig.light = freshLight end
             -- Partial adoption: a dead or stale capture proxy must not discard
             -- surviving display geometry (run 589d524: reject 'capture invalid'
             -- threw away 12 live mesh actors). The caller spawns a fresh
             -- capture around adopted displays when needed.
             local ok = rig.displays and #rig.displays > 0
-            local reject = nil
-            if not ok then
-                reject = 'no usable displays'
-            else
-                for idx, e in ipairs(rig.displays) do
-                    if not valid(e.actor) or not valid(e.component) then
-                        ok = false
-                        reject = ('display %d: actor=%s component=%s'):format(idx,
-                            tostring(valid(e.actor)), tostring(valid(e.component)))
-                        break
+                local reject = nil
+                if not ok then
+                    reject = 'no usable displays'
+                else
+                    for idx, e in ipairs(rig.displays) do
+                        -- Cross-verb proxies go stale (IsValid true but GetMaterial
+                        -- raises and GetActorLocation reads 0,0,0 — run 365f33d):
+                        -- re-resolve a fresh proxy from the stored name before
+                        -- trusting the bundle.
+                        local fresh = e.name and C.try(function() return StaticFindObject(e.name) end) or nil
+                        if valid(fresh) then
+                            e.actor = fresh
+                            e.component = C.try(function() return fresh.StaticMeshComponent end)
+                        else
+                            -- Only resolved proxies are trusted: held cross-verb
+                            -- proxies pass IsValid yet raise on GetMaterial and read
+                            -- 0,0,0 locations (run 365f33d).
+                            ok = false
+                            reject = ('display %d: unresolved name'):format(idx)
+                            break
+                        end
                     end
                 end
-            end
             -- Record why a bundle was discarded: cross-verb proxy staleness and
             -- genuine death look identical otherwise.
             if not ok then H.lastPop = { poolN = #POOLED.rigs + 1, reject = reject } end
@@ -828,6 +845,8 @@ function M.new(options)
             return false
         end
         local rig = { frame = slot.frame, displays = {}, light = nil, capture = nil }
+        rig.captureName = C.try(function() return slot.captureActor and slot.captureActor:GetFullName() end)
+        rig.lightName = C.try(function() return slot.displayLight and slot.displayLight:GetFullName() end)
         for _, entry in ipairs(aliveDisplays) do
             poolHide(entry.actor)
             rig.displays[#rig.displays + 1] = entry
@@ -965,7 +984,7 @@ function M.new(options)
                 lightLoc = fmtVec(fr.lightLoc),
                 captureScene = callProbe(slot.capture, 'CaptureScene'),
                 rtUpdate = callProbe(slot.renderTarget, 'UpdateResource'),
-                registered = tostring(C.try(function() return entry.registered end)),
+                registered = tostring(C.try(function() return comp:IsRegistered() end)),
                 displayBox = (valid(box) and valid(box.Min) and valid(box.Max))
                     and (fmtVec(box.Min)..'..'..fmtVec(box.Max)) or 'unavailable',
                 ownerLoc = fmtVec(ownerLoc),
