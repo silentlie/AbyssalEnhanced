@@ -21,7 +21,7 @@ jobs:
     runs-on: [self-hosted, Windows, X64, homelab, ue574, warp]
     timeout-minutes: 30
     env:
-      ALE_EXPECTED_CANDIDATE: d6b3d84531dac1a5a868aac293da62a425928f7d
+      ALE_EXPECTED_CANDIDATE: 8f0ed97d9a9476c8442ea4bb9bfaafba1c9bf4d2
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

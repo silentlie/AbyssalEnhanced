@@ -21,7 +21,7 @@ if ciOut and ciOut~='' then
     -- UMG panel displaying the slot's dedicated native render target, and the
     -- target itself, so phase B proves the dedicated target survives selection.
     local shotsRoot,shotsTarget=nil,nil
-    local function buildShotPanel(pc,target,label)
+    local function buildShotPanel(pc,target,label,mid)
         local V=require('ale_widgets')
         local Theme=require('ale_theme')
         local lib=V.find('Default__WidgetBlueprintLibrary')
@@ -35,16 +35,24 @@ if ciOut and ciOut~='' then
         V.place(s,V.text(s,'Private 3D preview | dedicated native capture | CI evidence',Theme.accent,22),0.07,0.07,0.93,0.13)
         local img=V.create(s,'Image')
         -- Bind the slot's DEDICATED render target (never the game's shared
-        -- RT_ShowItem) to the image: production SetBrushFromTexture path first,
-        -- explicit Slate brush resource second. No other display path is used.
+        -- RT_ShowItem) to the image. This engine renders a raw render target
+        -- straight on a brush as flat black, so the slot's transient dynamic
+        -- material (which samples the target) is preferred; the production
+        -- SetBrushFromTexture path and explicit Slate brush resource remain as
+        -- fallbacks. No other display path is used.
         local display=nil
-        if pcall(function() img:SetBrushFromTexture(target) end) then display='SetBrushFromTexture' end
-        if not display and pcall(function()
+        if mid and C.valid(mid) and pcall(function() img:SetBrushFromMaterial(mid) end) then
+            display='SetBrushFromMaterial(mid)'
+        elseif pcall(function() img:SetBrushFromTexture(target) end) then
+            display='SetBrushFromTexture'
+        elseif pcall(function()
             local brush=img.Brush
             brush.ResourceObject=target
             brush.DrawAs=3 -- ESlateBrushDrawType.Image
             img:SetBrush(brush)
-        end) then display='brush.ResourceObject' end
+        end) then
+            display='brush.ResourceObject'
+        end
         assert(display,'dedicated render target could not bind to a UMG image')
         V.place(s,img,0.32,0.19,0.68,0.62)
         V.place(s,V.text(s,label,Theme.text,16),0.07,0.66,0.93,0.73)
@@ -465,11 +473,12 @@ if ciOut and ciOut~='' then
                             local target=P.nativeTarget('ci-shots')
                             assert(target,'slot has no dedicated native render target')
                             local label='specimen A: '..tostring(nameOf(a))
-                            shotsRoot=buildShotPanel(pc,target,label)
+                            local root,bind=buildShotPanel(pc,target,label,P.previewMaterial('ci-shots'))
+                            shotsRoot=root
                             shotsTarget=target
                             local targetName=C.try(function() return target:GetFullName() end) or tostring(target)
                             return {schema=1,phase='a',specimen={gem=nameOf(a),color=colourOf(a)},
-                                hostRendered=true,display='panel',renderDisplay=cmd.display,target=targetName,diagnostic=diagnostic}
+                                hostRendered=true,display='panel',binding=bind,renderDisplay=cmd.display,target=targetName,diagnostic=diagnostic}
                         elseif n==731 then
                             -- Phase B: selection change; specimen B through the SAME
                             -- dedicated camera and render target.
