@@ -20,7 +20,7 @@ Fixture directories (each contains a complete legitimate SaveGames directory):
 | 2 | C:\UnrealCI\Fixtures\Workshop-L2\SaveGames |
 | 3 | C:\UnrealCI\Fixtures\Workshop-L3\SaveGames |
 
-Licence 1 is the existing baseline; only this fixture can be bootstrapped from the dedicated CI profile. Prepare 2 and 3 by playing or copying appropriate authorised test saves to these folders with the game closed. No invented or silently edited licence values. The observer must confirm the actual in-game licence matches the requested fixture before testing. The push trigger selects licence 1. The workflow dispatch input can select another licence once its fixture exists and the workflow is available for dispatch on the default branch. Missing fixtures fail before touching the original saves.
+Licence 1 is the existing baseline; only this fixture can be bootstrapped from the dedicated CI profile. Prepare 2 and 3 by playing or copying appropriate authorised test saves to these folders with the game closed. No invented or silently edited licence values. The observer must confirm the actual in-game licence matches the requested fixture before testing. Push runs the full sequential regression (licences 1-3); a `workflow_dispatch` of the gameplay workflow takes a `licences` input (comma-separated subset of 1-3, e.g. `1`) so debugging one licence costs ~10 min instead of ~45 — an empty input (push, or dispatch default) runs all three. Missing fixtures fail before touching the original saves.
 
 ## Item preview feasibility experiment
 
