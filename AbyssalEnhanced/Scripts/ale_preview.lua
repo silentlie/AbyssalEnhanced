@@ -63,9 +63,12 @@ function M.new(limits)
             -- Selection change: a re-claim swaps the specimen but keeps the
             -- slot's dedicated camera and render target (never reallocated).
             if specimen~=nil then s.specimen=specimen end
-            if s.state=='unavailable' then
-                local ok=attemptNative(id,s)
-                if ok then s.state='ready' end
+            -- A released slot's native resources were freed with the pipeline
+            -- slot; re-claim recreates them while a host is attached.
+            if s.state=='unavailable' or (s.state=='empty' and host) then
+                local ok,err=attemptNative(id,s)
+                if ok then s.state='ready'
+                else s.state='unavailable'; s.reason=err end
             elseif s.state~='ready' then
                 s.state='ready'
             end
@@ -98,7 +101,15 @@ function M.new(limits)
     function P.release(id)
         local s=slots[id]
         if not s then return nil,'missing_slot' end
-        s.state='empty'; s.source=nil; s.reason=nil
+        -- Free the slot's dedicated native resources with the pipeline slot so
+        -- preview geometry never leaks into the world; a re-claim recreates
+        -- them. A raising host is recorded, never swallowed silently.
+        local ferr=nil
+        if host and type(host.release)=='function' then
+            local pok,e=pcall(function() host.release(id) end)
+            if not pok then ferr=tostring(e) end
+        end
+        s.state='empty'; s.source=nil; s.reason=ferr
         return true
     end
     function P.invalidate(id,reason)
@@ -246,9 +257,25 @@ function M.new(limits)
         return true
     end
     function P.status()
-        return {slots=#order,ready=count('ready'),locked=count('locked'),empty=count('empty'),unmatched=count('unmatched'),unavailable=count('unavailable'),dropped=dropped,maxSlots=maxSlots,hostAttached=host~=nil}
+        local nativeLive=nil
+        if host and type(host.stats)=='function' then
+            nativeLive=C.try(function() return host.stats().live end)
+        end
+        return {slots=#order,ready=count('ready'),locked=count('locked'),empty=count('empty'),unmatched=count('unmatched'),unavailable=count('unavailable'),dropped=dropped,maxSlots=maxSlots,hostAttached=host~=nil,nativeLive=nativeLive}
+    end
+    -- The attached native host (nil when detached); CI cleanup evidence reads
+    -- its live-slot counter to prove released resources left the world.
+    function P.host()
+        return host
     end
     function P.reset()
+        -- Free every slot's dedicated native resources before detaching, so a
+        -- reset never leaks preview geometry into the world.
+        if host then
+            for _,id in ipairs(order) do
+                pcall(function() host.release(id) end)
+            end
+        end
         slots={}; order=C.array(); dropped=0; host=nil
     end
     return P

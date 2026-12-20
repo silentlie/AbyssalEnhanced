@@ -34,10 +34,11 @@ local MESH_ACTOR_CLASS = '/Script/Engine.StaticMeshActor'
 local MESH_COMPONENT_CLASS = '/Script/Engine.StaticMeshComponent'
 -- Display offsets from the fixed capture camera. This engine surfaces
 -- SetActorLocation as a non-callable TrivialObject, so the dedicated camera
--- cannot be moved; the specimen geometry is brought to the camera instead.
--- Offsets along every axis cover any capture facing direction, and several
--- distances along each axis cover any native mesh scale; only the offsets
--- actually in view ever contribute pixels.
+-- cannot be moved after spawn; it is spawned at a per-slot vantage instead,
+-- and the specimen geometry is brought around that vantage. Offsets along
+-- every axis cover any capture facing direction, and several distances along
+-- each axis cover any native mesh scale; only the offsets actually in view
+-- ever contribute pixels.
 local DISPLAY_OFFSETS = {
     { X = 16, Y = 0, Z = 0 },
     { X = -16, Y = 0, Z = 0 },
@@ -52,6 +53,28 @@ local DISPLAY_OFFSETS = {
     { X = 0, Y = 0, Z = 16 },
     { X = 0, Y = 0, Z = -16 }
 }
+
+-- Capture isolation: every slot owns a distinct angular sector of a ring
+-- around the world origin, so one slot's capture can never see another
+-- slot's specimen. Deterministic from the slot id; the radius keeps sectors
+-- disjoint beyond the spray extent. Camera placement is spawn-time only
+-- (SetActorLocation is a TrivialObject on this engine).
+local ANCHOR_RADIUS = 1024
+local VANTAGE_OFFSET = { X = -192, Y = 0, Z = 64 }
+local function rotateXZ(v, angle)
+    local c, s = math.cos(angle), math.sin(angle)
+    return { X = v.X * c - v.Y * s, Y = v.X * s + v.Y * c, Z = v.Z }
+end
+local function slotFrame(id)
+    local h = 0
+    for i = 1, #id do h = (h * 31 + id:byte(i)) % 4096 end
+    -- Multiply-spread so near-identical slot ids still get far-apart sectors.
+    local angle = (h * 137 % 360) * math.pi / 180
+    local anchor = { X = math.cos(angle) * ANCHOR_RADIUS, Y = math.sin(angle) * ANCHOR_RADIUS, Z = 64 }
+    local moved = rotateXZ(VANTAGE_OFFSET, angle)
+    local vantage = { X = anchor.X + moved.X, Y = anchor.Y + moved.Y, Z = anchor.Z + moved.Z }
+    return { anchor = anchor, angle = angle, vantage = vantage }
+end
 
 -- Display path for the capture: this engine renders a raw render target bound
 -- directly to a UMG image as flat black. The game's own item preview displays
@@ -214,18 +237,22 @@ function M.new(options)
     end
 
     -- Spawn a dedicated capture actor (mod-owned) for the slot. Never reuses a
-    -- game-owned actor; the capture is a fresh SceneCapture2D we own.
-    local function createCapture()
+    -- game-owned actor; the capture is a fresh SceneCapture2D we own, spawned at
+    -- the slot's own vantage facing its own display cluster (the camera cannot
+    -- be moved after spawn on this engine).
+    local function createCapture(id)
         local world = resolveContext(options)
         if not valid(world) or not hasMethod(world, 'SpawnActor') then return nil, 'world unavailable for capture' end
         -- SpawnActor expects a UClass; resolve the class path first (mirrors
         -- attachCapture), falling back to the raw path if resolution fails.
         local cls = findObject(CAPTURE_ACTOR_CLASS) or CAPTURE_ACTOR_CLASS
+        local frame = slotFrame(id)
         local actor, err = try(function()
-            return world:SpawnActor(cls, { X = 0, Y = 0, Z = 0 }, { Pitch = 0, Yaw = 0, Roll = 0 })
+            return world:SpawnActor(cls, frame.vantage,
+                { Pitch = 0, Yaw = math.deg(frame.angle), Roll = 0 })
         end)
         if not valid(actor) then return nil, err or 'capture actor spawn failed' end
-        return actor
+        return actor, frame
     end
 
     -- Bind the slot's dedicated render target to the capture component. An
@@ -280,11 +307,16 @@ function M.new(options)
         if not valid(compClass) then return nil, 'static mesh component class unavailable' end
         local actors = C.array()
         local firstErr = nil
+        local frame = slot.frame
         for _, offset in ipairs(DISPLAY_OFFSETS) do
+            -- Every display actor sits around the slot's own anchor, rotated
+            -- with the capture vantage, so concurrent slots never share a
+            -- capture volume (capture isolation).
+            local placed = rotateXZ(offset, frame.angle)
+            local loc = { X = frame.anchor.X + placed.X, Y = frame.anchor.Y + placed.Y, Z = frame.anchor.Z + placed.Z }
             local actor, err = try(function()
-                return world:SpawnActor(actorClass,
-                    { X = offset.X, Y = offset.Y, Z = offset.Z },
-                    { Pitch = 0, Yaw = 0, Roll = 0 })
+                return world:SpawnActor(actorClass, loc,
+                    { Pitch = 0, Yaw = math.deg(frame.angle), Roll = 0 })
             end)
             if not valid(actor) then
                 firstErr = firstErr or ('display spawn failed: ' .. tostring(err))
@@ -319,8 +351,11 @@ function M.new(options)
         -- display cluster makes the specimen silhouette readable in captures.
         local lightCls = findObject(POINT_LIGHT_CLASS) or loadAsset(POINT_LIGHT_CLASS)
         if valid(lightCls) then
+            local lit = rotateXZ({ X = 48, Y = 0, Z = 48 }, frame.angle)
             local light = try(function()
-                return world:SpawnActor(lightCls, { X = 48, Y = 0, Z = 48 }, { Pitch = 0, Yaw = 0, Roll = 0 })
+                return world:SpawnActor(lightCls,
+                    { X = frame.anchor.X + lit.X, Y = frame.anchor.Y + lit.Y, Z = frame.anchor.Z + lit.Z },
+                    { Pitch = 0, Yaw = math.deg(frame.angle), Roll = 0 })
             end)
             if valid(light) then slot.displayLight = light end
         end
@@ -359,16 +394,16 @@ function M.new(options)
         if H.slots[id] then return true end
         local rt, rtErr = createTarget()
         if not rt then H.degraded = H.degraded + 1; return nil, rtErr end
-        local actor, actorErr = createCapture()
+        local actor, frame = createCapture(id)
         if not valid(actor) then
             -- Release the orphaned target before degrading; never leak native resources.
             H.degraded = H.degraded + 1
-            return nil, actorErr
+            return nil, frame
         end
         local comp, source = attachCapture(actor, rt)
         if not valid(comp) then H.degraded = H.degraded + 1; return nil, source end
         H.slots[id] = { renderTarget = rt, captureActor = actor, capture = comp,
-                        captureSource = source, specimen = nil }
+                        captureSource = source, specimen = nil, frame = frame }
         -- Display material for the bound image widget. A failure here degrades
         -- only the display path (the caller falls back to a direct texture
         -- binding); the capture itself is unaffected.
@@ -498,18 +533,32 @@ function M.new(options)
         end
         -- Placement diagnostics: bounding box and owner position tell whether
         -- the specimen sits inside the capture frustum at all, so a missing
-        -- silhouette is explained instead of guessed at.
+        -- silhouette is explained instead of guessed at. GetActorLocation can
+        -- be a non-callable TrivialObject here; the K2 surface is the fallback
+        -- and the spawn frame travels with the report either way.
         local function fmtVec(v)
-            if not valid(v) then return 'nil' end
+            if v == nil or v == false then return 'nil' end
             return string.format('%.0f,%.0f,%.0f', v.X or 0, v.Y or 0, v.Z or 0)
         end
         local box = C.try(function() return comp:GetBoundingBox() end)
         local ownerLoc = C.try(function() return entry.actor:GetActorLocation() end)
+        if not valid(ownerLoc) then
+            ownerLoc = C.try(function()
+                if hasMethod(entry.actor, 'K2_GetActorLocation') then
+                    return entry.actor:K2_GetActorLocation()
+                end
+                return nil
+            end)
+        end
+        local frame = slot.frame or {}
         return {mesh = name(mesh), material = name(C.try(function() return comp:GetMaterial(0) end)),
                 actors = #slot.displayActors, meshActors = stuck,
                 displayBox = (valid(box) and valid(box.Min) and valid(box.Max))
                     and (fmtVec(box.Min)..'..'..fmtVec(box.Max)) or 'unavailable',
                 ownerLoc = fmtVec(ownerLoc),
+                anchor = frame.anchor and fmtVec(frame.anchor) or 'nil',
+                vantage = frame.vantage and fmtVec(frame.vantage) or 'nil',
+                yaw = frame.angle and string.format('%.1f', math.deg(frame.angle)) or 'nil',
                 light = slot.displayLight and 'present' or 'absent',
                 meshProbe = {prop = probe(function() return comp.StaticMesh end),
                              fn = probe(function() return comp:GetStaticMesh() end)}}

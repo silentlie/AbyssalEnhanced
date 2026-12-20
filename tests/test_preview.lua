@@ -102,4 +102,35 @@ assert(P.default()==P.default())
 assert(C.json(P.default().status()):find('"slots":'))
 assert(C.json(P.default().render('x')):find('missing_slot'))
 
+-- Native cleanup contract: release frees the host's slot resources, a re-claim
+-- recreates them, and reset releases every slot before detaching the host.
+local live={}
+local released=C.array()
+local cl=P.new({maxSlots=2})
+assert(cl.attach({create_preview=function(id) live[id]=true; return true end,
+                  release=function(id) live[id]=nil; released[#released+1]=id end,
+                  stats=function() local n=0 for _ in pairs(live) do n=n+1 end return {live=n} end})==true)
+assert(cl.claim('c1','src')==true and live['c1'])
+assert(cl.status().nativeLive==1)
+assert(cl.release('c1')==true and released[1]=='c1' and not live['c1'])
+assert(cl.render('c1').reason=='empty')
+assert(cl.claim('c1','src2')==true and live['c1'], 're-claim did not recreate native resources')
+assert(cl.status().nativeLive==1)
+local rr=P.new({maxSlots=3})
+local rel=C.array()
+local rl={a=true,b=true}
+assert(rr.attach({create_preview=function(id) rl[id]=true; return true end,
+                  release=function(id) rl[id]=nil; rel[#rel+1]=id end})==true)
+assert(rr.claim('r1','x')==true and rr.claim('r2','y')==true)
+rr.reset()
+assert(#rel==2 and rel[1]=='r1' and rel[2]=='r2' and rr.status().hostAttached==false)
+assert(rr.status().nativeLive==nil)
+-- A raising host release is recorded on the slot, never swallowed.
+local rb2=P.new({maxSlots=2})
+assert(rb2.attach({create_preview=function() return true end,
+                   release=function() error('release boom') end})==true)
+assert(rb2.claim('z1','src')==true)
+assert(rb2.release('z1')==true)
+assert(rb2.render('z1').detail:find('release boom'), 'release failure not recorded: '..tostring(rb2.render('z1').detail))
+
 print('Private preview pipeline isolation, budget and degradation tests passed')

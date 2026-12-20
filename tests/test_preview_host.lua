@@ -49,11 +49,19 @@ local function makeMeshComp()
     return comp
 end
 -- Spawned actors OWN their root component (as the real engine does); the host
--- prefers the owned component over a runtime-added duplicate.
-local function meshActorStub()
+-- prefers the owned component over a runtime-added duplicate. The spawn
+-- location is kept so placement read-back can be proven.
+local function meshActorStub(loc)
     return stub('StaticMeshActor', {
         StaticMeshComponent = makeMeshComp(),
-        AddComponentByClass = function(self, cls, a, loc, d) return makeMeshComp() end,
+        AddComponentByClass = function(self, cls, a, loc2, d) return makeMeshComp() end,
+        -- The engine reflects positions as IsValid-carrying vectors; mirror that
+        -- so placement read-back is proven in pure Lua too.
+        GetActorLocation = function(self)
+            local v = { X = loc and loc.X or 0, Y = loc and loc.Y or 0, Z = loc and loc.Z or 0 }
+            v.IsValid = function() return true end
+            return v
+        end,
         K2_DestroyActor = function() displayDestroyed = displayDestroyed + 1 end
     })
 end
@@ -72,7 +80,7 @@ local function makeCaptureComp()
 end
 local world = stub('World', {
     SpawnActor = function(_, class, loc, rot)
-        if class == meshActorClass then return meshActorStub() end
+        if class == meshActorClass then return meshActorStub(loc) end
         local actor = stub('SceneCapture2D', {
             SceneCaptureComponent2D = makeCaptureComp(),
             AddComponentByClass = function(self, cls, a, b, c) return makeCaptureComp() end,
@@ -304,5 +312,47 @@ FName = savedFName
 local h8 = Host.new()
 assert(h8.create_preview('slot-g') == true and h8.material('slot-g') ~= nil,
        'display material must build when FName is present')
+
+-- 9. Capture isolation and camera positioning: each slot spawns its capture at
+-- its own vantage facing its own cluster, and concurrent slots never share a
+-- capture volume. Placement travels with the bindings read-back.
+local spawnLog = {}
+local baseSpawn = world.SpawnActor
+world.SpawnActor = function(_, class, loc, rot)
+    spawnLog[#spawnLog + 1] = { class = class, loc = loc, rot = rot }
+    return baseSpawn(_, class, loc, rot)
+end
+local iso1 = Host.new()
+assert(iso1.create_preview('iso-a') == true)
+assert(iso1.render3d({ slot = 'iso-a', specimen = { gem = 'Amethyst' } }) == true)
+local iso2 = Host.new()
+assert(iso2.create_preview('iso-b') == true)
+assert(iso2.render3d({ slot = 'iso-b', specimen = { gem = 'Ruby' } }) == true)
+-- Spawn order: capture A, display A x12, capture B, display B x12.
+assert(spawnLog[1].class ~= meshActorClass and spawnLog[14].class ~= meshActorClass,
+       'capture actors not spawned first per slot')
+for _, i in ipairs({ 1, 14 }) do
+    local l = spawnLog[i].loc
+    assert(l.X ~= 0 or l.Y ~= 0 or l.Z ~= 0, 'capture parked at the world origin (slot '..i..')')
+end
+local function dist(a, b)
+    return math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2)
+end
+local minSep = math.huge
+for i = 2, 13 do
+    for j = 15, 26 do
+        local d = dist(spawnLog[i].loc, spawnLog[j].loc)
+        if d < minSep then minSep = d end
+    end
+end
+assert(minSep > 512, 'concurrent slots share a capture volume: separation '..tostring(minSep))
+for i = 2, 13 do
+    assert(dist(spawnLog[i].loc, { X = 0, Y = 0, Z = 0 }) > 700,
+           'display geometry left at the world origin cluster')
+end
+local ba = iso1.bindings('iso-a')
+assert(ba and ba.anchor ~= 'nil' and ba.vantage ~= 'nil' and ba.yaw ~= 'nil',
+       'placement frame missing from bindings read-back')
+assert(ba.ownerLoc ~= 'nil', 'owner location read-back missing')
 
 print('Native render host contract, degradation, specimen-specific rendering and pipeline integration passed')
