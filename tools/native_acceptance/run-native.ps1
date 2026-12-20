@@ -773,7 +773,7 @@ public static class ALEWin {
     $shotsA=Invoke-PreviewCommand 730 'previewshots'
     if($shotsA.phase -ne 'a' -or $shotsA.hostRendered -ne $true){throw "Preview shot phase A incomplete: $($shotsA | ConvertTo-Json -Compress -Depth 6)"}
     if(!$shotsA.target){throw 'Phase A did not expose a dedicated native render target'}
-    Write-Host "Preview shot A: specimen=$($shotsA.specimen.gem) target=$($shotsA.target)"
+    Write-Host "Preview shot A: specimen=$($shotsA.specimen.gem) target=$($shotsA.target) display=$(if($shotsA.renderDisplay){$shotsA.renderDisplay.actors.ToString()+' actors, '+$shotsA.renderDisplay.bound.ToString()+' bound'}else{'none'})"
     Start-Sleep -Seconds 5
     Shot 'preview-native-a'
     $shotsB=Invoke-PreviewCommand 731 'previewshots'

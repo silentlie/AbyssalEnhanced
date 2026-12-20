@@ -320,29 +320,33 @@ if ciOut and ciOut~='' then
                             return nil,(e or 'unknown') end)
                         -- Exercise the FULL host chain (create -> render3d) on a
                         -- throwaway host and carry the exact degradation reason,
-                        -- placement state and tint capability, so a phase-A assert
-                        -- failure is never generic.
+                        -- display state and binding read-back, so a phase-A assert
+                        -- failure is never generic. Uses a real catalogue mineral so
+                        -- the specimen material resolves and the display path runs.
                         probe('hostRender3d',function()
                             local Host=require('ale_preview_host')
                             local H=Host.new()
                             local v,e=H.create_preview('ci-diag2')
                             if v==nil then return nil,('create:'..tostring(e)) end
-                            local rv,re=H.render3d({slot='ci-diag2',
+                            local cat=R.catalogue()
+                            local minerals=(cat and cat.minerals) or {}
+                            local diagGem=(minerals[1] and (minerals[1].MineralName or minerals[1].name or minerals[1].id)) or 'Cidiag'
+                            local rcmd={slot='ci-diag2',
                                 camera={position={x=0,y=0,z=4},target={x=0,y=0,z=0}},
-                                specimen={gem='Cidiag',color={R=1,G=0,B=0}}})
+                                specimen={gem=diagGem,color={R=1,G=0,B=0}}}
+                            local rv,re=H.render3d(rcmd)
                             local out={}
+                            out.specimen=tostring(diagGem)
                             out.render=(rv~=nil) and 'ok' or ('fail:'..tostring(re))
+                            out.display=rcmd.display and C.json(rcmd.display) or 'none'
                             local slot=H.slots and H.slots['ci-diag2']
                             if slot then
-                                out.placement=slot.placementError or 'none'
+                                out.displayActors=slot.displayActors and #slot.displayActors or 0
+                                out.displayError=slot.displayError or 'none'
                                 local capt=slot.capture
                                 local cok,cm=pcall(function() return capt and capt.CaptureScene end)
                                 out.captureScene=cok and (cm~=nil and 'present' or 'absent') or 'indexError'
                                 local rt=slot.renderTarget
-                                local scok,sc=pcall(function() return rt and rt.SetClearColor end)
-                                out.setClearColor=scok and type(sc) or 'indexError'
-                                local cck,cc=pcall(function() return rt and rt.ClearColor end)
-                                out.clearColorProp=cck and type(cc) or 'indexError'
                                 -- Binding read-back: did the TextureTarget property
                                 -- write in attachCapture actually take? A silent
                                 -- no-op would leave CaptureScene rendering to nothing.
@@ -353,37 +357,43 @@ if ciOut and ciOut~='' then
                                     local n2=C.try(function() return rt and rt:GetFullName() end)
                                     out.targetMatchesRt= (n1~=nil and n1==n2) and 'same' or 'different'
                                 end
-                                -- Direct SetClearColor call: callable vs TrivialObject.
-                                local tok,terr=pcall(function() return rt:SetClearColor({R=1,G=0,B=0,A=1}) end)
-                                out.setClearColorCall= tok and 'ok' or ('error:'..tostring(terr))
-                                -- ClearColor read-back after render3d's tint attempt.
-                                local rok,rc=pcall(function() return rt.ClearColor end)
-                                out.clearColorRead= rok and (rc~=nil and type(rc) or 'nil') or 'error'
-                                if rok and rc~=nil then
-                                    local okR,rR=pcall(function() return rc.R end)
-                                    out.clearColorR= okR and tostring(rR) or 'unreadable'
-                                end
-                                -- Direct property write + read-back: does it stick?
-                                local wok=pcall(function() rt.ClearColor={R=0,G=1,B=0,A=1}; return true end)
-                                out.clearColorWrite= wok and 'ok' or 'error'
-                                local rok2,rc2=pcall(function() return rt.ClearColor end)
-                                out.clearColorAfterWrite= rok2 and (rc2~=nil and type(rc2) or 'nil') or 'error'
-                                if rok2 and rc2~=nil then
-                                    local okG,rG=pcall(function() return rc2.G end)
-                                    out.clearColorG= okG and tostring(rG) or 'unreadable'
-                                end
-                                -- Placement surface: which movement mechanisms exist?
-                                local aok,aa=pcall(function() return slot.captureActor and slot.captureActor.SetActorLocation end)
-                                out.setActorLocationType= aok and (aa~=nil and type(aa) or 'nil') or 'error'
-                                local rck,rc3=pcall(function() return slot.captureActor and slot.captureActor.RootComponent end)
-                                out.rootComponent= rck and (rc3~=nil and type(rc3) or 'nil') or 'error'
-                                local skok,sk=pcall(function() return capt and capt.K2_SetRelativeLocation end)
-                                out.setRelativeLocationType= skok and (sk~=nil and type(sk) or 'nil') or 'error'
                             end
                             local st=H.stats()
                             out.stats='created='..st.created..',rendered='..st.rendered..',degraded='..st.degraded
                             pcall(function() H.release('ci-diag2') end)
                             return C.json(out)
+                        end)
+                        -- Display geometry surface: can the mod spawn its own
+                        -- specimen mesh actor, bind the mineral's material instance
+                        -- and read the binding back? Destroyed best-effort after.
+                        probe('displaySpawn',function()
+                            local cat=R.catalogue()
+                            local minerals=(cat and cat.minerals) or {}
+                            local n=(minerals[1] and (minerals[1].MineralName or minerals[1].name or minerals[1].id)) or nil
+                            if not n then return nil,'no catalogue mineral to display' end
+                            local w=probeWorld()
+                            if not C.valid(w) then return nil,'no world' end
+                            local actorCls=StaticFindObject('/Script/Engine.StaticMeshActor')
+                            local compCls=StaticFindObject('/Script/Engine.StaticMeshComponent')
+                            local mesh=StaticFindObject('/Game/AGCMC/OreAndGem/Meshes/Cuts/SM_Cut_RoundBrilliant.SM_Cut_RoundBrilliant')
+                            local base='MI_'..tostring(n)
+                            local mat=StaticFindObject('/Game/AGCMC/OreAndGem/Material/'..base..'.'..base)
+                            local missing={}
+                            if not C.valid(actorCls) then missing[#missing+1]='actorClass' end
+                            if not C.valid(compCls) then missing[#missing+1]='compClass' end
+                            if not C.valid(mesh) then missing[#missing+1]='mesh' end
+                            if not C.valid(mat) then missing[#missing+1]='material' end
+                            if #missing>0 then return nil,table.concat(missing,',')..' unresolved for '..tostring(n) end
+                            local actor,ae=pcall(function() return w:SpawnActor(actorCls,{X=16,Y=0,Z=0},{Pitch=0,Yaw=0,Roll=0}) end)
+                            if not C.valid(actor) then return nil,'spawn:'..tostring(ae) end
+                            local comp,ce=pcall(function() return actor:AddComponentByClass(compCls,false,{X=0,Y=0,Z=0},true) end)
+                            if not C.valid(comp) then return nil,'component:'..tostring(ce) end
+                            local se,sse=pcall(function() comp:SetStaticMesh(mesh); comp:SetMaterial(0,mat); return true end)
+                            if not se then return nil,'bind:'..tostring(sse) end
+                            local rm=pcall(function() return comp:GetMaterial(0) end)
+                            local bound= rm and (C.valid(rm) and tostring(rm:GetFullName()) or 'nil') or 'readError'
+                            pcall(function() actor:K2_DestroyActor() end)
+                            return 'spawned,bound='..bound
                         end)
                         -- Mesh-capture viability: does a per-specimen gem material
                         -- (MI_<MineralName>) actually exist for the preview specimens,
@@ -449,7 +459,7 @@ if ciOut and ciOut~='' then
                             shotsTarget=target
                             local targetName=C.try(function() return target:GetFullName() end) or tostring(target)
                             return {schema=1,phase='a',specimen={gem=nameOf(a),color=colourOf(a)},
-                                hostRendered=true,display='panel',target=targetName,diagnostic=diagnostic}
+                                hostRendered=true,display='panel',renderDisplay=cmd.display,target=targetName,diagnostic=diagnostic}
                         elseif n==731 then
                             -- Phase B: selection change; specimen B through the SAME
                             -- dedicated camera and render target.
@@ -463,7 +473,7 @@ if ciOut and ciOut~='' then
                             assert(target==shotsTarget,'selection change replaced the dedicated render target')
                             local targetName=C.try(function() return target:GetFullName() end) or tostring(target)
                             return {schema=1,phase='b',specimen={gem=nameOf(b),color=colourOf(b)},
-                                hostRendered=true,retained=true,target=targetName}
+                                hostRendered=true,retained=true,renderDisplay=cmd.display,target=targetName}
                         else
                             -- Cleanup: panel removed, every slot released.
                             if shotsRoot and C.valid(shotsRoot) then
