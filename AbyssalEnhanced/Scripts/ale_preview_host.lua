@@ -144,6 +144,26 @@ end
 -- while every read surface is blind (the ControlRotation precedent) still
 -- reports 'unproven' rather than being skipped.
 local DISPLAY_SCALE = 8
+-- Position an owned actor through the K2_ setter surface that proved for scale
+-- (run fa9390a: scale=k2). Spawn transform arguments may be ignored on this
+-- engine; the read-back names where the actor actually stands instead of
+-- assuming the spawn frame took.
+local function placeActor(actor, vec)
+    if not valid(actor) then return 'none', nil end
+    local function readback()
+        local r = C.try(function() return actor:K2_GetActorLocation() end)
+          or C.try(function() return actor:GetActorLocation() end)
+        return type(r) == 'table' and r or nil
+    end
+    for _, m in ipairs({ 'K2_SetActorLocation', 'SetActorLocation' }) do
+        if hasMethod(actor, m) then
+            try(function() actor[m](actor, vec, false) end)
+            local rb = readback()
+            if rb and math.abs((rb.X or 0) - (vec.X or 0)) < 1 then return 'k2', rb end
+        end
+    end
+    return 'inert', readback()
+end
 local function scaleActor(actor)
     if not valid(actor) then return 'none' end
     local vec = { X = DISPLAY_SCALE, Y = DISPLAY_SCALE, Z = DISPLAY_SCALE }
@@ -343,6 +363,12 @@ function M.new(options)
         -- cannot follow a "proven" facing. The display offsets already cover
         -- every azimuth around the vantage; the cluster is placed unrotated
         -- and whichever way the fixed camera looks, an offset answers it.
+        -- Position through the proven K2_ surface and read back: spawn
+        -- transform arguments may be ignored, and bindings must name where the
+        -- capture actually stands.
+        local placed, locRb = placeActor(actor, frame.vantage)
+        frame.capturePlacement = placed
+        frame.captureLoc = locRb
         return actor, frame
     end
 
@@ -450,7 +476,13 @@ function M.new(options)
                     { X = frame.anchor.X, Y = frame.anchor.Y, Z = frame.anchor.Z + 48 },
                     { Pitch = 0, Yaw = 0, Roll = 0 })
             end)
-            if valid(light) then slot.displayLight = light end
+            if valid(light) then
+                local lp, lrb = placeActor(light,
+                    { X = frame.anchor.X, Y = frame.anchor.Y, Z = frame.anchor.Z + 48 })
+                frame.lightPlacement = lp
+                frame.lightLoc = lrb
+                slot.displayLight = light
+            end
         end
         return #actors, nil
     end
@@ -879,10 +911,26 @@ function M.new(options)
         -- stayed hidden from the pool renders nothing at all.
         local hiddenRb = C.try(function() return entry.actor:IsHidden() end)
         if hiddenRb == nil then hiddenRb = C.try(function() return entry.actor.bHidden end) end
+        -- Call probes: a method that is present but a TrivialObject never runs,
+        -- so 'present' alone cannot prove the capture or the RT refresh happened.
+        local function callProbe(o, m)
+            if not (o ~= nil and hasMethod(o, m)) then return 'absent' end
+            local ok, e = pcall(function() return o[m](o) end)
+            if ok then return 'ok' end
+            if tostring(e):find('TrivialObject') then return 'trivial' end
+            return 'error:' .. tostring(e):sub(1, 60)
+        end
+        local fr = slot.frame or {}
         return {mesh = name(mesh), material = name(C.try(function() return comp:GetMaterial(0) end)),
                 actors = #slot.displayActors, meshActors = stuck,
                 scale = C.try(function() return entry.scale end) or 'none',
                 hidden = (hiddenRb == true and 'hidden') or (hiddenRb == false and 'visible') or tostring(hiddenRb),
+                capturePlacement = fr.capturePlacement or 'none',
+                captureLoc = fmtVec(fr.captureLoc),
+                lightPlacement = fr.lightPlacement or 'none',
+                lightLoc = fmtVec(fr.lightLoc),
+                captureScene = callProbe(slot.capture, 'CaptureScene'),
+                rtUpdate = callProbe(slot.renderTarget, 'UpdateResource'),
                 displayBox = (valid(box) and valid(box.Min) and valid(box.Max))
                     and (fmtVec(box.Min)..'..'..fmtVec(box.Max)) or 'unavailable',
                 ownerLoc = fmtVec(ownerLoc),

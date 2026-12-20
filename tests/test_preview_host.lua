@@ -104,6 +104,11 @@ local world = stub('World', {
             AddComponentByClass = function(self, cls, a, b, c) return makeCaptureComp() end,
             K2_DestroyActor = function() captureDestroyed = captureDestroyed + 1 end
         })
+        -- K2_ location surface behaves as on this build (scale=k2 proved it):
+        -- the write sticks and the read-back returns the stored position.
+        local capPos = nil
+        actor.K2_SetActorLocation = function(_, v) capPos = { X = v.X, Y = v.Y, Z = v.Z } end
+        actor.K2_GetActorLocation = function() return capPos end
         local dead = false
         actor.IsValid = function() return not dead end
         local kd = actor.K2_DestroyActor
@@ -415,6 +420,8 @@ assert(b10.facing ~= 'none', 'bindings lack facing evidence')
 local e10 = h10.slots['face-a'].displayActors[1]
 assert(e10.scale ~= 'none' and e10.actor.Scale3D and e10.actor.Scale3D.X == 8,
        'display rig not scaled for the silhouette floor: ' .. tostring(e10.scale))
+assert(b10.capturePlacement == 'k2' and b10.captureLoc ~= 'nil',
+       'capture placement not proven through the K2_ surface: ' .. tostring(b10.capturePlacement))
 h10.release('face-a')
 
 meshSpawns = {}
