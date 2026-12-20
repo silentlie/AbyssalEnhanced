@@ -34,14 +34,22 @@ local MESH_COMPONENT_CLASS = '/Script/Engine.StaticMeshComponent'
 -- Display offsets from the fixed capture camera. This engine surfaces
 -- SetActorLocation as a non-callable TrivialObject, so the dedicated camera
 -- cannot be moved; the specimen geometry is brought to the camera instead.
--- Several distances along the forward axis cover any native mesh scale and
--- the opposite-side offset covers the capture's facing direction; only the
--- offset actually in view ever contributes pixels.
+-- Offsets along every axis cover any capture facing direction, and several
+-- distances along each axis cover any native mesh scale; only the offsets
+-- actually in view ever contribute pixels.
 local DISPLAY_OFFSETS = {
     { X = 16, Y = 0, Z = 0 },
+    { X = -16, Y = 0, Z = 0 },
     { X = 64, Y = 0, Z = 0 },
+    { X = -64, Y = 0, Z = 0 },
     { X = 256, Y = 0, Z = 0 },
-    { X = -16, Y = 0, Z = 0 }
+    { X = -256, Y = 0, Z = 0 },
+    { X = 0, Y = 16, Z = 0 },
+    { X = 0, Y = -16, Z = 0 },
+    { X = 0, Y = 64, Z = 0 },
+    { X = 0, Y = -64, Z = 0 },
+    { X = 0, Y = 0, Z = 16 },
+    { X = 0, Y = 0, Z = -16 }
 }
 
 local function valid(o)
@@ -143,8 +151,11 @@ function M.new(options)
             -- CreateRenderTarget2D(WorldContextObject, Width, Height, Format,
             -- ClearColor, bAutoGenerateMipMaps, bSupportUAVs) -- 7 parameters; the
             -- trailing two booleans are required by this engine's UFunction.
+            -- Mipmaps are generated so the texture a UMG image binds stays live:
+            -- a mip-less render target displays as flat black even when the
+            -- capture has real content.
             return lib:CreateRenderTarget2D(ctx, H.width, H.height, TEXTURE_TARGET_FORMAT,
-                { R = 0, G = 0, B = 0, A = 1 }, false, false)
+                { R = 0, G = 0, B = 0, A = 1 }, true, false)
         end)
         if not valid(rt) then return nil, err or 'render target creation failed' end
         return rt
@@ -301,7 +312,19 @@ function M.new(options)
         end)
         if not ok then H.degraded = H.degraded + 1; return nil, err or 'native render failed' end
         H.rendered = H.rendered + 1
-        cmd.display = { actors = count, bound = applied }
+        -- Push the capture into the texture a UMG image binds: without an
+        -- explicit resource update a stale/mip-less render target displays flat
+        -- black even when the capture has real content. Best-effort; the
+        -- capability gap is recorded as evidence, never fatal to the render.
+        local updateState = 'absent'
+        if hasMethod(rt, 'UpdateResource') then
+            local uok, uerr = try(function()
+                rt:UpdateResource()
+                return true
+            end)
+            updateState = uok and 'ok' or ('error:' .. tostring(uerr))
+        end
+        cmd.display = { actors = count, bound = applied, updateResource = updateState }
         return true
     end
 

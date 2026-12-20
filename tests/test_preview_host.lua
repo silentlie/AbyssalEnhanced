@@ -17,7 +17,8 @@ local targets = {}
 local lib = stub('KismetRenderingLibrary', {
     CreateRenderTarget2D = function(_, ctx, w, h, fmt, clear, srgb)
         local rt = stub('TextureRenderTarget2D', {
-            SizeX = w, SizeY = h, ClearColor = clear
+            SizeX = w, SizeY = h, ClearColor = clear,
+            UpdateResource = function(self) self.updates = (self.updates or 0) + 1 end
         })
         targets[#targets + 1] = rt
         return rt
@@ -108,25 +109,27 @@ local cmd = { slot = 'slot-a', camera = { position = {x=0,y=0,z=4}, target = {x=
               specimen = { gem = 'Amethyst', color = { R = 0.5, G = 0.1, B = 0.9 } } }
 assert(h.render3d(cmd) == true, 'render3d failed')
 assert(captures[1].captured == 1, 'scene not captured')
-assert(#displayComps == 4, 'expected one display actor per offset, got ' .. #displayComps)
-for i = 1, 4 do
+assert(#displayComps == 12, 'expected one display actor per offset, got ' .. #displayComps)
+for i = 1, 12 do
     assert(displayComps[i].mesh == cutMesh, 'display mesh not bound on component ' .. i)
     assert(displayComps[i].material ~= nil
         and displayComps[i].material:GetFullName() == 'MI_Amethyst',
         'specimen material not bound on component ' .. i)
 end
-assert(cmd.display and cmd.display.actors == 4 and cmd.display.bound == 4,
+assert(cmd.display and cmd.display.actors == 12 and cmd.display.bound == 12,
        'display counters missing: ' .. tostring(cmd.display))
+assert(cmd.display.updateResource == 'ok' and targets[1].updates == 1,
+       'capture not pushed to the bound texture: ' .. tostring(cmd.display.updateResource))
 
 -- 3. Specimen-specific: a second slot renders a different specimen's material;
 -- a selection change re-binds the same display geometry in place (no respawn).
 assert(h.create_preview('slot-b') == true, 'second slot failed')
 assert(h.render3d({ slot = 'slot-b', specimen = { gem = 'Ruby' } }) == true)
-assert(#displayComps == 8, 'second slot must spawn its own display geometry')
-assert(displayComps[5].material:GetFullName() == 'MI_Ruby', 'slot-b not bound to Ruby')
+assert(#displayComps == 24, 'second slot must spawn its own display geometry')
+assert(displayComps[13].material:GetFullName() == 'MI_Ruby', 'slot-b not bound to Ruby')
 assert(displayComps[1].material:GetFullName() == 'MI_Amethyst', 'slot-a binding disturbed')
 assert(h.render3d({ slot = 'slot-a', specimen = { gem = 'Sapphire' } }) == true)
-assert(#displayComps == 8, 'selection change must not respawn display geometry')
+assert(#displayComps == 24, 'selection change must not respawn display geometry')
 assert(displayComps[1].material:GetFullName() == 'MI_Sapphire', 'selection change not re-bound')
 assert(captures[1].captured == 2 and captures[2].captured == 1, 'capture counts wrong')
 
@@ -200,10 +203,10 @@ assert(ok5 == nil and reason5:find('bind boom'),
 local destroyedBefore = displayDestroyed + captureDestroyed
 h.release('slot-b')
 h.release('slot-b')
-assert(displayDestroyed == 4, 'slot-b display actors not destroyed: ' .. displayDestroyed)
+assert(displayDestroyed == 12, 'slot-b display actors not destroyed: ' .. displayDestroyed)
 assert(captureDestroyed == 1, 'slot-b capture actor not destroyed: ' .. captureDestroyed)
 h.release('slot-a')
-assert(displayDestroyed == 8 and captureDestroyed == 2, 'release leaked or double-destroyed')
+assert(displayDestroyed == 24 and captureDestroyed == 2, 'release leaked or double-destroyed')
 assert(displayDestroyed + captureDestroyed > destroyedBefore, 'release made no progress')
 
 print('Native render host contract, degradation, specimen-specific rendering and pipeline integration passed')
