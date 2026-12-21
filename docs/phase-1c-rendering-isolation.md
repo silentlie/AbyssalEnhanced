@@ -34,26 +34,68 @@ Run order B, A, C, D; fresh game process per experiment; all other variables ide
 | B5 | always | enabled | disabled | full | [50825271458](https://github.com/silentlie/AbyssalEnhanced/actions/runs/50825271458) | failed: blind re-presses toggled the slowly-opening inventory closed; 6 probes, page never instantiated |
 | B6 | always | enabled | disabled | full | [50828484554](https://github.com/silentlie/AbyssalEnhanced/actions/runs/50828484554) | failed: 8 state-aware probes, transientPage=false throughout — every 350 ms tap missed (frame-starved input sampling) |
 | B7 | always | enabled | disabled | full | [50832462327](https://github.com/silentlie/AbyssalEnhanced/actions/runs/50832462327) | **SUCCESS** — first green always-on run; held keypress opened inventory on probe 1 (tick=558) |
-| A | toggle | enabled | disabled | full | [50835925542](https://github.com/silentlie/AbyssalEnhanced/actions/runs/50835925542) | pending |
-| C | always | disabled | disabled | full | pending | pending |
-| D | toggle | disabled | disabled | full | pending | pending |
+| A | toggle | enabled | disabled | full | [50835925542](https://github.com/silentlie/AbyssalEnhanced/actions/runs/50835925542) | **SUCCESS** — green; RT exports blank like B |
+| C | always | disabled | disabled | full | [50838124986](https://github.com/silentlie/AbyssalEnhanced/actions/runs/50838124986) | **SUCCESS** — green; RT exports NON-blank; materialBinding proven |
+| D | toggle | disabled | disabled | full | [50841168849](https://github.com/silentlie/AbyssalEnhanced/actions/runs/50841168849) | **SUCCESS** — green; RT exports NON-blank; materialBinding proven |
+| R | toggle (default) | enabled | enabled | full | [50849100740](https://github.com/silentlie/AbyssalEnhanced/actions/runs/50849100740) | **SUCCESS with fix** — 375 passed; RT exports non-blank (668 colours, 61061/65536 non-black); cycle 2 spawned exactly 1 capture; lifecycle clean |
 
-## Experiment B evidence (run 50832462327)
+## Regression with the fix (run 50849100740, shipped defaults)
 
-- Config honoured end-to-end: `state.json` and per-phase evidence read
-  `worldRendering=true`, `paused=false`, `poolingEnabled=true` at phases a/b/cleanup.
+- Config: world=toggle, pooling=enabled, pause=enabled, profile=full (defaults).
+- `preview-rt-a.png` / `preview-rt-b.png`: 256x256, 668 distinct colours,
+  61061/65536 non-black pixels — the capture-respawn fix restores rendered
+  pixels under pooling on (pre-fix pooled runs exported a single black colour).
+- Cycle 2: `rigSpawnsSpawned=1` (the single documented capture respawn),
+  `pooledFinal=1`, `liveFinal=0`, transient actors +1 vs baseline.
 - Verdicts: pipelineExecution=pass, materialBinding=unproven-probe-recorded,
   gemstoneGeometryVisibility=visible-readback, specimenDifferentiation=
-  unproven-blank-export, umgPresentation=panel-composited, resourceLifecycle=clean.
-- Comparison: `specimenVerdict=unproven-engine-limitation`, `rtExportsBlank=true`,
-  RT difference fraction 0.0; both RT exports 256x256, single colour, zero non-black
-  pixels despite world rendering on for the whole run.
-- Cycle 2: `rigSpawnsSpawned=0`, `pooledFinal=1`, `liveFinal=0` — pooling adoption
-  still bounded actor growth.
-- Conclusion: **world-rendering suppression is not what blanks the preview exports.**
-  The blank exports travel with the pooled/adoption path (phase A claims the rig
-  created by verb 720, whose capture proxy is stale across verbs), independent of
-  world rendering. Experiments C and D isolate that axis.
+  unproven-world-noise (RT difference fraction 0.0029, below the 2% floor),
+  umgPresentation=panel-composited, resourceLifecycle=clean.
+- Specimen differentiation stays unproven in every configuration tried, so the
+  static tinted-icon fallback remains the display per the standing constraint.
+
+## Matrix result: confirmed cause vs hypotheses
+
+Render-target measurements (256x256, both specimens):
+
+- A (toggle + pooling on): colors=1, nonblack 0/65536 — blank.
+- B7 (always + pooling on): colors=1, nonblack 0/65536 — blank.
+- C (always + pooling off): colors=887, nonblack 64981/65536 — rendered pixels.
+- D (toggle + pooling off): colors=877/839, nonblack ≈64.9k/65536 — rendered pixels.
+
+**Confirmed cause:** the pooled/adoption path reuses a SceneCaptureComponent2D
+held across verbs; CaptureScene against that held component no-ops, so every
+pooled claim exported a blank render target. This holds in BOTH world-rendering
+modes (A and B7 blank; C and D non-blank), so it is independent of world-render
+suppression. Fresh per-verb captures render non-blank pixels with proven
+material binds (`materialBinding=proven` in C and D).
+
+**Refuted hypothesis:** world-render suppression (the `Render-State 709/719`
+toggle) is not what blanks the previews — B7 and A are pixel-identical in
+outcome (blank), while C and D differ from both only by the pooling axis.
+
+**Still unproven (hypothesis, not confirmed):** specimen differentiation. With
+pooling off the two RT exports are near-identical (C: difference fraction 0.0;
+D: 0.009, below the 2% floor) — fresh captures show world-level content but do
+not isolate the gemstone silhouette. Live gemstone-specific rendering therefore
+remains unproven and the static tinted-icon fallback stays as the display, per
+the standing constraint.
+
+**Actor accounting under the fix:** pooling off spawns 14 actors per claim
+(cycle 2: rigSpawnsSpawned=14) because destroy surfaces are inert on this build.
+The implemented fix respawns exactly one capture actor per pooled claim while
+display roots and light stay adopted, bounding growth to +1 meshless actor per
+claim; the cycle-2 gate now enforces that bound instead of zero.
+
+## Smallest evidence-supported production fix (implemented)
+
+`ale_preview_host.lua` create_preview: when a pooled rig exists, skip the
+capture-adoption routes (resolved-component attach and held-proxy attach) and
+respawn the capture at the rig's frame for the claim; displays and light keep
+their name-resolved adoption. Rationale: only the capture is functionally stale
+across verbs (C/D prove fresh captures render; A/B7 prove held ones no-op).
+Offline contract tests updated to the new semantics (capture respawn per claim,
+displays/light reused); suite green (`run_ci.py preview`, EXIT=0).
 
 ## Confirmed findings (evidence-backed)
 
