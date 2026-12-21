@@ -987,6 +987,11 @@ public static class ALEWin {
         throw "Phase B material read-back missing and no probe reason recorded"
     }
     Write-Host "Preview shot B: specimen=$($shotsB.specimen.gem) retained=$($shotsB.retained) geometry=$($gb.mesh)+$($gb.material) box=$($gb.displayBox) at=$($gb.ownerLoc) light=$($gb.light) rtExport=$($shotsB.rtExport)"
+    # Phase 1D items 1-3: capture isolation evidence (known opaque test mesh,
+    # camera surfaces, show-only list). Evidence only; recorded reasons travel
+    # in ui-preview-750.json and Invoke-PreviewCommand throws on its error field.
+    $iso=Invoke-PreviewCommand 750 'captureisolation'
+    Write-Host "Capture isolation: rendered=$($iso.rendered) isolated=$($iso.isolated) export=$($iso.isolationExport) testMesh=$($iso.testMesh.spawned)/$($iso.testMesh.materialSurface)/$($iso.testMesh.readback)"
     $rcA=CapturePreview 'preview-native-a'
     Write-Host "Preview shot A captured with $($rcA.region) region colors, panel=$($rcA.panel)"
     $rcB=CapturePreview 'preview-native-b'
@@ -1138,6 +1143,14 @@ public static class ALEWin {
             Write-Warning "Pooling disabled by config: cycle 2 spawned $($c2.rigSpawnsSpawned) rig actors (expected with pooling off); spawnLog=$($c2.spawnLog | ConvertTo-Json -Compress -Depth 3)"
         }
     }
+    # Phase 1D item 5: repeated capture respawns must stay bounded at exactly one
+    # capture actor per claim cycle, and every cycle must end with zero live slots.
+    $bound=Invoke-PreviewCommand 760 'respawnbound'
+    foreach($cy in $bound.cycles){
+        if($cy.spawnDelta -ne 1){throw "Respawn bound violated: cycle spawned $($cy.spawnDelta) rig actors (expected exactly one capture respawn); cycles=$(($bound.cycles | ConvertTo-Json -Compress -Depth 4))"}
+        if($cy.liveFinal -ne 0){throw "Respawn bound violated: cycle ended with $($cy.liveFinal) live slots"}
+    }
+    Write-Host "Respawn bound: 3 cycles each +1 capture, live=0; transient deltas $(($bound.cycles | ForEach-Object {$_.transientDelta}) -join ',')"
 } catch {
     Write-Warning $_.Exception.Message
     if ($script:gameProcess) { try { Shot 'failure' } catch { Write-Warning "Failure screenshot unavailable: $_" } }

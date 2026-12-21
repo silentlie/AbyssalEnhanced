@@ -825,6 +825,149 @@ if ciOut and ciOut~='' then
                     local file=assert(io.open(ciOut..'/'..name,'wb'))
                     file:write(C.json(report));file:close()
                     note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
+                elseif sequence and verb=='captureisolation' then
+                    assert(type(licence)=='number','Capture isolation requires workshop')
+                    lastCommand=line
+                    local report
+                    local ok,rep=pcall(function()
+                        local P=require('ale_preview').default()
+                        assert(P.status().hostAttached,'isolation host not attached')
+                        local cat=R.catalogue()
+                        local minerals=(cat and cat.minerals) or {}
+                        local gem=nameOf(minerals[1])
+                        assert(P.claim('ci-isolate','ci://capture-isolation',{gem=gem})==true,'isolation claim failed')
+                        local c=P.render3d('ci-isolate')
+                        local H=P.host()
+                        local slot=H.slots['ci-isolate']
+                        rep={schema=1,gem=gem,rendered=c.hostRendered}
+                        -- 1. Known opaque test mesh at the cluster centre: an engine
+                        -- cube whose pixels are unambiguous if the capture sees them.
+                        -- Bright emissive surface probed first; opaque default with a
+                        -- recorded reason is the honest fallback.
+                        local w=nil
+                        do
+                            local helpers=UEHelpers
+                            if type(helpers)~='table' and type(require)=='function' then
+                                local h2=pcall(require,'UEHelpers'); if h2 and type(h2)=='table' then helpers=h2 end
+                            end
+                            if type(helpers)=='table' and type(helpers.GetWorld)=='function' then
+                                w=C.try(helpers.GetWorld)
+                            end
+                        end
+                        rep.testMesh={}
+                        if C.valid(w) and C.valid(statics) then
+                            local cls=StaticFindObject('/Script/Engine.StaticMeshActor')
+                            local mesh=StaticFindObject('/Engine/BasicShapes/Cube.Cube')
+                            rep.testMesh.meshClass=C.valid(cls) and 'valid' or 'unresolved'
+                            rep.testMesh.meshAsset=C.valid(mesh) and 'valid' or 'unresolved'
+                            local loc=C.try(function() return slot.captureActor:K2_GetActorLocation() end)
+                            local at={X=(loc and loc.X or 0)+64,Y=loc and loc.Y or 0,Z=loc and loc.Z or 0}
+                            local sok,actor=pcall(function() return w:SpawnActor(cls,at,{Pitch=0,Yaw=0,Roll=0}) end)
+                            rep.testMesh.spawned=(sok and C.valid(actor)) and 'ok' or ('failed:'..tostring(actor))
+                            if sok and C.valid(actor) then
+                                local comp=actor.StaticMeshComponent
+                                rep.testMesh.comp=C.valid(comp) and 'valid' or 'nil'
+                                if C.valid(comp) then
+                                    local base=nil
+                                    local bind=H.bindings('ci-isolate')
+                                    local matName=bind and bind.material
+                                    if matName then base=StaticXObject(matName) end
+                                    local bright=nil
+                                    if base and C.valid(base) then
+                                        bright=C.try(function()
+                                            local mid=UMaterialInstanceDynamic.CreateDynamicMaterialInstance(base)
+                                            if not mid then return nil end
+                                            pcall(function() mid:SetVectorParameterValue('EmissiveColor',{R=8,G=8,B=8,A=1}) end)
+                                            pcall(function() mid:SetVectorParameterValue('BaseColor',{R=1,G=1,B=1,A=1}) end)
+                                            return mid
+                                        end)
+                                    end
+                                    local applied=bright or nil
+                                    rep.testMesh.materialSurface=applied and 'emissive-mid' or 'default-opaque'
+                                    if applied then
+                                        local okm,err=pcall(function() comp:SetMaterial(0,applied) end)
+                                        rep.testMesh.setMaterial=okm and 'ok' or ('error:'..tostring(err))
+                                    end
+                                    local readback=C.try(function() return tostring(comp:GetMaterial(0)) end)
+                                    rep.testMesh.readback=readback or 'nil'
+                                end
+                            end
+                        else
+                            rep.testMesh={spawned='no-world'}
+                        end
+                        -- 2. Camera direction / positioning / clipping surfaces.
+                        rep.camera={
+                            loc=C.try(function() local v=slot.captureActor:K2_GetActorLocation(); return (v and string.format('%s,%s,%s',tostring(v.X),tostring(v.Y),tostring(v.Z))) or nil end),
+                            controlRotation=C.try(function() local v=slot.captureActor.ControlRotation; return (v and type(v)=='table') and 'table' or tostring(type(v)) end),
+                            k2GetRotation=C.try(function() local v=slot.captureActor:K2_GetActorRotation(); return v and 'valid' or 'nil' end),
+                            getRotation=C.try(function() local v=slot.captureActor:GetActorRotation(); return v and 'valid' or 'nil' end),
+                            fov=C.try(function() local v=slot.capture.ConeOfViewFOV or slot.capture.FOV; return v~=nil and tostring(v) or 'unexposed' end),
+                            compositePlane=C.try(function() local v=slot.capture.CompositePlaneDistance; return v~=nil and tostring(v) or 'unexposed' end)
+                        }
+                        -- 3. Show-only list: probe candidate property names, keep the
+                        -- first that accepts a write and reads back, isolate the test
+                        -- mesh + display components, re-capture and export.
+                        rep.showOnly={}
+                        local isolated=false
+                        for _,name in ipairs({'ShowOnlyActors','bUseShowOnlyList','ShowOnlyList'}) do
+                            local r={}
+                            r.read=C.try(function() local v=slot.capture[name]; return type(v)=='table' and ('table#'..#v) or tostring(type(v)) end)
+                            r.write=C.try(function()
+                                slot.capture[name]={slot.capture}
+                                local v=slot.capture[name]
+                                return (type(v)=='table' and #v==1) and 'wrote-readback' or 'write-not-reflected'
+                            end)
+                            rep.showOnly[name]=r
+                            if not isolated and r.write=='wrote-readback' then
+                                local cap=C.try(function() slot.capture:CaptureScene() end)
+                                rep.showOnly.captureAfterIsolation=cap and 'ok' or ('error:'..tostring(cap))
+                                rep.isolationExport=exportRenderTarget(slot.renderTarget,'isolation-a')
+                                isolated=true
+                            end
+                        end
+                        rep.isolated=isolated
+                        rep.evidence=envEvidence('ci-isolate')
+                        -- Release ONLY the isolation slot: a full reset() here would
+                        -- clear the live ci-shots slot the shot gates still read.
+                        pcall(function() H.release('ci-isolate') end)
+                        return rep
+                    end)
+                    report=ok and rep or {error=tostring(rep)}
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
+                elseif sequence and verb=='respawnbound' then
+                    assert(type(licence)=='number','Respawn-bound proof requires workshop')
+                    lastCommand=line
+                    local report
+                    local ok,rep=pcall(function()
+                        -- Item 5: three claim/render/release cycles under pooling on;
+                        -- each cycle may respawn exactly one capture actor and nothing
+                        -- else, and every cycle must end with zero live slots.
+                        local minerals=(R.catalogue() or {}).minerals or {}
+                        local cycles={}
+                        for i=1,3 do
+                            local P=require('ale_preview').default()
+                            assert(P.status().hostAttached,'respawn-bound host attach failed cycle '..i)
+                            local H=P.host()
+                            local sp0=H.stats().rigSpawns
+                            local t0=transientModActors()
+                            local gem=nameOf(minerals[((i-1)%math.max(#minerals,1))+1])
+                            assert(P.claim('ci-bound','ci://respawn-bound-'..i,{gem=gem})==true,'cycle '..i..' claim failed')
+                            local c=P.render3d('ci-bound')
+                            local rel=P.reset()
+                            local st=P.host().stats()
+                            cycles[i]={spawnDelta=(st.rigSpawns or 0)-sp0,
+                                transientDelta=transientModActors()-t0,
+                                pooledFinal=st.pooled,liveFinal=st.live,
+                                rendered=c.hostRendered,releaseErrors=(rel and rel.errors) or {}}
+                        end
+                        return {schema=1,cycles=cycles,liveFinal=(P.host().stats() or {}).live}
+                    end)
+                    report=ok and rep or {error=tostring(rep)}
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
                 elseif sequence and verb=='previewaudit' then
                     assert(type(licence)=='number','Native preview audit requires workshop')
                     lastCommand=line
