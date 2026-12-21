@@ -877,7 +877,9 @@ if ciOut and ciOut~='' then
                                     local base=nil
                                     local bind=H.bindings('ci-isolate')
                                     local matName=bind and bind.material
-                                    if matName then base=StaticXObject(matName) end
+                                    if matName and type(StaticFindObject)=='function' then
+                                        base=C.try(function() return StaticFindObject(matName) end)
+                                    end
                                     local bright=nil
                                     if base and C.valid(base) then
                                         bright=C.try(function()
