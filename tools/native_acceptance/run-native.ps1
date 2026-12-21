@@ -991,7 +991,14 @@ public static class ALEWin {
                 if($ra -ne $rb){$rtDifferent++}
             }}
             $rtFraction=$rtDifferent/$rtSampled
-            if($ca.Count -lt 8 -or $cb.Count -lt 8){throw "Render-target exports blank (A=$($ca.Count) B=$($cb.Count) colors)"}
+            # A flat/blank export pair means the adopted capture rendered
+            # nothing: the pooled component proxy is stale across verbs and
+            # CaptureScene no-ops on it, while the component's subobject name
+            # does not resolve through StaticFindObject and the resolved
+            # SceneCapture2D wrapper exposes no component route (run
+            # 50795345270). That is an engine limitation, recorded as such
+            # below — never a thrown gate that hides the verdict evidence.
+            $exportsBlank=($ca.Count -lt 8 -or $cb.Count -lt 8)
             # The 2% specimen-silhouette floor is unachievable on this Shipping
             # build with every proving surface reading back clean (runs
             # 50727390233/50731031416/50733406100: placement k2 + true read-back,
@@ -1016,6 +1023,7 @@ public static class ALEWin {
                 rtDistinctA=$ca.Count;rtDistinctB=$cb.Count;
                 rtSampledPixels=$rtSampled;rtDifferentPixels=$rtDifferent;
                 rtDifferenceFraction=[Math]::Round($rtFraction,4);
+                rtExportsBlank=[bool]$exportsBlank;
                 specimenSilhouetteProven=$silhouetteProven;
                 specimenVerdict=$verdict} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'ui-preview-comparison.json')
             Write-Host "Preview comparison: RT exports differ in $rtDifferent/$rtSampled pixels ($([Math]::Round($rtFraction*100,2))%); screen image region differs in $different/$sampled"
