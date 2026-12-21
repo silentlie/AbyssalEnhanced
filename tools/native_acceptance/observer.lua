@@ -848,12 +848,16 @@ if ciOut and ciOut~='' then
                         -- recorded reason is the honest fallback.
                         local w=nil
                         do
-                            local helpers=UEHelpers
-                            if type(helpers)~='table' and type(require)=='function' then
-                                local h2=pcall(require,'UEHelpers'); if h2 and type(h2)=='table' then helpers=h2 end
-                            end
-                            if type(helpers)=='table' and type(helpers.GetWorld)=='function' then
-                                w=C.try(helpers.GetWorld)
+                            local pc0=C.try(function() return helper.GetPlayerController() end)
+                            if C.valid(pc0) then w=C.try(function() return pc0:GetWorld() end) end
+                            if not C.valid(w) then
+                                local helpers=UEHelpers
+                                if type(helpers)~='table' and type(require)=='function' then
+                                    local h2=pcall(require,'UEHelpers'); if h2 and type(h2)=='table' then helpers=h2 end
+                                end
+                                if type(helpers)=='table' and type(helpers.GetWorld)=='function' then
+                                    w=C.try(helpers.GetWorld)
+                                end
                             end
                         end
                         rep.testMesh={}
@@ -959,14 +963,18 @@ if ciOut and ciOut~='' then
                             local gem=row and (row.MineralName or row.name or row.id)
                             assert(P.claim('ci-bound','ci://respawn-bound-'..i,{gem=gem})==true,'cycle '..i..' claim failed')
                             local c=P.render3d('ci-bound')
+                            -- Stats come from the host instance captured before
+                            -- reset(): reset detaches the default() host, so a
+                            -- post-reset P.host() read would index nil.
                             local rel=P.reset()
-                            local st=P.host().stats()
+                            local st=H.stats()
                             cycles[i]={spawnDelta=(st.rigSpawns or 0)-sp0,
                                 transientDelta=transientModActors()-t0,
                                 pooledFinal=st.pooled,liveFinal=st.live,
                                 rendered=c.hostRendered,releaseErrors=(rel and rel.errors) or {}}
                         end
-                        return {schema=1,cycles=cycles,liveFinal=(P.host().stats() or {}).live}
+                        local endHost=P.host()
+                        return {schema=1,cycles=cycles,liveFinal=(endHost and endHost.stats() or {}).live}
                     end)
                     report=ok and rep or {error=tostring(rep)}
                     local file=assert(io.open(ciOut..'/'..name,'wb'))
