@@ -118,6 +118,16 @@ local function meshReadback(comp)
     return v
 end
 
+-- Material read-back, same rule as the mesh: a setter is never trusted without
+-- a read-back. Run 50675505870 showed the UFunction getter raising on adopted
+-- display proxies while property reads still proved the binding, so both
+-- surfaces are tried and the reason travels instead of a silently dropped field.
+local function materialReadback(comp)
+    local v = C.try(function() return comp:GetMaterial(0) end)
+    if valid(v) then return v end
+    return C.try(function() return comp.Materials and comp.Materials[1] end)
+end
+
 -- Preserve both return values: guarded native calls degrade as (nil, reason)
 -- pairs, and the reason must survive to the caller instead of a generic guess.
 local function try(fn)
@@ -921,9 +931,11 @@ function M.new(options)
             return valid(o) and C.try(function() return o:GetFullName() end) or nil
         end
         -- Which surface proved each read; errors are recorded, never guessed.
+        -- The cap keeps whole native exception messages (file:line + reason):
+        -- run 50675505870 lost them to a 60-char cut that ended mid-path.
         local function probe(f)
             local ok, v = pcall(f)
-            if not ok then return 'error:' .. tostring(v):sub(1, 60) end
+            if not ok then return 'error:' .. tostring(v):sub(1, 200) end
             return valid(v) and 'object' or 'nil'
         end
         local prop = C.try(function() return comp.StaticMesh end)
@@ -968,7 +980,15 @@ function M.new(options)
             return 'error:' .. tostring(e):sub(1, 60)
         end
         local fr = slot.frame or {}
-        return {mesh = name(mesh), material = name(C.try(function() return comp:GetMaterial(0) end)),
+        -- Material proof travels with its surface: the getter first, the
+        -- component property as fallback, and per-surface reasons when neither
+        -- proves the bind (item: correct binding verification).
+        local matFn = C.try(function() return comp:GetMaterial(0) end)
+        local matProp = C.try(function() return comp.Materials and comp.Materials[1] end)
+        local mat = valid(matFn) and matFn or (valid(matProp) and matProp or nil)
+        return {mesh = name(mesh), material = name(mat),
+                materialProbe = {fn = probe(function() return comp:GetMaterial(0) end),
+                                 prop = probe(function() return comp.Materials and comp.Materials[1] end)},
                 actors = #slot.displayActors, meshActors = stuck,
                 scale = C.try(function() return entry.scale end) or 'none',
                 hidden = (hiddenRb == true and 'hidden') or (hiddenRb == false and 'visible') or tostring(hiddenRb),
