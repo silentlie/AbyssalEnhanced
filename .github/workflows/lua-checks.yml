@@ -46,6 +46,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: python tests/run_ci.py
+      - name: Preview-only regression gate
+        shell: bash
+        run: |
+          # Fast feedback for preview-pipeline changes: only the preview
+          # suites run; syntax checks still cover every source file.
+          PY=python3
+          command -v python3 >/dev/null 2>&1 || PY=python
+          $PY tests/run_ci.py preview
       - name: GUI simulator transport regression (Ubuntu)
         if: runner.os == 'Linux'
         run: python3 tests/test_gui_simulator.py

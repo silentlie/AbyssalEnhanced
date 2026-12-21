@@ -1,8 +1,13 @@
-"""Run all self-contained tests with Lua 5.4; no game assets needed."""
+"""Run all self-contained tests with Lua 5.4; no game assets needed.
+
+Optional argv[1] narrows the run to a profile: only test suites whose file
+name carries the (case-insensitive) substring are executed, e.g.
+`python tests/run_ci.py preview`. Syntax checks still cover every source."""
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "AbyssalEnhanced" / "Scripts"
@@ -34,8 +39,15 @@ sources = sorted(SCRIPTS.rglob("*.lua"))
 tests = sorted(TESTS.rglob("test_*.lua"))
 if not (SCRIPTS / "main.lua").is_file() or not tests:
     raise SystemExit("Missing entrypoint or tests")
+profile = sys.argv[1].lower() if len(sys.argv) > 1 else None
+if profile:
+    # Profile gate: run only the suites whose name carries the filter term.
+    tests = [t for t in tests if profile in t.stem.lower()]
+    if not tests:
+        raise SystemExit(f"No test suites match profile '{profile}'")
 for path in sources + sorted(TESTS.rglob("*.lua")):
     run(luac, "-p", str(path))
 for path in tests:
     run(lua, str(path))
-print(f"PASS: {len(sources)} production Lua files compiled; {len(tests)} test suites passed.")
+suffix = f" (profile: {profile})" if profile else ""
+print(f"PASS: {len(sources)} production Lua files compiled; {len(tests)} test suites passed{suffix}.")

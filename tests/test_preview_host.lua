@@ -31,6 +31,9 @@ local displayComps = {}
 local displayDestroyed = 0
 local failBind = false
 local brokenMeshSetter = false
+-- Run 50675505870: adopted display proxies raise on the UFunction material
+-- getter while the reflected property still proves the binding.
+local brokenMaterialGetter = false
 local meshActorClass = stub('StaticMeshActor class')
 local function makeMeshComp()
     local comp = stub('StaticMeshComponent', {
@@ -41,9 +44,14 @@ local function makeMeshComp()
         end,
         SetMaterial = function(self, idx, mat)
             if failBind then error('bind boom') end
-            self.material = mat
+            -- Both surfaces, like the engine: setter state plus the reflected
+            -- array property that a raising getter cannot reach.
+            self.material = mat; self.Materials = { mat }
         end,
-        GetMaterial = function(self, idx) return self.material end,
+        GetMaterial = function(self, idx)
+            if brokenMaterialGetter then error('attempt to call a TrivialObject value (GetMaterial)') end
+            return self.material
+        end,
         -- Registration read-back surface: spawned roots report as registered.
         IsRegistered = function(self) return true end
     })
@@ -343,6 +351,22 @@ local b9 = h9.bindings('slot-h')
 assert(b9 and b9.meshActors == 12 and b9.mesh == 'SM_Cut_RoundBrilliant',
        'no-op setter not recovered by read-back: ' .. tostring(b9))
 brokenMeshSetter = false
+
+-- 8d. A material getter that raises must not drop the evidence silently: the
+-- property fallback proves the bind and the per-surface reasons travel in the
+-- report (run 50675505870: the getter raised on adopted proxies and the
+-- material field vanished, so the gate could not tell why).
+brokenMaterialGetter = true
+local h13 = Host.new()
+assert(h13.create_preview('slot-m') == true)
+assert(h13.render3d({ slot = 'slot-m', specimen = { gem = 'Amethyst' } }) == true,
+       'render must survive a raising material getter via the property fallback')
+local b13 = h13.bindings('slot-m')
+assert(b13 and b13.material == 'MI_Amethyst',
+       'material read-back lost when the getter raises: ' .. tostring(b13))
+assert(b13.materialProbe.fn:find('error:', 1, true) == 1 and b13.materialProbe.prop == 'object',
+       'per-surface material reasons not recorded: ' .. tostring(b13.materialProbe))
+brokenMaterialGetter = false
 
 -- 8b. Without a global FName on the engine surface the display material degrades
 -- with its recorded reason (string parameter names crash the engine natively);
