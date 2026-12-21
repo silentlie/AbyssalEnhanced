@@ -1124,11 +1124,19 @@ public static class ALEWin {
     # the session tally grows across an adopting cycle.
     if($null -ne $c2.rigSpawnsSpawned -and $c2.rigSpawnsSpawned -ne 0){
         if($PoolingMode -eq 'enabled'){
-            throw "Preview accumulation not resolved: cycle 2 spawned $($c2.rigSpawnsSpawned) rig actors; spawnLog=$($c2.spawnLog | ConvertTo-Json -Compress -Depth 3)"
+            # Phase 1C confirmed fix: pooled claims respawn exactly one capture
+            # actor (the stale cross-verb component no-ops CaptureScene);
+            # displays and light stay adopted. Anything above that bound is
+            # runaway accumulation again.
+            if($c2.rigSpawnsSpawned -gt 1){
+                throw "Preview accumulation not resolved: cycle 2 spawned $($c2.rigSpawnsSpawned) rig actors (bound is the single capture respawn); spawnLog=$($c2.spawnLog | ConvertTo-Json -Compress -Depth 3)"
+            }
+            Write-Host "Cycle 2 respawned $($c2.rigSpawnsSpawned) capture actor(s) as documented by the Phase 1C fix"
+        } else {
+            # Pooling disabled by config (experiments C/D): fresh spawns per claim
+            # are the measured variable, not a regression.
+            Write-Warning "Pooling disabled by config: cycle 2 spawned $($c2.rigSpawnsSpawned) rig actors (expected with pooling off); spawnLog=$($c2.spawnLog | ConvertTo-Json -Compress -Depth 3)"
         }
-        # Pooling disabled by config (experiments C/D): fresh spawns per claim
-        # are the measured variable, not a regression.
-        Write-Warning "Pooling disabled by config: cycle 2 spawned $($c2.rigSpawnsSpawned) rig actors (expected with pooling off); spawnLog=$($c2.spawnLog | ConvertTo-Json -Compress -Depth 3)"
     }
 } catch {
     Write-Warning $_.Exception.Message

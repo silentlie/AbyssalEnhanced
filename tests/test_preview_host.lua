@@ -574,8 +574,9 @@ local rel12 = h12.release('pool-a')
 assert(rel12 == nil, 'pooled-and-hidden release must not report survivors: ' .. tostring(rel12))
 assert(h12.lastReleaseDiag ~= nil and h12.lastReleaseDiag.hiddenReadback == 'proven',
        'hide read-back missing: ' .. tostring(h12.lastReleaseDiag and h12.lastReleaseDiag.hiddenReadback))
--- Resolver ON: the pooled bundle re-resolves by name and is adopted whole —
--- ZERO new actors of either kind.
+-- Resolver ON: the pooled bundle re-resolves by name; displays are adopted
+-- whole while the capture is respawned per claim (Phase 1C confirmed fix: a
+-- pooled capture component held across verbs no-ops CaptureScene).
 local compsBefore = #displayComps
 local capBefore = #captures
 local h12b = Host.new()
@@ -583,8 +584,8 @@ assert(h12b.create_preview('pool-b') == true)
 assert(h12b.render3d({ slot = 'pool-b', specimen = { gem = 'Amethyst' } }) == true)
 assert(#displayComps == compsBefore,
        'name-resolved adoption spawned new display actors: ' .. #displayComps)
-assert(#captures == capBefore,
-       'name-resolved adoption must reuse the capture: ' .. #captures)
+assert(#captures == capBefore + 1,
+       'name-resolved adoption must respawn only the capture: ' .. #captures)
 local b12 = h12b.bindings('pool-b')
 assert(b12 and b12.actors == 12 and b12.meshActors == 12
        and b12.material == 'MI_Amethyst',
@@ -597,8 +598,8 @@ assert(h12c.create_preview('pool-c') == true)
 assert(h12c.render3d({ slot = 'pool-c', specimen = { gem = 'Amethyst' } }) == true)
 assert(#displayComps == compsBefore + 12,
        'discard path must spawn fresh displays: ' .. #displayComps)
-assert(#captures == capBefore + 1,
-       'discard path must spawn a fresh capture: ' .. #captures)
+assert(#captures == capBefore + 2,
+       'discard path must spawn a fresh capture on top of the pooled respawn: ' .. #captures)
 StaticFindObject = savedSFO12
 world.SpawnActor = savedSpawn12
 

@@ -27,11 +27,33 @@ Run order B, A, C, D; fresh game process per experiment; all other variables ide
 
 | Exp | World rendering | Pooling | Pause | Profile | Run | Outcome |
 | --- | --- | --- | --- | --- | --- | --- |
-| B1 | always | enabled | disabled | full | [50814756091](https://github.com/silentlie/AbyssalEnhanced/actions/runs/50814756091) | failed at calibration gate: game inventory never opened on key 73 (see below) |
-| B2 | always | enabled | disabled | full | [50820048346](https://github.com/silentlie/AbyssalEnhanced/actions/runs/50820048346) | pending |
-| A | toggle | enabled | disabled | full | pending | pending |
+| B1 | always | enabled | disabled | full | [50814756091](https://github.com/silentlie/AbyssalEnhanced/actions/runs/50814756091) | failed at calibration gate: game inventory never opened on key 73 (input tap missed by frame-starved engine) |
+| B2 | always | enabled | disabled | full | [50820048346](https://github.com/silentlie/AbyssalEnhanced/actions/runs/50820048346) | failed: PowerShell parse error (`$try:` drive-qualified reference in probe log) |
+| B3 | always | enabled | disabled | full | [50821352317](https://github.com/silentlie/AbyssalEnhanced/actions/runs/50821352317) | probe worked; failed on harness bug: `(if …)` is not a PowerShell expression in Set-Verdict calls |
+| B4 | always | enabled | disabled | full | cancelled before evidence | would have recorded misleading evidence: phase-1B `Render-State 709/719` suppressed world rendering mid-run even under always-on |
+| B5 | always | enabled | disabled | full | [50825271458](https://github.com/silentlie/AbyssalEnhanced/actions/runs/50825271458) | failed: blind re-presses toggled the slowly-opening inventory closed; 6 probes, page never instantiated |
+| B6 | always | enabled | disabled | full | [50828484554](https://github.com/silentlie/AbyssalEnhanced/actions/runs/50828484554) | failed: 8 state-aware probes, transientPage=false throughout — every 350 ms tap missed (frame-starved input sampling) |
+| B7 | always | enabled | disabled | full | [50832462327](https://github.com/silentlie/AbyssalEnhanced/actions/runs/50832462327) | **SUCCESS** — first green always-on run; held keypress opened inventory on probe 1 (tick=558) |
+| A | toggle | enabled | disabled | full | [50835925542](https://github.com/silentlie/AbyssalEnhanced/actions/runs/50835925542) | pending |
 | C | always | disabled | disabled | full | pending | pending |
 | D | toggle | disabled | disabled | full | pending | pending |
+
+## Experiment B evidence (run 50832462327)
+
+- Config honoured end-to-end: `state.json` and per-phase evidence read
+  `worldRendering=true`, `paused=false`, `poolingEnabled=true` at phases a/b/cleanup.
+- Verdicts: pipelineExecution=pass, materialBinding=unproven-probe-recorded,
+  gemstoneGeometryVisibility=visible-readback, specimenDifferentiation=
+  unproven-blank-export, umgPresentation=panel-composited, resourceLifecycle=clean.
+- Comparison: `specimenVerdict=unproven-engine-limitation`, `rtExportsBlank=true`,
+  RT difference fraction 0.0; both RT exports 256x256, single colour, zero non-black
+  pixels despite world rendering on for the whole run.
+- Cycle 2: `rigSpawnsSpawned=0`, `pooledFinal=1`, `liveFinal=0` — pooling adoption
+  still bounded actor growth.
+- Conclusion: **world-rendering suppression is not what blanks the preview exports.**
+  The blank exports travel with the pooled/adoption path (phase A claims the rig
+  created by verb 720, whose capture proxy is stale across verbs), independent of
+  world rendering. Experiments C and D isolate that axis.
 
 ## Confirmed findings (evidence-backed)
 

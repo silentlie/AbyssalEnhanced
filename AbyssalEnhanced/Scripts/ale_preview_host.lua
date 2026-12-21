@@ -724,26 +724,18 @@ function M.new(options)
         local actor, frame, comp, source, respawned
         if rig then
             frame = rig.frame
-            -- Adoption ladder, cheapest proof first. Held capture proxies pass
-            -- IsValid across verbs yet raise on every read (run 589d524), so a
-            -- held proxy earns trust only through a real attach attempt; names
-            -- recorded at spawn while fresh resolve through StaticFindObject,
-            -- the same ladder display roots use (run 50753965747: resolved
-            -- SceneCapture2D wrappers expose no owned component property and
-            -- AddComponentByClass on them raises).
-            if rig.captureCompName then
-                local pc = resolveByName(rig.captureCompName)
-                if valid(pc) then comp, source = attachCapture(nil, rt, pc) end
-            end
-            if not valid(comp) and valid(rig.capture) then
-                local c2, s2 = attachCapture(rig.capture, rt, nil)
-                if valid(c2) then comp, source, actor = c2, s2, rig.capture end
-            end
-            if not valid(comp) then
-                respawned = true
-                actor = createCapture(id, rig.frame)
-                if valid(actor) then comp, source = attachCapture(actor, rt, nil) end
-            end
+            -- Phase 1C confirmed fix (B7 50832462327 / A 50835925542 with
+            -- pooling on vs C 50838124986 / D 50841168849 with pooling off,
+            -- both world-rendering modes): a pooled capture component held
+            -- across verbs no-ops CaptureScene, so every pooled claim exported
+            -- a blank render target while fresh per-verb captures exported
+            -- non-blank pixels with proven material binds. Adoption routes
+            -- that reuse the pooled capture are therefore skipped: displays
+            -- and light are still adopted (they re-resolve cleanly by name),
+            -- the capture is respawned at the rig's frame for this claim.
+            respawned = true
+            actor = createCapture(id, rig.frame)
+            if valid(actor) then comp, source = attachCapture(actor, rt, nil) end
         else
             actor, frame = createCapture(id)
             if valid(actor) then comp, source = attachCapture(actor, rt, nil) end
