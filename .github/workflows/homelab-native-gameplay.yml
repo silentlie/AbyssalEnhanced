@@ -31,7 +31,7 @@ jobs:
     runs-on: [self-hosted, Windows, X64, homelab, ue574, warp]
     timeout-minutes: 90
     env:
-      ALE_EXPECTED_CANDIDATE: 92da31d2c49cca4b46ce1c83f7092983450dab76
+      ALE_EXPECTED_CANDIDATE: f8b5d7c81286418ca91262a624306542adbedc42
       # Targeted profile: dispatch with licences=1 (or any subset) to debug one
       # licence in ~10 min instead of the full sequential regression; push runs
       # all three because the input is empty there.
