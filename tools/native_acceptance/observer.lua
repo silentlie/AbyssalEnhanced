@@ -835,7 +835,8 @@ if ciOut and ciOut~='' then
                         assert(P.status().hostAttached,'isolation host not attached')
                         local cat=R.catalogue()
                         local minerals=(cat and cat.minerals) or {}
-                        local gem=nameOf(minerals[1])
+                        local first=minerals[1]
+                        local gem=first and (first.MineralName or first.name or first.id)
                         assert(P.claim('ci-isolate','ci://capture-isolation',{gem=gem})==true,'isolation claim failed')
                         local c=P.render3d('ci-isolate')
                         local H=P.host()
@@ -954,7 +955,8 @@ if ciOut and ciOut~='' then
                             local H=P.host()
                             local sp0=H.stats().rigSpawns
                             local t0=transientModActors()
-                            local gem=nameOf(minerals[((i-1)%math.max(#minerals,1))+1])
+                            local row=minerals[((i-1)%math.max(#minerals,1))+1]
+                            local gem=row and (row.MineralName or row.name or row.id)
                             assert(P.claim('ci-bound','ci://respawn-bound-'..i,{gem=gem})==true,'cycle '..i..' claim failed')
                             local c=P.render3d('ci-bound')
                             local rel=P.reset()
