@@ -73,6 +73,10 @@ local VANTAGE_OFFSET = { X = 0, Y = 0, Z = 0 }
 -- the process.
 local POOLED = { rigs = {} }
 local HIDE_SURFACES = { 'SetActorHiddenInGame', 'SetHidden' }
+-- Session-wide spawn tally: every SpawnActor of a rig part, across every host
+-- instance and claim cycle. World scans are noisy under GC, so this counter is
+-- the accumulation proof: an adopting claim must add zero to it.
+local RIG_SPAWNS = 0
 
 local function rotateXZ(v, angle)
     local c, s = math.cos(angle), math.sin(angle)
@@ -106,6 +110,16 @@ local function valid(o)
     if o == nil or o == false then return false end
     if type(o) ~= 'table' and type(o) ~= 'userdata' then return false end
     return C.valid(o) == true
+end
+
+-- Resolve a retained rig part by its stored full name. Held proxies go stale
+-- across verbs (IsValid true yet methods raise, or invalid outright), so
+-- adoption re-resolves through StaticFindObject before trusting them; an
+-- unresolvable name stays nil and the caller respawns that part.
+local function resolveByName(name)
+    if type(name) ~= 'string' or type(StaticFindObject) ~= 'function' then return nil end
+    local o = C.try(function() return StaticFindObject(name) end)
+    return valid(o) and o or nil
 end
 
 -- Read the mesh a component actually carries. The setter function and the
@@ -324,6 +338,7 @@ function M.new(options)
                 { Pitch = 0, Yaw = math.deg(frame.angle), Roll = 0 })
         end)
         if not valid(actor) then return nil, err or 'capture actor spawn failed' end
+        RIG_SPAWNS = RIG_SPAWNS + 1
         -- Facing proof: this engine may ignore the spawn rotation argument,
         -- leaving the capture looking along world +X while the display cluster
         -- sits at the frame angle (evidence: settled RT exports held only the
@@ -442,6 +457,7 @@ function M.new(options)
                 { Pitch = 0, Yaw = 0, Roll = 0 })
         end)
         if valid(light) then
+            RIG_SPAWNS = RIG_SPAWNS + 1
             local lp, lrb = placeActor(light,
                 { X = frame.anchor.X, Y = frame.anchor.Y, Z = frame.anchor.Z + 48 })
             frame.lightPlacement = lp
@@ -485,6 +501,7 @@ function M.new(options)
             if not valid(actor) then
                 firstErr = firstErr or ('display spawn failed: ' .. tostring(err))
             else
+                RIG_SPAWNS = RIG_SPAWNS + 1
                 -- A StaticMeshActor owns its StaticMeshComponent root; prefer it
                 -- over a runtime-added component (which may never join the scene).
                 local comp, source, cerr = nil, 'owned', nil
@@ -631,6 +648,11 @@ function M.new(options)
                 end
             -- Record why a bundle was discarded: cross-verb proxy staleness and
             -- genuine death look identical otherwise.
+            -- Held capture/light proxies go stale across verbs too; re-resolve
+            -- them by stored name so adoption never respawns a part that still
+            -- exists in the world (run 589d524 respawned the capture per cycle).
+            if not valid(rig.capture) then rig.capture = resolveByName(rig.captureName) end
+            if not valid(rig.light) then rig.light = resolveByName(rig.lightName) end
             if not ok then H.lastPop = { poolN = #POOLED.rigs + 1, reject = reject } end
             if ok then
                 if not valid(rig.capture) then rig.capture = nil end
@@ -1075,7 +1097,7 @@ function M.new(options)
     -- Honest counters for the pipeline's status report.
     function H.stats()
         return { created = H.created, rendered = H.rendered, degraded = H.degraded,
-                 pooled = #POOLED.rigs,
+                 pooled = #POOLED.rigs, rigSpawns = RIG_SPAWNS,
                  live = (function()
             local n = 0; for _ in pairs(H.slots) do n = n + 1 end; return n end)() }
     end
