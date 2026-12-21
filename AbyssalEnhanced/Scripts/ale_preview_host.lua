@@ -72,6 +72,10 @@ local VANTAGE_OFFSET = { X = 0, Y = 0, Z = 0 }
 -- pipeline resets and host instances within one game session, and dies with
 -- the process.
 local POOLED = { rigs = {} }
+-- Last adoption decisions, newest last: which proof route carried each claim
+-- (resolved component, proven held proxy, or respawn). The cycle-2 gate reads
+-- the respawn flag; world scans alone cannot separate staleness from death.
+local ADOPT_LOG = {}
 local HIDE_SURFACES = { 'SetActorHiddenInGame', 'SetHidden' }
 -- Session-wide spawn tally: every SpawnActor of a rig part, across every host
 -- instance and claim cycle. World scans are noisy under GC, so this counter is
@@ -471,6 +475,7 @@ function M.new(options)
             frame.lightPlacement = lp
             frame.lightLoc = lrb
             slot.displayLight = light
+            slot.displayLightName = C.try(function() return light:GetFullName() end)
             slot.displayLightReason = 'present'
         else
             slot.displayLightReason = 'light spawn failed: ' .. tostring(lerr)
@@ -678,35 +683,47 @@ function M.new(options)
         -- per session. The rig carries its own frame, so the reused capture
         -- keeps its anchor sector (capture isolation survives reuse).
         local rig = popRig()
-        local actor, frame, precomp
+        local actor, frame, comp, source, respawned
         if rig then
             frame = rig.frame
-            actor = rig.capture
-            if not valid(actor) then
-                -- Held capture proxies go stale across verbs. A resolved
-                -- SceneCapture2D wrapper exposes neither the owned component
-                -- property nor GetComponentByClass (run 50753965747 phase A),
-                -- so the capture COMPONENT resolves by name first, like display
-                -- roots; the actor route is only a placement/hide fallback.
-                precomp = rig.captureCompName and resolveByName(rig.captureCompName) or nil
-                actor = resolveByName(rig.captureName)
-                if not valid(actor) and not valid(precomp) then
-                    actor = createCapture(id, rig.frame)
-                end
+            -- Adoption ladder, cheapest proof first. Held capture proxies pass
+            -- IsValid across verbs yet raise on every read (run 589d524), so a
+            -- held proxy earns trust only through a real attach attempt; names
+            -- recorded at spawn while fresh resolve through StaticFindObject,
+            -- the same ladder display roots use (run 50753965747: resolved
+            -- SceneCapture2D wrappers expose no owned component property and
+            -- AddComponentByClass on them raises).
+            if rig.captureCompName then
+                local pc = resolveByName(rig.captureCompName)
+                if valid(pc) then comp, source = attachCapture(nil, rt, pc) end
             end
-            if valid(actor) then hideActor(actor, false) end
+            if not valid(comp) and valid(rig.capture) then
+                local c2, s2 = attachCapture(rig.capture, rt, nil)
+                if valid(c2) then comp, source, actor = c2, s2, rig.capture end
+            end
+            if not valid(comp) then
+                respawned = true
+                actor = createCapture(id, rig.frame)
+                if valid(actor) then comp, source = attachCapture(actor, rt, nil) end
+            end
         else
             actor, frame = createCapture(id)
+            if valid(actor) then comp, source = attachCapture(actor, rt, nil) end
         end
-        if not valid(actor) and not valid(precomp) then
-            -- Release the orphaned target before degrading; never leak native resources.
+        ADOPT_LOG[#ADOPT_LOG + 1] = { slot = id, source = source or 'none', respawned = respawned == true }
+        if #ADOPT_LOG > 8 then table.remove(ADOPT_LOG, 1) end
+        -- The capture actor is un-hidden for reuse even when the component came
+        -- in by name: a pooled capture stays hidden between claims.
+        local hideRef = valid(actor) and actor or resolveByName(rig and rig.captureName)
+        if valid(hideRef) then hideActor(hideRef, false) end
+        if not valid(comp) then
             H.degraded = H.degraded + 1
-            return nil, frame
+            return nil, source or frame
         end
-        local comp, source = attachCapture(actor, rt, precomp)
-        if not valid(comp) then H.degraded = H.degraded + 1; return nil, source end
-        H.slots[id] = { renderTarget = rt, captureActor = actor, capture = comp,
-                        captureSource = source, specimen = nil, frame = frame }
+        H.slots[id] = { renderTarget = rt, captureActor = hideRef, capture = comp,
+                        captureSource = source, specimen = nil, frame = frame,
+                        captureName = C.try(function() return hideRef and hideRef:GetFullName() end),
+                        captureCompName = C.try(function() return comp:GetFullName() end) }
         local slot = H.slots[id]
         if rig then
             if #rig.displays > 0 then
@@ -928,9 +945,11 @@ function M.new(options)
             return false
         end
         local rig = { frame = slot.frame, displays = {}, light = nil, capture = nil }
-        rig.captureName = C.try(function() return slot.captureActor and slot.captureActor:GetFullName() end)
-        rig.captureCompName = C.try(function() return slot.capture and slot.capture:GetFullName() end)
-        rig.lightName = C.try(function() return slot.displayLight and slot.displayLight:GetFullName() end)
+        -- Names recorded at spawn while fresh: held proxies raise on GetFullName
+        -- across verbs, so the slot carries them from creation onward.
+        rig.captureName = slot.captureName
+        rig.captureCompName = slot.captureCompName
+        rig.lightName = slot.displayLightName
         for _, entry in ipairs(aliveDisplays) do
             poolHide(entry.actor)
             rig.displays[#rig.displays + 1] = entry
@@ -1112,7 +1131,7 @@ function M.new(options)
     -- Honest counters for the pipeline's status report.
     function H.stats()
         return { created = H.created, rendered = H.rendered, degraded = H.degraded,
-                 pooled = #POOLED.rigs, rigSpawns = RIG_SPAWNS,
+                 pooled = #POOLED.rigs, rigSpawns = RIG_SPAWNS, adoptLog = ADOPT_LOG,
                  live = (function()
             local n = 0; for _ in pairs(H.slots) do n = n + 1 end; return n end)() }
     end
