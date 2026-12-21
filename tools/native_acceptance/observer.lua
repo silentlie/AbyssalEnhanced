@@ -2,6 +2,11 @@
 -- No CI hook in the shipped mod. No commands from network or arbitrary Lua execution.
 local ciOut=os.getenv('ALE_NATIVE_CI_OUT')
 if ciOut and ciOut~='' then
+    -- Phase 1C isolation config: independent switches, defaults preserve the
+    -- shipped behaviour exactly (toggle suppression, pooling on, full profile,
+    -- pause acceptance steps run). The harness maps workflow inputs to these.
+    local ciWorld=os.getenv('ALE_CI_WORLD') or 'toggle'
+    local ciPooling=os.getenv('ALE_CI_POOLING') or 'enabled'
     local function note(message)
         local f=assert(io.open(ciOut..'/stages.txt','a'))
         f:write(message,'\n'); f:close()
@@ -16,6 +21,15 @@ if ciOut and ciOut~='' then
     local statics=StaticFindObject('/Script/Engine.Default__GameplayStatics')
     local lastPC,licence,level,lastCommand=nil,nil,nil,''
     local specimen=require('ale_ci_specimen')
+    -- Phase 1C: apply the pooling switch before any verb runs, so a disabled
+    -- pool never adopts a rig it was told not to adopt.
+    local okPool,poolErr=pcall(function()
+        local P=require('ale_preview').default()
+        local H=P.host and P.host()
+        assert(H and H.setPoolingEnabled,'preview host pooling switch unavailable')
+        H.setPoolingEnabled(ciPooling~='disabled')
+    end)
+    note((okPool and ('POOLING '..ciPooling) or ('POOLING_CONFIG_UNAPPLIED '..tostring(poolErr))))
     local frame,previous
     -- Private preview shot state (previewshots verb): the temporary mod-owned
     -- UMG panel displaying the slot's dedicated native render target, and the
@@ -124,6 +138,34 @@ if ciOut and ciOut~='' then
         end
         return 'error:'..table.concat(errs,' | ')
     end
+    -- Phase 1C evidence: world-render/pause state plus capture identity at
+    -- every phase boundary, so a blank preview is attributable to suppression,
+    -- staleness or pooling from the artifacts alone.
+    local function envEvidence(slotId)
+        local ev={}
+        local pc0=helper.GetPlayerController()
+        if C.valid(pc0) and C.valid(statics) then
+            ev.worldRendering=C.try(function() return statics:GetEnableWorldRendering(pc0) end)
+            ev.paused=C.try(function() return statics:IsGamePaused(pc0) end)
+        end
+        local ok,P=pcall(function() return require('ale_preview').default() end)
+        if ok and P and P.host then
+            local H=P.host()
+            if H then
+                ev.poolingEnabled=(H.stats() or {}).poolingEnabled
+                local slot=slotId and H.slots and H.slots[slotId]
+                if slot then
+                    ev.captureActorName=C.try(function() return slot.captureActor and slot.captureActor:GetFullName() end)
+                    ev.captureCompName=C.try(function() return slot.capture and slot.capture:GetFullName() end)
+                    ev.captureValid=C.try(function() return slot.capture and (C.valid(slot.capture) and 'valid' or 'invalid') or 'nil' end)
+                    local rt=slot.renderTarget
+                    ev.rtWidth=C.try(function() return rt and rt:Blueprint_GetSizeX() end)
+                    ev.rtHeight=C.try(function() return rt and rt:Blueprint_GetSizeY() end)
+                end
+            end
+        end
+        return ev
+    end
     local tick=0
     -- Transient mod-owned preview actors in the world (capture/display/light
     -- classes, outer on the persistent level or under /Engine/Transient).
@@ -203,10 +245,16 @@ if ciOut and ciOut~='' then
             note('LEVEL '..tostring(level))
         end
         if not lastPC then
-            statics:SetEnableWorldRendering(pc,false)
-            assert(statics:GetEnableWorldRendering(pc)==false,'World rendering did not disable')
+            if ciWorld=='always' then
+                -- Experiment B/C: world rendering stays on from startup through
+                -- termination; never suppress, even for observer init.
+                note('WORLD_RENDER_ALWAYS_ON')
+            else
+                statics:SetEnableWorldRendering(pc,false)
+                assert(statics:GetEnableWorldRendering(pc)==false,'World rendering did not disable')
+                note('WORLD_RENDER_DISABLED')
+            end
             lastPC=true
-            note('WORLD_RENDER_DISABLED')
         end
         if not licence and type(level)=='string' and level:find('Map_Game',1,true) and tick%4==0 then
             local p=T.player()
@@ -391,7 +439,8 @@ if ciOut and ciOut~='' then
                             discovery=discovery,
                             rendering={slot='ci-render',command=cmd.command,camera=cmd.camera,renderTarget=cmd.renderTarget,specimen=cmd.specimen},
                             selectionChange={slot='ci-render',specimen=changed.specimen,cameraRetained=cameraRetained,targetRetained=targetRetained},
-                            cleanup={slots=status.slots,placeholder=after.reason}}
+                            cleanup={slots=status.slots,placeholder=after.reason},
+                            evidence=envEvidence('ci-render')}
                     end)
                     if not ok then report={error=tostring(report)} end
                     local file=assert(io.open(ciOut..'/'..name,'wb'))
@@ -632,7 +681,7 @@ if ciOut and ciOut~='' then
                                 hostRendered=true,display='panel',binding=bind,renderDisplay=cmd.display,target=targetName,
                                 geometry=P.bindings('ci-shots'),bindingProbe=probe,rtExport=exportRenderTarget(target,'preview-rt-a'),
                                 rtExportDefault=defaultExport,
-                                diagnostic=diagnostic}
+                                diagnostic=diagnostic,evidence=envEvidence('ci-shots')}
                         elseif n==731 then
                             -- Phase B: selection change; specimen B through the SAME
                             -- dedicated camera and render target.
@@ -648,7 +697,8 @@ if ciOut and ciOut~='' then
                             local targetName=C.try(function() return target:GetFullName() end) or tostring(target)
                             return {schema=1,phase='b',specimen={gem=nameOf(b),color=colourOf(b)},
                                 hostRendered=true,retained=true,renderDisplay=cmd.display,target=targetName,
-                                geometry=P.bindings('ci-shots'),rtExport=exportRenderTarget(target,'preview-rt-b')}
+                                geometry=P.bindings('ci-shots'),rtExport=exportRenderTarget(target,'preview-rt-b'),
+                                evidence=envEvidence('ci-shots')}
                         elseif n==733 then
                             -- Settled cleanup rescan: destroyed actors purge on GC,
                             -- so the world check runs after the settle window instead
@@ -722,6 +772,7 @@ if ciOut and ciOut~='' then
                                     rep.rigSpawnsSpawned=((h2 and h2.stats() or {}).rigSpawns or 0)-sp0
                                     rep.adoptLog=(h2 and h2.stats() or {}).adoptLog
                                     rep.spawnLog=(h2 and h2.stats() or {}).spawnLog
+                                    rep.evidence=envEvidence('ci-shots')
                                     return rep
                                 end)
                                 cycle2=ok2 and r2 or {error=tostring(r2)}
@@ -742,6 +793,7 @@ if ciOut and ciOut~='' then
                                 hostStatsBefore=(hostBefore and hostBefore.stats and hostBefore.stats()) or nil,
                                 hostLastPop=(hostBefore and hostBefore.lastPop) or nil,
                                 transientBaseline=transientBaseline,releaseErrors=(reset and reset.errors) or {},
+                                evidence=envEvidence('ci-shots'),
                                 cycle2=cycle2}
                         end
                     end)

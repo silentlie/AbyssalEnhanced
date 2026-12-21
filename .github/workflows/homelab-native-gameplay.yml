@@ -8,6 +8,18 @@ on:
       licences:
         description: 'Comma-separated licence profiles to run (1-3); empty on push means all'
         default: ''
+      world_rendering:
+        description: 'Phase 1C: toggle = suppress world except during shots (default); always = never suppress'
+        default: 'toggle'
+      pooling:
+        description: 'Phase 1C: enabled (default) or disabled pool adoption'
+        default: 'enabled'
+      profile:
+        description: 'Phase 1C: full acceptance (default) or preview-only'
+        default: 'full'
+      pause:
+        description: 'Phase 1C: gameplay pause acceptance steps enabled (default) or disabled'
+        default: 'enabled'
 permissions:
   contents: read
 concurrency:
@@ -24,6 +36,10 @@ jobs:
       # licence in ~10 min instead of the full sequential regression; push runs
       # all three because the input is empty there.
       ALE_CI_LICENCES: ${{ github.event.inputs.licences }}
+      ALE_CI_WORLD: ${{ github.event.inputs.world_rendering }}
+      ALE_CI_POOLING: ${{ github.event.inputs.pooling }}
+      ALE_CI_PROFILE: ${{ github.event.inputs.profile }}
+      ALE_CI_PAUSE: ${{ github.event.inputs.pause }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

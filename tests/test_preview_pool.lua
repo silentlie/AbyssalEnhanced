@@ -400,4 +400,31 @@ local h4 = Host.new()
 assert(h4.release('ghost') == nil, 'unknown slot release must be a silent no-op')
 assert(h4.release('cyc-3') == nil and h4.stats().pooled == 2, 'double release re-pooled')
 
-print('Preview pool lifecycle contract passed: fresh-vs-pooled parity, material read-back after bind and reuse, registration/transform/lighting proof, RT binding identity, cleanup and bounded pooling')
+-- 9. Phase 1C isolation switch: disabling pooling stops adoption (every claim
+-- spawns a fresh rig and retained actors stay unregistered), while re-enabling
+-- restores pooled reuse from rigs retained before the switch was turned off.
+local h7 = Host.new()
+h7.setPoolingEnabled(false)
+assert(h7.stats().poolingEnabled == false, 'stats must report pooling disabled')
+local pre7 = counts()
+local sp7 = h7.stats().rigSpawns
+assert(h7.create_preview('nopool') == true, 'claim with pooling disabled failed')
+assert(counts().capture == pre7.capture + 1,
+       'disabled pooling must spawn a fresh capture instead of adopting: ' .. C.json(counts()))
+assert(h7.render3d({ slot = 'nopool', specimen = { gem = 'Amethyst' } }) == true,
+       'disabled-pooling render failed')
+assert(counts().mesh == pre7.mesh + 12 and counts().light == pre7.light + 1,
+       'disabled pooling must spawn fresh displays and light: ' .. C.json(counts()))
+h7.release('nopool')
+assert(h7.stats().pooled == 2, 'disabled pooling must not register retained rigs: pooled=' .. h7.stats().pooled)
+assert(h7.stats().rigSpawns > sp7, 'disabled pooling must count its fresh spawns')
+h7.setPoolingEnabled(true)
+assert(h7.stats().poolingEnabled == true, 'stats must report pooling re-enabled')
+local h8 = Host.new()
+local pre8 = counts()
+assert(h8.create_preview('readopt') == true, 'claim after re-enabling failed')
+assert(counts().capture == pre8.capture and counts().mesh == pre8.mesh,
+       're-enabled pooling must adopt the retained rigs again: ' .. C.json(counts()))
+h8.release('readopt')
+
+print('Preview pool lifecycle contract passed: fresh-vs-pooled parity, material read-back after bind and reuse, registration/transform/lighting proof, RT binding identity, cleanup, bounded pooling and the Phase 1C isolation switch')

@@ -72,6 +72,10 @@ local VANTAGE_OFFSET = { X = 0, Y = 0, Z = 0 }
 -- pipeline resets and host instances within one game session, and dies with
 -- the process.
 local POOLED = { rigs = {} }
+-- Phase 1C isolation switch: CI may disable pooling to separate stale-
+-- reference failures from world-render suppression. Default enabled keeps
+-- shipped behaviour; only the CI observer flips it from config.
+local POOLING_ENABLED = true
 -- Last adoption decisions, newest last: which proof route carried each claim
 -- (resolved component, proven held proxy, or respawn). The cycle-2 gate reads
 -- the respawn flag; world scans alone cannot separate staleness from death.
@@ -716,7 +720,7 @@ function M.new(options)
         -- Reuse a retained rig when the engine cannot destroy: zero new actors
         -- per session. The rig carries its own frame, so the reused capture
         -- keeps its anchor sector (capture isolation survives reuse).
-        local rig = popRig()
+        local rig = POOLING_ENABLED and popRig() or nil
         local actor, frame, comp, source, respawned
         if rig then
             frame = rig.frame
@@ -1009,7 +1013,7 @@ function M.new(options)
             rig.light = slot.displayLight
             pooledCount = pooledCount + 1
         end
-        if pooledCount > 0 then
+        if POOLING_ENABLED and pooledCount > 0 then
             POOLED.rigs[#POOLED.rigs + 1] = rig
             -- Retained rigs are bounded reuse, not leaks; the settled rescan is
             -- the authoritative world check. Move the tally off "alive" so the
@@ -1017,6 +1021,11 @@ function M.new(options)
             stateTally.pooled = pooledCount
             stateTally.alive = nil
             survivors = 0
+        elseif pooledCount > 0 then
+            -- Pooling disabled by CI config (Phase 1C): retained actors stay
+            -- orphaned in the world and the next claim spawns fresh, which is
+            -- exactly what experiments C/D measure.
+            stateTally.retainedUnpooled = pooledCount
         end
         -- Post-destroy evidence, recorded unconditionally. The inert destroys
         -- raise no error, so the survivor string below never fires and the
@@ -1176,11 +1185,16 @@ function M.new(options)
         return slot and slot.previewMaterial or nil
     end
 
+    -- Phase 1C isolation switch: the CI observer disables pooling from config
+    -- to separate stale-reference failures from world-render suppression;
+    -- default enabled keeps shipped behaviour untouched.
+    function H.setPoolingEnabled(v) POOLING_ENABLED = (v ~= false) end
+
     -- Honest counters for the pipeline's status report.
     function H.stats()
         return { created = H.created, rendered = H.rendered, degraded = H.degraded,
                  pooled = #POOLED.rigs, rigSpawns = RIG_SPAWNS, adoptLog = ADOPT_LOG,
-                 spawnLog = SPAWN_LOG,
+                 spawnLog = SPAWN_LOG, poolingEnabled = POOLING_ENABLED,
                  live = (function()
             local n = 0; for _ in pairs(H.slots) do n = n + 1 end; return n end)() }
     end
