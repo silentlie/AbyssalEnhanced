@@ -420,11 +420,47 @@ function M.new(options)
         return comp, source
     end
 
+    -- Directly above the cluster centre: lights every azimuth offset. An
+    -- adopted rig can arrive without its light (pooled proxies die), and an
+    -- unlit specimen renders black-on-black in the night-dark interior, so the
+    -- guarantee must run on the adopted path too (run 50731031416).
+    local function ensureLight(slot, frame)
+        if slot.displayLight then return end
+        local world = resolveContext(options)
+        if not valid(world) or not hasMethod(world, 'SpawnActor') then
+            slot.displayLightReason = 'world unavailable for specimen light'
+            return
+        end
+        local lightCls = findObject(POINT_LIGHT_CLASS) or loadAsset(POINT_LIGHT_CLASS)
+        if not valid(lightCls) then
+            slot.displayLightReason = 'light class unresolved'
+            return
+        end
+        local light, lerr = try(function()
+            return world:SpawnActor(lightCls,
+                { X = frame.anchor.X, Y = frame.anchor.Y, Z = frame.anchor.Z + 48 },
+                { Pitch = 0, Yaw = 0, Roll = 0 })
+        end)
+        if valid(light) then
+            local lp, lrb = placeActor(light,
+                { X = frame.anchor.X, Y = frame.anchor.Y, Z = frame.anchor.Z + 48 })
+            frame.lightPlacement = lp
+            frame.lightLoc = lrb
+            slot.displayLight = light
+            slot.displayLightReason = 'present'
+        else
+            slot.displayLightReason = 'light spawn failed: ' .. tostring(lerr)
+        end
+    end
+
     -- Spawn the slot's specimen-display actors in front of the fixed camera.
     -- Mod-owned; destroyed on release; never touches game-owned actors. One
     -- actor per display offset; only the offset in view contributes pixels.
     local function ensureDisplay(slot)
-        if slot.displayActors then return #slot.displayActors, nil end
+        if slot.displayActors then
+            ensureLight(slot, slot.frame)
+            return #slot.displayActors, nil
+        end
         local world = resolveContext(options)
         if not valid(world) or not hasMethod(world, 'SpawnActor') then
             return nil, 'world unavailable for specimen display'
@@ -490,32 +526,7 @@ function M.new(options)
         if #actors == 0 then return nil, firstErr or 'specimen display spawn failed' end
         slot.displayActors = actors
         slot.displaySource = actors[1].source
-        -- The CI interior is night-dark; an unlit specimen renders black-on-
-        -- black and vanishes from the capture (runs 50595246055/50597249494:
-        -- settled RT held only the world). A mod-owned point light above the
-        -- display cluster makes the specimen silhouette readable in captures.
-        local lightCls = findObject(POINT_LIGHT_CLASS) or loadAsset(POINT_LIGHT_CLASS)
-        if not valid(lightCls) and not slot.displayLight then
-            -- An unlit specimen renders black-on-black in the night-dark
-            -- interior; an absent light must say why instead of vanishing.
-            slot.displayLightReason = 'light class unresolved'
-        elseif not slot.displayLight then
-            -- Directly above the cluster centre: lights every azimuth offset.
-            local light, lerr = try(function()
-                return world:SpawnActor(lightCls,
-                    { X = frame.anchor.X, Y = frame.anchor.Y, Z = frame.anchor.Z + 48 },
-                    { Pitch = 0, Yaw = 0, Roll = 0 })
-            end)
-            if valid(light) then
-                local lp, lrb = placeActor(light,
-                    { X = frame.anchor.X, Y = frame.anchor.Y, Z = frame.anchor.Z + 48 })
-                frame.lightPlacement = lp
-                frame.lightLoc = lrb
-                slot.displayLight = light
-            else
-                slot.displayLightReason = 'light spawn failed: ' .. tostring(lerr)
-            end
-        end
+        ensureLight(slot, frame)
         return #actors, nil
     end
 
@@ -987,15 +998,14 @@ function M.new(options)
             return string.format('%.0f,%.0f,%.0f', v.X or 0, v.Y or 0, v.Z or 0)
         end
         local box = C.try(function() return comp:GetBoundingBox() end)
-        local ownerLoc = C.try(function() return entry.actor:GetActorLocation() end)
-        if not valid(ownerLoc) then
-            ownerLoc = C.try(function()
-                if hasMethod(entry.actor, 'K2_GetActorLocation') then
-                    return entry.actor:K2_GetActorLocation()
-                end
-                return nil
-            end)
-        end
+        -- K2 reads the true position on this surface; the plain getter reads
+        -- zeros and misleads the evidence (run 50731031416).
+        local ownerLoc = C.try(function()
+            if hasMethod(entry.actor, 'K2_GetActorLocation') then
+                return entry.actor:K2_GetActorLocation()
+            end
+            return entry.actor:GetActorLocation()
+        end)
         local frame = slot.frame or {}
         -- Scale and hidden-state read-backs explain a missing silhouette: an
         -- inert scale surface leaves the gem centimetre-tiny, and a rig that
