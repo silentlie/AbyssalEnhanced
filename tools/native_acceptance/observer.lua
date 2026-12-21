@@ -773,7 +773,7 @@ if ciOut and ciOut~='' then
                         -- Bounded scan: components/images whose TextureTarget or brush
                         -- resource IS the shared target, so the producer is named.
                         probe('owners',function()
-                            local hits={}
+                            local hits=C.array()
                             local each=ForEachUObject
                             if type(each)~='function' then return nil,'ForEachUObject absent' end
                             local rtName=C.try(function() return rt:GetFullName() end)
@@ -796,7 +796,7 @@ if ciOut and ciOut~='' then
                         -- Item-show material surfaces: parent asset and the FName gate
                         -- that blocks texture-parameter writes on this engine.
                         probe('itemShowMaterials',function()
-                            local out={}
+                            local out=C.array()
                             for _,base in ipairs({'MI_ItemShow_Plain','MI_ItemShow_CodexMineral','MI_ItemShow_Sketch'}) do
                                 local path='/Game/AGCMC/UIMisc/Material/'..base..'.'..base
                                 local m=StaticFindObject(path)

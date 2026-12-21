@@ -751,6 +751,7 @@ public static class ALEWin {
         Write-Command $line
         Wait-State "Phase 1B $line" {param($s,$want) $s.command -eq $want} 150 @($line) | Out-Null
         $data=Get-Content -LiteralPath (Join-Path $out "ui-preview-$number.json") -Raw | ConvertFrom-Json -Depth 100
+        if($null -eq $data){throw "Preview report $number missing or empty"}
         if($data.error){throw $data.error}
         return $data
     }
