@@ -460,9 +460,52 @@ function M.new(options)
     -- Directly above the cluster centre: lights every azimuth offset. An
     -- adopted rig can arrive without its light (pooled proxies die), and an
     -- unlit specimen renders black-on-black in the night-dark interior, so the
-    -- guarantee must run on the adopted path too (run 50731031416).
+    -- guarantee must run on the adopted path too (run 50731031416). The held
+    -- light proxy fails IsValid across verbs AND its name does not resolve
+    -- through StaticFindObject (run 50769207046 spawnLog: light +1 per cycle),
+    -- so adoption falls back to a bounded scan for a mod-owned PointLight at
+    -- the slot's own anchor instead of respawning one.
+    local function findLightNear(anchor)
+        local each = ForEachUObject
+        if type(each) ~= 'function' then return nil end
+        local hit = nil
+        local _, _ = pcall(function()
+            each(function(o)
+                if hit then return end
+                local nm = C.try(function() return o:GetFullName() end)
+                if type(nm) ~= 'string' or not nm:find('PointLight', 1, true) then return end
+                local loc = C.try(function()
+                    if hasMethod(o, 'K2_GetActorLocation') then return o:K2_GetActorLocation() end
+                    return o:GetActorLocation()
+                end)
+                if type(loc) ~= 'table' then return end
+                if math.abs((loc.X or 0) - anchor.X) <= 512
+                    and math.abs((loc.Y or 0) - anchor.Y) <= 512
+                    and math.abs((loc.Z or 0) - anchor.Z) <= 512 then
+                    hit = o
+                end
+            end)
+        end)
+        return hit
+    end
+
     local function ensureLight(slot, frame)
         if slot.displayLight then return end
+        local light = resolveByName(slot.displayLightName) or findLightNear(frame.anchor)
+        if valid(light) then
+            -- Adopted mod-owned light: un-hide it (pooled rigs hide best-effort)
+            -- and place through the proven K2 surface; no spawn, so the session
+            -- tally stays flat across adopting cycles.
+            hideActor(light, false)
+            local lp, lrb = placeActor(light,
+                { X = frame.anchor.X, Y = frame.anchor.Y, Z = frame.anchor.Z + 48 })
+            frame.lightPlacement = lp
+            frame.lightLoc = lrb
+            slot.displayLight = light
+            slot.displayLightName = C.try(function() return light:GetFullName() end)
+            slot.displayLightReason = 'adopted'
+            return
+        end
         local world = resolveContext(options)
         if not valid(world) or not hasMethod(world, 'SpawnActor') then
             slot.displayLightReason = 'world unavailable for specimen light'
