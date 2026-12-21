@@ -265,10 +265,14 @@ assert(destroyAttempts - attemptsBefore == 14,
 assert(h1.lastReleaseDiag ~= nil and h1.lastReleaseDiag.id == 'fresh'
        and h1.lastReleaseDiag.hiddenReadback == 'proven',
        'cleanup diagnostic missing: ' .. tostring(h1.lastReleaseDiag))
--- All actors spawned so far are retained hidden in the module pool.
+-- Retained actors: displays and light stay hidden between claims, but the
+-- capture actor stays VISIBLE — hiding it deactivates its SceneCapture
+-- component on this build (run 50792515076: flat-black RT exports).
 for i = 1, #spawnLog do
-    assert(spawnLog[i].actor.bHidden == true,
-           'retained actor ' .. i .. ' left visible after release')
+    local want = spawnLog[i].kind == 'capture' and false or true
+    assert(spawnLog[i].actor.bHidden == want,
+           'retained actor ' .. i .. ' (' .. tostring(spawnLog[i].kind)
+               .. ') hidden state wrong after release')
 end
 assert(h1.stats().live == 0 and h1.stats().pooled == 2,
        'pool state wrong after two releases: live=' .. h1.stats().live
