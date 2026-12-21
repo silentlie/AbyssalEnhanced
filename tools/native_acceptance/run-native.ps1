@@ -766,7 +766,7 @@ public static class ALEWin {
         $probe=Get-Content -LiteralPath (Join-Path $out 'ui-preview-741.json') -Raw | ConvertFrom-Json -Depth 100
         if($probe.error){throw "Inventory MID probe failed: $($probe.error)"}
         $midOk=[bool]$probe.midPresent
-        Write-Host "Inventory MID probe $try: present=$($midOk)"
+        Write-Host "Inventory MID probe $($try): present=$($midOk)"
         if(!$midOk){ Key 73; Start-Sleep -Seconds 4 }
     }
     if(!$midOk){throw 'Game inventory never bound its transient item-show material after six probes'}
