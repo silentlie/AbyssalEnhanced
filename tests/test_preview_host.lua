@@ -34,6 +34,9 @@ local brokenMeshSetter = false
 -- Run 50675505870: adopted display proxies raise on the UFunction material
 -- getter while the reflected property still proves the binding.
 local brokenMaterialGetter = false
+-- Run 50727390233: the two-argument setter proved inert on owned component
+-- proxies (GetMaterial read nil); the bind ladder must fall through.
+local materialSetterInert = false
 local meshActorClass = stub('StaticMeshActor class')
 local function makeMeshComp()
     local comp = stub('StaticMeshComponent', {
@@ -44,6 +47,7 @@ local function makeMeshComp()
         end,
         SetMaterial = function(self, idx, mat)
             if failBind then error('bind boom') end
+            if materialSetterInert then return end -- inert on owned proxies
             -- Both surfaces, like the engine: setter state plus the reflected
             -- array property that a raising getter cannot reach.
             self.material = mat; self.Materials = { mat }
@@ -62,16 +66,21 @@ end
 -- prefers the owned component over a runtime-added duplicate. The spawn
 -- location is kept so placement read-back can be proven.
 local function meshActorStub(loc)
+    -- Mutable position: K2 placement must stick and read back, like the engine.
+    local pos = { X = loc and loc.X or 0, Y = loc and loc.Y or 0, Z = loc and loc.Z or 0 }
+    local function vec()
+        local v = { X = pos.X, Y = pos.Y, Z = pos.Z }
+        v.IsValid = function() return true end
+        return v
+    end
     local actor = stub('StaticMeshActor', {
         StaticMeshComponent = makeMeshComp(),
         AddComponentByClass = function(self, cls, a, loc2, d) return makeMeshComp() end,
         -- The engine reflects positions as IsValid-carrying vectors; mirror that
         -- so placement read-back is proven in pure Lua too.
-        GetActorLocation = function(self)
-            local v = { X = loc and loc.X or 0, Y = loc and loc.Y or 0, Z = loc and loc.Z or 0 }
-            v.IsValid = function() return true end
-            return v
-        end,
+        GetActorLocation = vec,
+        K2_SetActorLocation = function(self, v) pos = { X = v.X, Y = v.Y, Z = v.Z } end,
+        K2_GetActorLocation = vec,
         K2_DestroyActor = function() displayDestroyed = displayDestroyed + 1 end
     })
     -- Destroyed actors go invalid, as the engine does: release can verify its
@@ -367,6 +376,33 @@ assert(b13 and b13.material == 'MI_Amethyst',
 assert(b13.materialProbe.fn:find('error:', 1, true) == 1 and b13.materialProbe.prop == 'object',
        'per-surface material reasons not recorded: ' .. tostring(b13.materialProbe))
 brokenMaterialGetter = false
+
+-- 8e. Display actors must be PLACED through the proven K2 surface and read
+-- back: spawn transforms can be ignored, and an unplaced specimen sits at the
+-- origin outside every capture frustum (run 50727390233: ownerLoc 0,0,0 and no
+-- specimen pixels in the capture). An absent light carries its reason too.
+local h14 = Host.new()
+assert(h14.create_preview('slot-n') == true)
+assert(h14.render3d({ slot = 'slot-n', specimen = { gem = 'Amethyst' } }) == true)
+local b14 = h14.bindings('slot-n')
+assert(b14 and b14.displayPlacement == 'k2' and b14.displayLoc ~= 'nil' and b14.displayLoc ~= '0,0,0',
+       'display placement not proven by read-back: ' .. tostring(b14))
+assert(h14.slots['slot-n'].displayLightReason == 'light class unresolved',
+       'absent light reason not recorded: ' .. tostring(h14.slots['slot-n'].displayLightReason))
+
+-- 8f. The material bind ladder proves a bind when the two-argument setter is
+-- inert on owned proxies: the property surface sticks and the proof surface
+-- travels in the report (run 50727390233: GetMaterial read nil, bind silent).
+materialSetterInert = true
+local h15 = Host.new()
+assert(h15.create_preview('slot-o') == true)
+assert(h15.render3d({ slot = 'slot-o', specimen = { gem = 'Amethyst' } }) == true)
+local b15 = h15.bindings('slot-o')
+assert(b15 and b15.material == 'MI_Amethyst',
+       'material ladder did not prove the bind: ' .. tostring(b15))
+assert(b15.materialBind == 'property',
+       'ladder proof surface not recorded: ' .. tostring(b15.materialBind))
+materialSetterInert = false
 
 -- 8b. Without a global FName on the engine surface the display material degrades
 -- with its recorded reason (string parameter names crash the engine natively);
