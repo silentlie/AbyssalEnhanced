@@ -995,11 +995,12 @@ function M.new(options)
             rig.displays[#rig.displays + 1] = entry
             pooledCount = pooledCount + 1
         end
-        -- The capture actor stays VISIBLE in the pool: hiding it deactivates
-        -- its SceneCaptureComponent2D on this build, so an adopted hidden
-        -- capture renders a black buffer (run 50792515076: flat-black RT
-        -- exports). It carries no mesh, so visibility leaks nothing into the
-        -- world; displays and light stay hidden between claims.
+        -- The capture actor stays VISIBLE in the pool: it carries no mesh, so
+        -- visibility leaks nothing into the world. (The flat-black exports of
+        -- run 50795345270 were NOT visibility: the adopted component proxy is
+        -- stale across verbs and CaptureScene no-ops on it; that limitation is
+        -- recorded as the honest verdict, not hidden here.) Displays and light
+        -- stay hidden between claims.
         if capSt == 'alive' and valid(slot.captureActor) then
             rig.capture = slot.captureActor
             pooledCount = pooledCount + 1
