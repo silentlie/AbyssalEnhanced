@@ -707,6 +707,9 @@ if ciOut and ciOut~='' then
                                         created=st2.created,pooled=st2.pooled,live=st2.live,
                                         transientBefore=transientBefore2}
                                     rep.transientDuring=transientModActors()
+                                    -- Capture before reset(): release deletes the
+                                    -- slot, and the light diagnostics travel with it.
+                                    rep.bindings=P2.bindings('ci-shots')
                                     local rel=P2.reset()
                                     rep.releaseErrors=(rel and rel.errors) or {}
                                     local stEnd=(h2 and h2.stats()) or {}
@@ -719,7 +722,6 @@ if ciOut and ciOut~='' then
                                     rep.rigSpawnsSpawned=((h2 and h2.stats() or {}).rigSpawns or 0)-sp0
                                     rep.adoptLog=(h2 and h2.stats() or {}).adoptLog
                                     rep.spawnLog=(h2 and h2.stats() or {}).spawnLog
-                                    rep.bindings=(h2 and h2.bindings('ci-shots'))
                                     return rep
                                 end)
                                 cycle2=ok2 and r2 or {error=tostring(r2)}
