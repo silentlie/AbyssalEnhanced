@@ -828,6 +828,7 @@ if ciOut and ciOut~='' then
                 elseif sequence and verb=='captureisolation' then
                     assert(type(licence)=='number','Capture isolation requires workshop')
                     lastCommand=line
+                    local name='ui-preview-'..sequence..'.json'
                     local report
                     local ok,rep=pcall(function()
                         local P=require('ale_preview').default()
@@ -939,6 +940,7 @@ if ciOut and ciOut~='' then
                 elseif sequence and verb=='respawnbound' then
                     assert(type(licence)=='number','Respawn-bound proof requires workshop')
                     lastCommand=line
+                    local name='ui-preview-'..sequence..'.json'
                     local report
                     local ok,rep=pcall(function()
                         -- Item 5: three claim/render/release cycles under pooling on;
