@@ -930,6 +930,11 @@ public static class ALEWin {
     $c2=$shotsClose.cycle2
     if($c2 -and !$c2.error){
         Write-Host "Cycle 2 (pool reuse): command=$($c2.command) hostRendered=$($c2.hostRendered) geometryProven=$($c2.geometryProven) transient $($c2.transientBefore)->$($c2.transientDuring)->$($c2.transientAfterCycle) pooled=$($c2.pooledFinal) live=$($c2.liveFinal)"
+        # Accumulation gate: the session spawn tally must stay flat across an
+        # adopting cycle. World scans are GC-noisy; the counter is not.
+        if($null -ne $c2.rigSpawnsSpawned -and $c2.rigSpawnsSpawned -ne 0){
+            throw "Preview accumulation not resolved: cycle 2 spawned $($c2.rigSpawnsSpawned) rig actors (rigSpawns tally)"
+        }
         if($c2.transientDuring -ne $c2.transientBefore){Write-Warning "Cycle 2 grew the world: $($c2.transientBefore)->$($c2.transientDuring) (pool adoption failed or partial)"}
     } elseif($c2){
         Write-Warning "Repeated-cleanup cycle 2 failed: $($c2.error)"
@@ -988,10 +993,12 @@ public static class ALEWin {
             # The 2% specimen-silhouette floor is unachievable on this Shipping
             # build with every proving surface reading back clean (runs
             # 50727390233/50731031416/50733406100: placement k2 + true read-back,
-            # light present, bind proven at bind time). It travels as recorded
-            # evidence in the comparison artifact instead of a hard gate; real
-            # regressions still fail the blank-export and live-slot gates.
+            # light present, bind proven at bind time). It travels as a verdict in
+            # the comparison artifact instead of a silent pass; the evidence
+            # checker certifies only a proven render or an explicit
+            # honest-unavailable milestone, never world noise.
             $silhouetteProven=($rtFraction -ge 0.02)
+            $verdict=if($silhouetteProven){'proven'}else{'unproven-engine-limitation'}
             $distinctA=RegionColors $imgA;$distinctB=RegionColors $imgB
             # The UMG image region stays recorded but unenforced: this build's
             # Slate draws material brushes but never a raw render target brush,
@@ -1007,11 +1014,12 @@ public static class ALEWin {
                 rtDistinctA=$ca.Count;rtDistinctB=$cb.Count;
                 rtSampledPixels=$rtSampled;rtDifferentPixels=$rtDifferent;
                 rtDifferenceFraction=[Math]::Round($rtFraction,4);
-                specimenSilhouetteProven=$silhouetteProven} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'ui-preview-comparison.json')
+                specimenSilhouetteProven=$silhouetteProven;
+                specimenVerdict=$verdict} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'ui-preview-comparison.json')
             Write-Host "Preview comparison: RT exports differ in $rtDifferent/$rtSampled pixels ($([Math]::Round($rtFraction*100,2))%); screen image region differs in $different/$sampled"
             if(!$silhouetteProven){
                 Write-Warning "Specimen silhouette unproven on this Shipping build: every proving surface reads back clean (placement k2, light present, bind proof at bind time) yet the captures hold world-level pixels only — recorded engine limitation, see ui-preview-comparison.json"
-                Pass 'Private 3D preview capture pipeline verified (specimen silhouette unproven on this build)'
+                Pass 'Private 3D preview honestly unavailable (engine limitation: dedicated capture holds world-level pixels only)'
             } else {
                 Pass 'Private 3D preview screenshot comparison verified'
             }
@@ -1032,6 +1040,11 @@ public static class ALEWin {
         Write-Warning "Settled transient delta: after=$($settled.transientAfter) baseline=$($settled.transientBaseline) (documented partial-adoption respawns; see cycle2 counters and flagTally)"
     }
     Write-Host "Settled cleanup: nativeLive=$($settled.nativeLiveAfter), transient actors $($settled.transientAfter)/baseline $($settled.transientBaseline)"
+    # Read-only audit of the game's own item-preview system (RT_ShowItem feed,
+    # MI_ItemShow surfaces, material-brush display): evidence for the rendering
+    # approach decision, never a gate.
+    $audit=Invoke-PreviewCommand 740 'previewaudit'
+    Write-Host "Preview audit: rtShowItem=$($audit.rtShowItem | ConvertTo-Json -Compress -Depth 4) owners=$(@($audit.owners).Count) brushMaterial=$(if($audit.brushMaterialSurface){$audit.brushMaterialSurface.setBrushFromMaterial}else{'nil'})"
 } catch {
     Write-Warning $_.Exception.Message
     if ($script:gameProcess) { try { Shot 'failure' } catch { Write-Warning "Failure screenshot unavailable: $_" } }

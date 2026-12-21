@@ -696,6 +696,7 @@ if ciOut and ciOut~='' then
                                     -- the module-scope pool.
                                     local P2=require('ale_preview').default()
                                     assert(P2.status().hostAttached,'cycle-2 host re-attach failed')
+                                    local sp0=(function() local h=P2.host(); return h and h.stats().rigSpawns or -1 end)()
                                     local transientBefore2=transientModActors()
                                     assert(P2.claim('ci-shots','ci://preview-shots-cycle2',{gem=nameOf(minerals[1])})==true,'cycle-2 claim failed')
                                     local c2=P2.render3d('ci-shots')
@@ -713,6 +714,9 @@ if ciOut and ciOut~='' then
                                     rep.liveFinal=stEnd.live
                                     rep.transientAfterCycle=transientModActors()
                                     rep.lastPop=(h2 and h2.lastPop) or nil
+                                    -- Session spawn tally delta: adoption must add
+                                    -- zero rig actors (accumulation proof).
+                                    rep.rigSpawnsSpawned=((h2 and h2.stats() or {}).rigSpawns or 0)-sp0
                                     return rep
                                 end)
                                 cycle2=ok2 and r2 or {error=tostring(r2)}
@@ -737,6 +741,109 @@ if ciOut and ciOut~='' then
                         end
                     end)
                     if not ok then report={error=tostring(report),diagnostic=diagnostic} end
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
+                elseif sequence and verb=='previewaudit' then
+                    assert(type(licence)=='number','Native preview audit requires workshop')
+                    lastCommand=line
+                    local name='ui-preview-'..sequence..'.json'
+                    -- Read-only investigation of the game's OWN item-preview system
+                    -- (RT_ShowItem + MI_ItemShow_* + SetBrushFromMaterial): who feeds
+                    -- the shared target, whether a material brush draws on this build,
+                    -- and what pixel evidence the shared target holds. No gate; the
+                    -- report decides whether native reuse can carry the preview.
+                    local ok,report=pcall(function()
+                        local rep={schema=1}
+                        local function probe(n,fn)
+                            local pok,v,e=pcall(fn)
+                            if not pok then rep[n]='error:'..tostring(v) elseif v~=nil then rep[n]=v else rep[n]='nil' end
+                        end
+                        local rt=StaticFindObject('/Game/AGCMC/UIMisc/Material/RT_ShowItem.RT_ShowItem')
+                        probe('rtShowItem',function()
+                            if not C.valid(rt) then return nil,'unresolved' end
+                            return {name=C.try(function() return rt:GetFullName() end),
+                                    width=C.try(function() return rt:Blueprint_GetSizeX() end),
+                                    height=C.try(function() return rt:Blueprint_GetSizeY() end)}
+                        end)
+                        probe('rtExport',function()
+                            if not C.valid(rt) then return 'unresolved' end
+                            return exportRenderTarget(rt,'preview-rt-native-'..(tonumber(sequence)==740 and 'a' or 'b'))
+                        end)
+                        -- Bounded scan: components/images whose TextureTarget or brush
+                        -- resource IS the shared target, so the producer is named.
+                        probe('owners',function()
+                            local hits={}
+                            local each=ForEachUObject
+                            if type(each)~='function' then return nil,'ForEachUObject absent' end
+                            local rtName=C.try(function() return rt:GetFullName() end)
+                            each(function(o)
+                                if #hits>=20 then return end
+                                local nm=C.try(function() return o:GetFullName() end)
+                                if type(nm)~='string' then return end
+                                if not (nm:find('SceneCaptureComponent',1,true) or nm:find(':WidgetTree.Image',1,true)) then return end
+                                local tt=C.try(function() return o.TextureTarget end)
+                                if C.valid(tt) and C.try(function() return tt:GetFullName() end)==rtName then
+                                    hits[#hits+1]={kind='textureTarget',name=nm}
+                                end
+                                local br=C.try(function() return o.Brush and o.Brush.ResourceObject end)
+                                if C.valid(br) and C.try(function() return br:GetFullName() end)==rtName then
+                                    hits[#hits+1]={kind='brushResource',name=nm}
+                                end
+                            end)
+                            return hits
+                        end)
+                        -- Item-show material surfaces: parent asset and the FName gate
+                        -- that blocks texture-parameter writes on this engine.
+                        probe('itemShowMaterials',function()
+                            local out={}
+                            for _,base in ipairs({'MI_ItemShow_Plain','MI_ItemShow_CodexMineral','MI_ItemShow_Sketch'}) do
+                                local path='/Game/AGCMC/UIMisc/Material/'..base..'.'..base
+                                local m=StaticFindObject(path)
+                                local e={path=path,exists=C.valid(m)}
+                                if C.valid(m) then
+                                    e.parent=(function()
+                                        local okp,p=pcall(function() return m.Parent end)
+                                        if not okp or not C.valid(p) then return 'nil' end
+                                        return C.try(function() return p:GetFullName() end) or 'nil'
+                                    end)()
+                                    e.fName=(type(FName)=='function') and 'present' or 'absent'
+                                end
+                                out[#out+1]=e
+                            end
+                            return out
+                        end)
+                        -- Display surface: does SetBrushFromMaterial exist, and does a
+                        -- material brush read back on the image? Throwaway widget only.
+                        probe('brushMaterialSurface',function()
+                            local V=require('ale_widgets')
+                            local lib=V.find('Default__WidgetBlueprintLibrary')
+                            local pc2=helper.GetPlayerController()
+                            local root=lib:Create(pc2,V.find('UserWidget'),pc2)
+                            if not C.valid(root) then return nil,'widget root unavailable' end
+                            local s={root=root,tree=StaticConstructObject(V.find('WidgetTree'),root)}
+                            root.WidgetTree=s.tree
+                            local img=V.create(s,'Image')
+                            local mat=StaticFindObject('/Game/AGCMC/UIMisc/Material/MI_ItemShow_CodexMineral.MI_ItemShow_CodexMineral')
+                            local rep2={materialResolves=C.valid(mat)}
+                            if C.valid(mat) then
+                                local okb,e=pcall(function() return img:SetBrushFromMaterial(mat) end)
+                                rep2.setBrushFromMaterial=okb and 'ok' or ('error:'..tostring(e):sub(1,80))
+                                rep2.brushReadback=(function()
+                                    local okr,v=pcall(function()
+                                        local b=img.Brush
+                                        local r=b and (b.Material or b.ResourceObject)
+                                        return (C.valid(r) and r:GetFullName()) or 'nil'
+                                    end)
+                                    return okr and tostring(v) or ('error:'..tostring(v))
+                                end)()
+                            end
+                            pcall(function() root:RemoveFromParent() end)
+                            return rep2
+                        end)
+                        return rep
+                    end)
+                    if not ok then report={error=tostring(report)} end
                     local file=assert(io.open(ciOut..'/'..name,'wb'))
                     file:write(C.json(report));file:close()
                     note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)

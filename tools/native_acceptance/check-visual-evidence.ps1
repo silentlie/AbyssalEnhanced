@@ -70,6 +70,16 @@ try{
     if([int]$comparisonRecord.rtDistinctA -lt 8 -or [int]$comparisonRecord.rtDistinctB -lt 8){throw 'Render-target exports were blank in the harness record'}
     if([double]$comparisonRecord.rtDifferenceFraction -le 0){throw 'Harness record reports no specimen difference in the render targets'}
     if([double]$comparisonRecord.panelFractionA -lt 0.9 -or [double]$comparisonRecord.panelFractionB -lt 0.9){throw 'Preview captures lack the composited panel frame'}
+    # Meaningful visual acceptance: an unproven silhouette certifies only an
+    # explicit honest-unavailable verdict from the harness; a verified-style
+    # claim over world-noise pixels is rejected as vacuous.
+    $verdict=[string]$comparisonRecord.specimenVerdict
+    if($verdict -eq 'unproven-engine-limitation'){
+        $honest=@($result.passed) | Where-Object { $_.StartsWith('Private 3D preview honestly unavailable') }
+        if(!$honest){throw 'Preview certification blocked: specimen silhouette unproven and no honest-unavailable milestone recorded'}
+    } elseif($verdict -ne 'proven'){
+        throw "Missing or unknown specimenVerdict in ui-preview-comparison.json: '$verdict'"
+    }
 }finally{$rtA.Dispose();$rtB.Dispose()}
 # Screen captures stay part of the evidence set (panel compositing); their
 # image regions are recorded but not enforced, since this build's Slate draws
