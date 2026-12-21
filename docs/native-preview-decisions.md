@@ -73,3 +73,22 @@ size/export, bounded owner scan (TextureTarget / brush-resource references),
 MI_ItemShow_* parent + FName availability, and a throwaway-widget
 SetBrushFromMaterial draw probe. Evidence only; no gate consumes it directly —
 the decision above moves when it reports.
+
+## Audit results (run 50759149690)
+
+- The native producer is named: `BP_ItemCamera_C`, placed in Map_Game's
+  PersistentLevel, feeds RT_ShowItem through its `SceneCaptureComponent2D`.
+  The game's item-preview system is therefore a blueprint-owned camera writing
+  a shared target — reusing it for the mod panel means writing the same target
+  the inventory/codex pages read, i.e. binding a shared resource.
+- `MI_ItemShow_Plain/CodexMineral/Sketch` all resolve; every one parents to
+  `M_ItemShow`; FName is absent, so texture-parameter writes stay impossible.
+- `SetBrushFromMaterial` on a throwaway UMG image calls ok with the item-show
+  material, but reading the brush back raises on `SlateBrush.Material`: the
+  material brush binds yet cannot be verified from Lua, and whether Slate draws
+  its content was not proven by that probe alone.
+- Consequence: native reuse would require trusting an unverifiable brush bind
+  and sharing the game's render target. The dedicated mod-owned rig stays the
+  product path; the static fallback above remains the honest display until a
+  provable live path exists. If a future engine surface exposes brush read-back
+  or FName, revisit: the audit gives the exact producer handles.
