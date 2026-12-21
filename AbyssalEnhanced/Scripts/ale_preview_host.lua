@@ -75,7 +75,8 @@ local POOLED = { rigs = {} }
 -- Last adoption decisions, newest last: which proof route carried each claim
 -- (resolved component, proven held proxy, or respawn). The cycle-2 gate reads
 -- the respawn flag; world scans alone cannot separate staleness from death.
-local ADOPT_LOG = {}
+-- C.array: integer-key append order must serialize as a JSON array (ale_core).
+local ADOPT_LOG = C.array()
 local HIDE_SURFACES = { 'SetActorHiddenInGame', 'SetHidden' }
 -- Session-wide spawn tally: every SpawnActor of a rig part, across every host
 -- instance and claim cycle. World scans are noisy under GC, so this counter is
