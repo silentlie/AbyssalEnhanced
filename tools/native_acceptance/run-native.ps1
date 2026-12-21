@@ -892,7 +892,7 @@ public static class ALEWin {
         $client=Bounds
         if($client.Width -ne 1280 -or $client.Height -ne 800 -or !$preview.assets.dynamic){throw 'Inventory preview calibration unavailable'}
         try {
-            Render-State 709 $true
+            if($WorldMode -ne 'always'){ Render-State 709 $true }
             Save-PreviewComparison 710 'chisel-on'
             Focus-Game | Out-Null
             Select-PreviewControl 0.152 0.458
@@ -903,7 +903,7 @@ public static class ALEWin {
             Shot 'phase1c-faceted-native'
             # No shared-target overlay for empty, unknown or locked selections.
         } finally {
-            Render-State 719 $false
+            if($WorldMode -ne 'always'){ Render-State 719 $false }
         }
         Pass 'Phase 1B comparison captures collected and world suppression restored'
     }
