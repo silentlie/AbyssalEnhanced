@@ -681,6 +681,42 @@ if ciOut and ciOut~='' then
                             local transientAfter,pendingAfter=transientModActors()
                             local tallyAfter=transientFlagTally
                             assert(liveAfter==0,'cleanup left native preview slots behind: '..tostring(liveAfter))
+                            -- Repeated cleanup cycle: cycle 1's release pooled
+                            -- the rig; cycle 2 claims through the pool and must
+                            -- not grow the world. World counts are the proof
+                            -- (host counters restart per instance); adoption or
+                            -- fresh-spawn reasons travel with lastPop. A failure
+                            -- degrades to a recorded error so the settled rescan
+                            -- still adjudicates the world state.
+                            local cycle2=nil
+                            do
+                                local ok2,r2=pcall(function()
+                                    -- reset() detached the host; re-fetch default()
+                                    -- so ensureHost re-attaches a fresh one over
+                                    -- the module-scope pool.
+                                    local P2=require('ale_preview').default()
+                                    assert(P2.status().hostAttached,'cycle-2 host re-attach failed')
+                                    local transientBefore2=transientModActors()
+                                    assert(P2.claim('ci-shots','ci://preview-shots-cycle2',{gem=nameOf(minerals[1])})==true,'cycle-2 claim failed')
+                                    local c2=P2.render3d('ci-shots')
+                                    local h2=P2.host()
+                                    local st2=(h2 and h2.stats()) or {}
+                                    local rep={command=c2.command,hostRendered=c2.hostRendered,
+                                        geometryProven=(P2.bindings('ci-shots')~=nil),
+                                        created=st2.created,pooled=st2.pooled,live=st2.live,
+                                        transientBefore=transientBefore2}
+                                    rep.transientDuring=transientModActors()
+                                    local rel=P2.reset()
+                                    rep.releaseErrors=(rel and rel.errors) or {}
+                                    local stEnd=(h2 and h2.stats()) or {}
+                                    rep.pooledFinal=stEnd.pooled
+                                    rep.liveFinal=stEnd.live
+                                    rep.transientAfterCycle=transientModActors()
+                                    rep.lastPop=(h2 and h2.lastPop) or nil
+                                    return rep
+                                end)
+                                cycle2=ok2 and r2 or {error=tostring(r2)}
+                            end
                             -- Per-handle destroy verification travels as evidence;
                             -- the authoritative world check is the settled rescan
                             -- (verb 733), because destroyed actors purge on GC and
@@ -696,7 +732,8 @@ if ciOut and ciOut~='' then
                                 lastReleaseDiag=(hostBefore and hostBefore.lastReleaseDiag) or nil,
                                 hostStatsBefore=(hostBefore and hostBefore.stats and hostBefore.stats()) or nil,
                                 hostLastPop=(hostBefore and hostBefore.lastPop) or nil,
-                                transientBaseline=transientBaseline,releaseErrors=(reset and reset.errors) or {}}
+                                transientBaseline=transientBaseline,releaseErrors=(reset and reset.errors) or {},
+                                cycle2=cycle2}
                         end
                     end)
                     if not ok then report={error=tostring(report),diagnostic=diagnostic} end

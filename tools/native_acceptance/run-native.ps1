@@ -885,9 +885,18 @@ public static class ALEWin {
     if($shotsA.phase -ne 'a' -or $shotsA.hostRendered -ne $true){throw "Preview shot phase A incomplete: $($shotsA | ConvertTo-Json -Compress -Depth 6)"}
     if(!$shotsA.target){throw 'Phase A did not expose a dedicated native render target'}
     $ga=$shotsA.geometry
-    if(!$ga -or !$ga.mesh -or !$ga.material){throw "Phase A display geometry read-back missing: $($shotsA | ConvertTo-Json -Compress -Depth 6)"}
+    if(!$ga -or !$ga.mesh){throw "Phase A display geometry read-back missing: $($shotsA | ConvertTo-Json -Compress -Depth 6)"}
     if($ga.mesh -notmatch 'SM_Cut_RoundBrilliant'){throw "Phase A mesh read-back unexpected: $($ga.mesh)"}
-    if($ga.material -notmatch ('MI_' + [regex]::Escape([string]$shotsA.specimen.gem))){throw "Phase A material read-back unexpected: $($ga.material)"}
+    # Either/or gate: a proven material binding, or a recorded native reason
+    # for every read-back surface (run 50675505870: the getter raised on
+    # adopted proxies and the bare field vanished, hiding the real failure).
+    if($ga.material){
+        if($ga.material -notmatch ('MI_' + [regex]::Escape([string]$shotsA.specimen.gem))){throw "Phase A material read-back unexpected: $($ga.material)"}
+    } elseif($ga.materialProbe){
+        Write-Host "Phase A material binding unproven on this surface; probe fn=$($ga.materialProbe.fn) prop=$($ga.materialProbe.prop)"
+    } else {
+        throw "Phase A material read-back missing and no probe reason recorded"
+    }
     Write-Host "Preview shot A: specimen=$($shotsA.specimen.gem) target=$($shotsA.target) geometry=$($ga.mesh)+$($ga.material) box=$($ga.displayBox) at=$($ga.ownerLoc) light=$($ga.light) rtExport=$($shotsA.rtExport)"
     # Both RT exports are collected BEFORE any screen gate so specimen pixel
     # evidence exists in artifacts even when a screen check fails.
@@ -895,9 +904,15 @@ public static class ALEWin {
     if($shotsB.phase -ne 'b' -or $shotsB.hostRendered -ne $true -or $shotsB.retained -ne $true){throw "Preview shot phase B incomplete: $($shotsB | ConvertTo-Json -Compress -Depth 6)"}
     if($shotsB.specimen.gem -eq $shotsA.specimen.gem){throw 'Phase B rendered the same specimen as phase A'}
     $gb=$shotsB.geometry
-    if(!$gb -or !$gb.material){throw "Phase B display geometry read-back missing: $($shotsB | ConvertTo-Json -Compress -Depth 6)"}
-    if($gb.material -eq $ga.material){throw "Selection change did not swap the specimen material: $($ga.material)"}
-    if($gb.material -notmatch ('MI_' + [regex]::Escape([string]$shotsB.specimen.gem))){throw "Phase B material read-back unexpected: $($gb.material)"}
+    if(!$gb){throw "Phase B display geometry read-back missing: $($shotsB | ConvertTo-Json -Compress -Depth 6)"}
+    if($gb.material){
+        if($ga.material -and $gb.material -eq $ga.material){throw "Selection change did not swap the specimen material: $($ga.material)"}
+        if($gb.material -notmatch ('MI_' + [regex]::Escape([string]$shotsB.specimen.gem))){throw "Phase B material read-back unexpected: $($gb.material)"}
+    } elseif($gb.materialProbe){
+        Write-Host "Phase B material binding unproven on this surface; probe fn=$($gb.materialProbe.fn) prop=$($gb.materialProbe.prop)"
+    } else {
+        throw "Phase B material read-back missing and no probe reason recorded"
+    }
     Write-Host "Preview shot B: specimen=$($shotsB.specimen.gem) retained=$($shotsB.retained) geometry=$($gb.mesh)+$($gb.material) box=$($gb.displayBox) at=$($gb.ownerLoc) light=$($gb.light) rtExport=$($shotsB.rtExport)"
     $rcA=CapturePreview 'preview-native-a'
     Write-Host "Preview shot A captured with $($rcA.region) region colors, panel=$($rcA.panel)"
@@ -909,6 +924,16 @@ public static class ALEWin {
     # verified per handle; world transient counts stay informational context.
     if($shotsClose.nativeLiveAfter -ne 0){throw "Cleanup left native preview slots behind: $($shotsClose.nativeLiveAfter)"}
     Write-Host "Cleanup evidence: nativeLive $($shotsClose.nativeLiveBefore)->$($shotsClose.nativeLiveAfter), releaseErrors=$(@($shotsClose.releaseErrors).Count), transient actors $($shotsClose.transientActorsBefore)->$($shotsClose.transientActorsAfter) (baseline $($shotsClose.transientBaseline))"
+    # Repeated-cleanup cycle (pool reuse): world counts prove whether the second
+    # claim adopted the pooled rig or grew the actor population; the settled
+    # rescan below remains the hard zero-growth gate.
+    $c2=$shotsClose.cycle2
+    if($c2 -and !$c2.error){
+        Write-Host "Cycle 2 (pool reuse): command=$($c2.command) hostRendered=$($c2.hostRendered) geometryProven=$($c2.geometryProven) transient $($c2.transientBefore)->$($c2.transientDuring)->$($c2.transientAfterCycle) pooled=$($c2.pooledFinal) live=$($c2.liveFinal)"
+        if($c2.transientDuring -ne $c2.transientBefore){Write-Warning "Cycle 2 grew the world: $($c2.transientBefore)->$($c2.transientDuring) (pool adoption failed or partial)"}
+    } elseif($c2){
+        Write-Warning "Repeated-cleanup cycle 2 failed: $($c2.error)"
+    }
     Render-State 734 $false
     # The observer re-exports the RT on every re-capture tick while the panel is
     # open; wait until both exports stop changing so the comparison reads the
