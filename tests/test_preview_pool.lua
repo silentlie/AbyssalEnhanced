@@ -30,7 +30,11 @@ local staleHeld = false
 
 local function heldProxy(nm, actor)
     local held = setmetatable({ GetFullName = function() return nm end }, { __index = actor })
-    held.IsValid = function() return not staleHeld end
+    -- Staleness is cross-verb: a proxy held since an earlier verb goes stale,
+    -- but a proxy spawned inside the CURRENT verb is valid even while the flag
+    -- is on (native runs 50838124986/50841168849 render through fresh spawns).
+    local createdWhileStale = staleHeld
+    held.IsValid = function() return not staleHeld or createdWhileStale end
     return held
 end
 
@@ -292,8 +296,11 @@ local before = counts()
 local h3 = Host.new()
 assert(h3.create_preview('adopt') == true, 'pooled adoption create failed')
 local after = counts()
-assert(after.capture == before.capture and after.mesh == before.mesh and after.light == before.light,
-       'pooled adoption spawned new actors: ' .. C.json(counts()))
+-- Phase 1C confirmed fix: a pooled capture component held across verbs no-ops
+-- CaptureScene, so pooled claims respawn ONLY the capture; displays and light
+-- are still adopted with zero respawns.
+assert(after.capture == before.capture + 1 and after.mesh == before.mesh and after.light == before.light,
+       'pooled adoption must respawn only the capture: ' .. C.json(counts()))
 local slot3 = h3.slots['adopt']
 assert(slot3.captureActor.bHidden == false and slot3.displayLight.bHidden == false,
        'adopted rig not un-hidden on adoption')
@@ -341,44 +348,47 @@ for cycle = 1, 3 do
     local sp0 = hh.stats().rigSpawns
     assert(hh.create_preview('cyc-' .. cycle) == true, 'cycle ' .. cycle .. ' create failed')
     local post = counts()
-    assert(post.mesh == pre.mesh and post.capture == pre.capture and post.light == pre.light,
-           'cycle ' .. cycle .. ' spawned new actors instead of adopting the pool')
+    assert(post.mesh == pre.mesh and post.light == pre.light and post.capture == pre.capture + 1,
+           'cycle ' .. cycle .. ' must respawn only the capture from the pool')
     assert(hh.render3d({ slot = 'cyc-' .. cycle, specimen = { gem = gems[cycle] } }) == true,
            'cycle ' .. cycle .. ' render failed')
     assert(hh.release('cyc-' .. cycle) == nil, 'cycle ' .. cycle .. ' release reported survivors')
-    assert(hh.stats().rigSpawns == sp0,
-           'cycle ' .. cycle .. ' grew the session spawn tally: ' .. hh.stats().rigSpawns)
+    assert(hh.stats().rigSpawns == sp0 + 1,
+           'cycle ' .. cycle .. ' spawn tally must grow by exactly the capture respawn: ' .. hh.stats().rigSpawns)
     local fin = counts()
-    assert(fin.mesh == base.mesh and fin.capture == base.capture and fin.light == base.light,
-           'actor count grew across pooling cycles (unbounded pool): ' .. C.json(counts()))
+    assert(fin.mesh == base.mesh and fin.light == base.light and fin.capture == base.capture + cycle,
+           'actor growth across pooling cycles must stay at the documented per-claim capture respawn: ' .. C.json(counts()))
     assert(hh.stats().pooled == 2 and hh.stats().live == 0,
            'pool drifted during cycling: pooled=' .. hh.stats().pooled)
 end
 
 -- 7. Stale held-proxy adoption: when held capture/light proxies go stale across
--- verbs, adoption re-resolves them by stored name and spawns NOTHING; the
--- session spawn tally stays flat. This is the accumulation proof the native
--- cycle-2 gate reads (world scans are noisy under GC; the counter is not).
+-- verbs, displays and light re-resolve by stored name with ZERO respawns, while
+-- the capture is respawned per claim (Phase 1C confirmed fix: a pooled capture
+-- component held across verbs no-ops CaptureScene). The session spawn tally
+-- grows by exactly one capture per claim (world scans are noisy under GC; the
+-- counter is not).
 staleHeld = true
 local h5 = Host.new()
 local spPre = h5.stats().rigSpawns
 local pre5 = counts()
-assert(h5.create_preview('stale') == true, 'stale-adoption create failed')
-assert(counts().mesh == pre5.mesh and counts().capture == pre5.capture and counts().light == pre5.light,
-       'stale adoption respawned actors: ' .. C.json(counts()))
+local okStale, errStale = h5.create_preview('stale')
+assert(okStale == true, 'stale-adoption create failed: ' .. tostring(errStale) .. ' poolN=' .. tostring(h5.stats().pooled) .. ' lastPop=' .. tostring(h5.lastPop and h5.lastPop.reject))
+assert(counts().mesh == pre5.mesh and counts().capture == pre5.capture + 1 and counts().light == pre5.light,
+       'stale adoption must respawn only the capture: ' .. C.json(counts()))
 assert(h5.render3d({ slot = 'stale', specimen = { gem = 'Amethyst' } }) == true,
        'stale-adoption render failed')
 assert(h5.bindings('stale').material == 'MI_Amethyst',
        'stale adoption lost the specimen bind: ' .. tostring(h5.bindings('stale').material))
-assert(h5.stats().rigSpawns == spPre,
-       'stale adoption grew the session spawn tally: ' .. h5.stats().rigSpawns)
+assert(h5.stats().rigSpawns == spPre + 1,
+       'stale adoption spawn tally must grow by exactly the capture respawn: ' .. h5.stats().rigSpawns)
 staleHeld = false
 assert(h5.release('stale') == nil, 'stale-adoption release reported survivors')
 
 -- 8. Purged capture-actor route: when the pooled capture ACTOR name is gone
--- from the world but its component name still resolves, adoption binds the
--- resolved component directly (source 'resolved') and spawns nothing — the
--- engine exposes no owned-component property on resolved actor wrappers.
+-- from the world but its component name still resolves, adoption ignores the
+-- stale capture entirely and respawns a fresh capture for the claim (source
+-- 'owned'); displays and light still re-resolve by name with zero respawns.
 for k in pairs(registry) do
     if k:match('^pm%-cap%-%d+$') then registry[k] = nil end
 end
@@ -387,17 +397,44 @@ local h6 = Host.new()
 local spPre6 = h6.stats().rigSpawns
 local pre6 = counts()
 assert(h6.create_preview('purged') == true, 'purged-capture create failed')
-assert(counts().mesh == pre6.mesh and counts().capture == pre6.capture and counts().light == pre6.light,
-       'purged-capture adoption respawned actors: ' .. C.json(counts()))
-assert(h6.slots['purged'].captureSource == 'resolved',
+assert(counts().mesh == pre6.mesh and counts().capture == pre6.capture + 1 and counts().light == pre6.light,
+       'purged-capture adoption must respawn only the capture: ' .. C.json(counts()))
+assert(h6.slots['purged'].captureSource == 'owned',
        'purged-capture attach source was ' .. tostring(h6.slots['purged'].captureSource))
 assert(h6.render3d({ slot = 'purged', specimen = { gem = 'Ruby' } }) == true, 'purged-capture render failed')
 assert(h6.bindings('purged').material == 'MI_Ruby', 'purged-capture lost the specimen bind')
-assert(h6.stats().rigSpawns == spPre6, 'purged-capture adoption grew the session spawn tally')
+assert(h6.stats().rigSpawns == spPre6 + 1, 'purged-capture spawn tally must grow by exactly the capture respawn')
 staleHeld = false
 assert(h6.release('purged') == nil, 'purged-capture release reported survivors')
 local h4 = Host.new()
 assert(h4.release('ghost') == nil, 'unknown slot release must be a silent no-op')
 assert(h4.release('cyc-3') == nil and h4.stats().pooled == 2, 'double release re-pooled')
 
-print('Preview pool lifecycle contract passed: fresh-vs-pooled parity, material read-back after bind and reuse, registration/transform/lighting proof, RT binding identity, cleanup and bounded pooling')
+-- 9. Phase 1C isolation switch: disabling pooling stops adoption (every claim
+-- spawns a fresh rig and retained actors stay unregistered), while re-enabling
+-- restores pooled reuse from rigs retained before the switch was turned off.
+local h7 = Host.new()
+h7.setPoolingEnabled(false)
+assert(h7.stats().poolingEnabled == false, 'stats must report pooling disabled')
+local pre7 = counts()
+local sp7 = h7.stats().rigSpawns
+assert(h7.create_preview('nopool') == true, 'claim with pooling disabled failed')
+assert(counts().capture == pre7.capture + 1,
+       'disabled pooling must spawn a fresh capture instead of adopting: ' .. C.json(counts()))
+assert(h7.render3d({ slot = 'nopool', specimen = { gem = 'Amethyst' } }) == true,
+       'disabled-pooling render failed')
+assert(counts().mesh == pre7.mesh + 12 and counts().light == pre7.light + 1,
+       'disabled pooling must spawn fresh displays and light: ' .. C.json(counts()))
+h7.release('nopool')
+assert(h7.stats().pooled == 2, 'disabled pooling must not register retained rigs: pooled=' .. h7.stats().pooled)
+assert(h7.stats().rigSpawns > sp7, 'disabled pooling must count its fresh spawns')
+h7.setPoolingEnabled(true)
+assert(h7.stats().poolingEnabled == true, 'stats must report pooling re-enabled')
+local h8 = Host.new()
+local pre8 = counts()
+assert(h8.create_preview('readopt') == true, 'claim after re-enabling failed')
+assert(counts().capture == pre8.capture + 1 and counts().mesh == pre8.mesh,
+       're-enabled pooling must respawn only the capture from retained rigs: ' .. C.json(counts()))
+h8.release('readopt')
+
+print('Preview pool lifecycle contract passed: fresh-vs-pooled parity, material read-back after bind and reuse, registration/transform/lighting proof, RT binding identity, cleanup, bounded pooling and the Phase 1C isolation switch')

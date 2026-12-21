@@ -1,6 +1,17 @@
 # Run only on the dedicated interactive Windows CI account.
 param([ValidateSet(1,2,3)][int]$Licence=1)
 $ErrorActionPreference = 'Stop'
+# Phase 1C isolation configuration. Empty workflow inputs (push runs) fall
+# through to the shipped defaults, so default behaviour is unchanged.
+$WorldMode = if($env:ALE_CI_WORLD){$env:ALE_CI_WORLD}else{'toggle'}
+$PoolingMode = if($env:ALE_CI_POOLING){$env:ALE_CI_POOLING}else{'enabled'}
+$ProfileMode = if($env:ALE_CI_PROFILE){$env:ALE_CI_PROFILE}else{'full'}
+$PauseMode = if($env:ALE_CI_PAUSE){$env:ALE_CI_PAUSE}else{'enabled'}
+if($WorldMode -notin @('toggle','always')){throw "Unknown ALE_CI_WORLD '$WorldMode'"}
+if($PoolingMode -notin @('enabled','disabled')){throw "Unknown ALE_CI_POOLING '$PoolingMode'"}
+if($ProfileMode -notin @('preview','full')){throw "Unknown ALE_CI_PROFILE '$ProfileMode'"}
+if($PauseMode -notin @('enabled','disabled')){throw "Unknown ALE_CI_PAUSE '$PauseMode'"}
+$WantWorldRendering = if($WorldMode -eq 'always'){$true}else{$false}
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $candidate = Join-Path $root 'candidate'
 $expectedCandidate = $env:ALE_EXPECTED_CANDIDATE
@@ -29,6 +40,15 @@ $scriptsMoved = $false
 $recoveryCreated = $false
 $passed = [System.Collections.Generic.List[string]]::new()
 function Pass($name) { $passed.Add($name); Write-Host "PASS $name" }
+# Phase 1C: per-axis verdicts, written after each axis is adjudicated so a
+# later gate failure still leaves the earlier verdicts in the artifacts. A
+# successful API call, blank image or background-only delta never yields a
+# proven verdict here.
+$script:verdicts=[ordered]@{pipelineExecution='pending';materialBinding='pending';gemstoneGeometryVisibility='pending';specimenDifferentiation='pending';umgPresentation='pending';resourceLifecycle='pending'}
+function Set-Verdict([string]$axis,[string]$value){
+    $script:verdicts[$axis]=$value
+    $script:verdicts | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'ui-preview-verdicts.json')
+}
 function Read-State {
     # The observer rewrites state.json from the game thread every tick; a read
     # that lands mid-write sees an empty or partial file. Retry briefly so a
@@ -157,6 +177,16 @@ function Key([byte]$key) {
     Focus-Game | Out-Null
     [ALEWin]::keybd_event($key,0,0,[UIntPtr]::Zero)
     Start-Sleep -Milliseconds 350
+    [ALEWin]::keybd_event($key,0,2,[UIntPtr]::Zero)
+}
+# Hold a key down across several frames: under WARP full-world rendering the
+# engine can sample input once per frame, so a 350 ms tap between frames is
+# missed entirely. One down event held for $ms spans multiple frames without
+# generating autorepeat (only one down is sent).
+function Hold-Key([byte]$key,[int]$ms) {
+    Focus-Game | Out-Null
+    [ALEWin]::keybd_event($key,0,0,[UIntPtr]::Zero)
+    Start-Sleep -Milliseconds $ms
     [ALEWin]::keybd_event($key,0,2,[UIntPtr]::Zero)
 }
 function Render-State([int]$seq,[bool]$enabled) {
@@ -420,16 +450,17 @@ public static class ALEWin {
     } while ((Get-Date) -lt $until)
     if ($script:gameWindowHandle -eq [IntPtr]::Zero) { throw 'No usable game window at launch' }
     Write-Host "Cached game window handle $($script:gameWindowHandle) at $($candidateRect.Right-$candidateRect.Left)x$($candidateRect.Bottom-$candidateRect.Top)"
-    Wait-State 'UE4SS observer and world suppression' {param($s) $s.tick -gt 0 -and $s.worldRendering -eq $false} 120 | Out-Null
+    Wait-State 'UE4SS observer and world suppression' {param($s,$want) $s.tick -gt 0 -and $s.worldRendering -eq $want} 120 @($WantWorldRendering) | Out-Null
     if (@($script:gameProcess.Modules | ForEach-Object ModuleName) -notcontains 'd3d10warp.dll') { throw 'WARP module not loaded' }
     Pass 'WARP runtime loaded'
     Start-Sleep -Seconds 15
     Shot '00-title'
     # Calibrated against 1280x800 title capture from run 49808887341.
     Click 0.271 0.454
-    Wait-State 'Expected workshop licence and world rendering disabled' {param($state,$expectedLicence) $state.licence -eq $expectedLicence -and $state.worldRendering -eq $false} 150 @($Licence) | Out-Null
+    Wait-State 'Expected workshop licence and world rendering disabled' {param($state,$expectedLicence,$want) $state.licence -eq $expectedLicence -and $state.worldRendering -eq $want} 150 @($Licence,$WantWorldRendering) | Out-Null
     # Invoke the production ale_ui_audit command once in the stable, real workshop.
     # Do this before probes that could load or construct UI resources.
+    if($ProfileMode -eq 'full'){
     $auditPath=Join-Path $out 'ui-native-audit.json'
     $auditErrorPath=Join-Path $out 'ui-native-audit-error.json'
     if((Test-Path -LiteralPath $auditPath) -or (Test-Path -LiteralPath $auditErrorPath)){throw 'Stale audit evidence in run directory'}
@@ -704,9 +735,14 @@ public static class ALEWin {
     Wait-State 'Compact final catalogue navigation' {param($s) $s.ui.page -eq 'catalogue'} | Out-Null
     Pass 'Compact interactive acceptance'
     Set-Resolution 202 'resbase' 1280 800
-    Pause-State 1 $true
-    Shot '05-paused'
-    Pause-State 2 $false
+    if($PauseMode -eq 'enabled'){
+        Pause-State 1 $true
+        Shot '05-paused'
+        Pause-State 2 $false
+    } else {
+        Shot '05-paused'
+        Pass 'Experiment configuration: gameplay pause disabled'
+    }
     Click-Target 'close'
     Wait-State 'Close native viewport' {param($s) !$s.ui.active} | Out-Null
     Key 119
@@ -714,6 +750,10 @@ public static class ALEWin {
     Shot '06-fallback'
     Key 119
     Wait-State 'F8 fallback closed' {param($s) !$s.overlay} | Out-Null
+    }
+    # Preview captures are compared at the calibrated 1280x800 client size in
+    # every profile, so pin the resolution before the preview section runs.
+    Set-Resolution 202 'resbase' 1280 800
     # After all existing acceptance checks, inspect the shared preview system before
     # and after the game's normal Inventory shortcut (I, visible on the native HUD).
     # Do not invoke a game selection or spawn any actors; original fixture is recovered.
@@ -722,8 +762,31 @@ public static class ALEWin {
     Wait-State 'Item preview baseline discovery' {param($s,$expected) $s.command -eq $expected} 180 @($cmd) | Out-Null
     $baseline=Get-Content -LiteralPath (Join-Path $out 'ui-preview-baseline.json') -Raw | ConvertFrom-Json -Depth 100
     if($baseline.error -or $baseline.metadataOnly -ne $true -or $baseline.visited -le 0 -or !$baseline.assets.target){throw "Preview baseline invalid: $($baseline.error)"}
-    Key 73
+    Hold-Key 73 1500
     Start-Sleep -Seconds 4
+    # The game inventory binds its transient item-show material when the page
+    # opens; under always-on world rendering the WARP runner's UI thread can lag
+    # behind this fixed wait, so probe (read-only scan) and re-press only when
+    # the page was never instantiated, before the calibration gate. Identical
+    # in every experiment run.
+    $midOk=$false
+    for($try=1;$try -le 8 -and !$midOk;$try++){
+        $cmd='741 midcheck'
+        Write-Command $cmd
+        Wait-State "Inventory MID probe $try" {param($s,$expected) $s.command -eq $expected} 90 @($cmd) | Out-Null
+        $probe=Get-Content -LiteralPath (Join-Path $out 'ui-preview-741.json') -Raw | ConvertFrom-Json -Depth 100
+        if($probe.error){throw "Inventory MID probe failed: $($probe.error)"}
+        $midOk=[bool]$probe.midPresent
+        Write-Host "Inventory MID probe $($try): present=$($midOk) transientPage=$($probe.transientPage) tick=$($probe.tick)"
+        if(!$midOk){
+            # Re-press only when the inventory page was never instantiated; a
+            # blind re-press would toggle a slowly-opening inventory closed.
+            # Hold the key so a frame-starved engine still samples the press.
+            if(-not [bool]$probe.transientPage){ Hold-Key 73 1500 }
+            Start-Sleep -Seconds 6
+        }
+    }
+    if(!$midOk){throw 'Game inventory never bound its transient item-show material after eight probes'}
     Shot 'preview-native-inventory'
     try {
         $cmd='702 previewopen'
@@ -846,7 +909,7 @@ public static class ALEWin {
         $client=Bounds
         if($client.Width -ne 1280 -or $client.Height -ne 800 -or !$preview.assets.dynamic){throw 'Inventory preview calibration unavailable'}
         try {
-            Render-State 709 $true
+            if($WorldMode -ne 'always'){ Render-State 709 $true }
             Save-PreviewComparison 710 'chisel-on'
             Focus-Game | Out-Null
             Select-PreviewControl 0.152 0.458
@@ -857,7 +920,7 @@ public static class ALEWin {
             Shot 'phase1c-faceted-native'
             # No shared-target overlay for empty, unknown or locked selections.
         } finally {
-            Render-State 719 $false
+            if($WorldMode -ne 'always'){ Render-State 719 $false }
         }
         Pass 'Phase 1B comparison captures collected and world suppression restored'
     }
@@ -872,6 +935,7 @@ public static class ALEWin {
     if($prCleanup.slots -ne 0 -or $prCleanup.placeholder -ne 'missing_slot'){throw 'Cleanup did not remove preview slots'}
     Write-Host ('Production preview: discovery matched='+$previewRender.discovery.matched+' rendering='+$prRendering.command+' specimen='+$prRendering.specimen.gem+' cleanup='+$prCleanup.placeholder)
     Pass 'Production private preview pipeline validated: gemstone rendering, selection change, cleanup'
+    Set-Verdict pipelineExecution 'pass'
     # Read-only audit of the game's own item-preview system (RT_ShowItem feed,
     # MI_ItemShow surfaces, material-brush display): evidence for the rendering
     # approach decision, never a gate. Runs BEFORE the shot gates so its
@@ -887,7 +951,7 @@ public static class ALEWin {
     # World rendering ON for the shots: the dedicated capture must actually
     # render the scene; under world suppression the capture target stays flat
     # and the pixel comparison cannot distinguish specimens. Restored after.
-    Render-State 733 $true
+    if($WorldMode -ne 'always'){ Render-State 733 $true }
     $shotsA=Invoke-PreviewCommand 730 'previewshots'
     if($shotsA.phase -ne 'a' -or $shotsA.hostRendered -ne $true){throw "Preview shot phase A incomplete: $($shotsA | ConvertTo-Json -Compress -Depth 6)"}
     if(!$shotsA.target){throw 'Phase A did not expose a dedicated native render target'}
@@ -905,6 +969,8 @@ public static class ALEWin {
         throw "Phase A material read-back missing and no probe reason recorded"
     }
     Write-Host "Preview shot A: specimen=$($shotsA.specimen.gem) target=$($shotsA.target) geometry=$($ga.mesh)+$($ga.material) box=$($ga.displayBox) at=$($ga.ownerLoc) light=$($ga.light) rtExport=$($shotsA.rtExport)"
+    Set-Verdict materialBinding $(if($ga.material){'proven'}else{'unproven-probe-recorded'})
+    Set-Verdict gemstoneGeometryVisibility $(if($ga.hidden -eq 'visible'){'visible-readback'}elseif($ga.mesh){'mesh-readback-unproven-visibility'}else{'missing'})
     # Both RT exports are collected BEFORE any screen gate so specimen pixel
     # evidence exists in artifacts even when a screen check fails.
     $shotsB=Invoke-PreviewCommand 731 'previewshots'
@@ -925,6 +991,7 @@ public static class ALEWin {
     Write-Host "Preview shot A captured with $($rcA.region) region colors, panel=$($rcA.panel)"
     $rcB=CapturePreview 'preview-native-b'
     Write-Host "Preview shot B captured with $($rcB.region) region colors, panel=$($rcB.panel)"
+    Set-Verdict umgPresentation $(if($rcA.panel -ge 0.9 -and $rcB.panel -ge 0.9){'panel-composited'}else{'not-composited'})
     $shotsClose=Invoke-PreviewCommand 732 'previewshots'
     if($shotsClose.phase -ne 'cleanup' -or $shotsClose.slots -ne 0){throw "Preview shot cleanup failed: $($shotsClose | ConvertTo-Json -Compress -Depth 6)"}
     # Native cleanup evidence: host slots freed and every owned actor destroy
@@ -941,7 +1008,7 @@ public static class ALEWin {
     } elseif($c2){
         Write-Warning "Repeated-cleanup cycle 2 failed: $($c2.error)"
     }
-    Render-State 734 $false
+    if($WorldMode -ne 'always'){ Render-State 734 $false }
     # The observer re-exports the RT on every re-capture tick while the panel is
     # open; wait until both exports stop changing so the comparison reads the
     # settled capture, not a mid-write file.
@@ -1008,6 +1075,7 @@ public static class ALEWin {
             # honest-unavailable milestone, never world noise.
             $silhouetteProven=($rtFraction -ge 0.02)
             $verdict=if($silhouetteProven){'proven'}else{'unproven-engine-limitation'}
+            Set-Verdict specimenDifferentiation $(if($silhouetteProven){'proven'}elseif($exportsBlank){'unproven-blank-export'}else{'unproven-world-noise'})
             $distinctA=RegionColors $imgA;$distinctB=RegionColors $imgB
             # The UMG image region stays recorded but unenforced: this build's
             # Slate draws material brushes but never a raw render target brush,
@@ -1042,6 +1110,7 @@ public static class ALEWin {
     Start-Sleep -Seconds 8
     $settled=Invoke-PreviewCommand 733 'previewshots'
     if($settled.nativeLiveAfter -ne 0){throw "Cleanup left native preview slots behind after settle: $($settled.nativeLiveAfter)"}
+    Set-Verdict resourceLifecycle 'clean'
     # Settled transient delta is advisory: adoption resolves capture components
     # by name (no respawn), engine destroy stays inert, so a residual delta only
     # means a proxy failed to resolve. The hard accumulation proof is the
@@ -1054,7 +1123,20 @@ public static class ALEWin {
     # accumulation evidence; the spawn-site log names the stray surface when
     # the session tally grows across an adopting cycle.
     if($null -ne $c2.rigSpawnsSpawned -and $c2.rigSpawnsSpawned -ne 0){
-        throw "Preview accumulation not resolved: cycle 2 spawned $($c2.rigSpawnsSpawned) rig actors; spawnLog=$($c2.spawnLog | ConvertTo-Json -Compress -Depth 3)"
+        if($PoolingMode -eq 'enabled'){
+            # Phase 1C confirmed fix: pooled claims respawn exactly one capture
+            # actor (the stale cross-verb component no-ops CaptureScene);
+            # displays and light stay adopted. Anything above that bound is
+            # runaway accumulation again.
+            if($c2.rigSpawnsSpawned -gt 1){
+                throw "Preview accumulation not resolved: cycle 2 spawned $($c2.rigSpawnsSpawned) rig actors (bound is the single capture respawn); spawnLog=$($c2.spawnLog | ConvertTo-Json -Compress -Depth 3)"
+            }
+            Write-Host "Cycle 2 respawned $($c2.rigSpawnsSpawned) capture actor(s) as documented by the Phase 1C fix"
+        } else {
+            # Pooling disabled by config (experiments C/D): fresh spawns per claim
+            # are the measured variable, not a regression.
+            Write-Warning "Pooling disabled by config: cycle 2 spawned $($c2.rigSpawnsSpawned) rig actors (expected with pooling off); spawnLog=$($c2.spawnLog | ConvertTo-Json -Compress -Depth 3)"
+        }
     }
 } catch {
     Write-Warning $_.Exception.Message
@@ -1090,7 +1172,7 @@ public static class ALEWin {
                 ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $out -Force }
         }
         $script:visualResults.ToArray() | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $out 'visual-report.json')
-        [ordered]@{commit=$env:GITHUB_SHA;candidate=$expectedCandidate;licence=$Licence;passed=@($passed.ToArray());localFixture=$fixture;recoveryPending=(Test-Path -LiteralPath $recovery)} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'result.json')
+        [ordered]@{commit=$env:GITHUB_SHA;candidate=$expectedCandidate;licence=$Licence;passed=@($passed.ToArray());localFixture=$fixture;recoveryPending=(Test-Path -LiteralPath $recovery);experiment=[ordered]@{world=$WorldMode;pooling=$PoolingMode;profile=$ProfileMode;pause=$PauseMode};verdicts=$script:verdicts} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'result.json')
         Remove-Item Env:ALE_NATIVE_CI_OUT -ErrorAction SilentlyContinue
     }
 }
