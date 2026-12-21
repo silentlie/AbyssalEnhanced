@@ -473,8 +473,14 @@ function M.new(options)
                         reg = C.try(function() return comp:IsRegistered() end)
                     end
                     local scaleSource = scaleActor(actor)
+                    -- Spawn transforms can be ignored on this surface (the
+                    -- capture and light place through K2 for exactly this
+                    -- reason); place the display too and read back where it
+                    -- actually stands, or the capture frustum never sees it.
+                    local placed, locRb = placeActor(actor, loc)
                     actors[#actors + 1] = { actor = actor, component = comp, source = source,
                                             scale = scaleSource, registered = reg,
+                                            placement = placed, loc = locRb,
                                             name = C.try(function() return actor:GetFullName() end) }
                 else
                     firstErr = firstErr or ('display component failed: ' .. tostring(cerr))
@@ -489,9 +495,13 @@ function M.new(options)
         -- settled RT held only the world). A mod-owned point light above the
         -- display cluster makes the specimen silhouette readable in captures.
         local lightCls = findObject(POINT_LIGHT_CLASS) or loadAsset(POINT_LIGHT_CLASS)
-        if not slot.displayLight and valid(lightCls) then
+        if not valid(lightCls) and not slot.displayLight then
+            -- An unlit specimen renders black-on-black in the night-dark
+            -- interior; an absent light must say why instead of vanishing.
+            slot.displayLightReason = 'light class unresolved'
+        elseif not slot.displayLight then
             -- Directly above the cluster centre: lights every azimuth offset.
-            local light = try(function()
+            local light, lerr = try(function()
                 return world:SpawnActor(lightCls,
                     { X = frame.anchor.X, Y = frame.anchor.Y, Z = frame.anchor.Z + 48 },
                     { Pitch = 0, Yaw = 0, Roll = 0 })
@@ -502,6 +512,8 @@ function M.new(options)
                 frame.lightPlacement = lp
                 frame.lightLoc = lrb
                 slot.displayLight = light
+            else
+                slot.displayLightReason = 'light spawn failed: ' .. tostring(lerr)
             end
         end
         return #actors, nil
@@ -522,6 +534,26 @@ function M.new(options)
                 if not valid(meshReadback(entry.component)) then
                     entry.component.StaticMesh = mesh
                     assert(valid(meshReadback(entry.component)), 'mesh binding did not stick')
+                end
+                -- Material bind ladder: the two-argument setter proved inert on
+                -- owned component proxies (run 50727390233: GetMaterial read nil
+                -- while the mesh stuck via its property fallback). Try each
+                -- surface until the read-back proves the bind; the proven
+                -- surface or the failure reason travels as evidence.
+                if valid(materialReadback(entry.component)) then
+                    entry.materialBind = 'readback'
+                else
+                    for _, attempt in ipairs({
+                        { label = 'arity', fn = function() entry.component:SetMaterial(material) end },
+                        { label = 'property', fn = function() entry.component.Materials = { material } end },
+                    }) do
+                        try(attempt.fn)
+                        if valid(materialReadback(entry.component)) then
+                            entry.materialBind = attempt.label
+                            break
+                        end
+                    end
+                    entry.materialBind = entry.materialBind or 'unverified'
                 end
                 return true
             end)
@@ -989,6 +1021,15 @@ function M.new(options)
         return {mesh = name(mesh), material = name(mat),
                 materialProbe = {fn = probe(function() return comp:GetMaterial(0) end),
                                  prop = probe(function() return comp.Materials and comp.Materials[1] end)},
+                -- Which surface proved each bind, where the display actually
+                -- stands and why a light is absent: the artifacts must separate
+                -- "bind inert" from "geometry outside the frustum" from
+                -- "unlit" instead of guessing (run 50727390233).
+                materialBind = entry.materialBind or 'none',
+                displaySource = slot.displaySource or 'none',
+                displayPlacement = entry.placement or 'none',
+                displayLoc = fmtVec(entry.loc),
+                displayLightReason = slot.displayLightReason or 'none',
                 actors = #slot.displayActors, meshActors = stuck,
                 scale = C.try(function() return entry.scale end) or 'none',
                 hidden = (hiddenRb == true and 'hidden') or (hiddenRb == false and 'visible') or tostring(hiddenRb),
