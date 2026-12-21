@@ -400,12 +400,14 @@ if ciOut and ciOut~='' then
                     local ok,report=pcall(function()
                         local trace=require('ale_ci_preview_trace')
                         local rep,_=trace.scan()
-                        local mid=false;local visible=0
+                        local mid=false;local visible=0;local transient=false
                         for _,c in ipairs(rep.consumers or {}) do
+                            local nm=tostring(c.name or '')
+                            if nm:find('/Engine/Transient',1,true) and nm:find('WBP_CharacterPage',1,true) then transient=true end
                             if c.visible==true then visible=visible+1 end
                             if c.visible==true and tostring(c.brushResource or ''):match('^MaterialInstanceDynamic ') then mid=true end
                         end
-                        return {midPresent=mid,visibleConsumers=visible,consumers=#(rep.consumers or {})}
+                        return {midPresent=mid,transientPage=transient,visibleConsumers=visible,consumers=#(rep.consumers or {})}
                     end)
                     if not ok then report={error=tostring(report)} end
                     local file=assert(io.open(ciOut..'/ui-preview-'..sequence..'.json','wb'))

@@ -756,20 +756,26 @@ public static class ALEWin {
     Start-Sleep -Seconds 4
     # The game inventory binds its transient item-show material when the page
     # opens; under always-on world rendering the WARP runner's UI thread can lag
-    # behind this fixed wait, so probe (read-only scan) and re-press up to six
-    # times before the calibration gate. Identical in every experiment run.
+    # behind this fixed wait, so probe (read-only scan) and re-press only when
+    # the page was never instantiated, before the calibration gate. Identical
+    # in every experiment run.
     $midOk=$false
-    for($try=1;$try -le 6 -and !$midOk;$try++){
+    for($try=1;$try -le 8 -and !$midOk;$try++){
         $cmd='741 midcheck'
         Write-Command $cmd
         Wait-State "Inventory MID probe $try" {param($s,$expected) $s.command -eq $expected} 90 @($cmd) | Out-Null
         $probe=Get-Content -LiteralPath (Join-Path $out 'ui-preview-741.json') -Raw | ConvertFrom-Json -Depth 100
         if($probe.error){throw "Inventory MID probe failed: $($probe.error)"}
         $midOk=[bool]$probe.midPresent
-        Write-Host "Inventory MID probe $($try): present=$($midOk)"
-        if(!$midOk){ Key 73; Start-Sleep -Seconds 4 }
+        Write-Host "Inventory MID probe $($try): present=$($midOk) transientPage=$($probe.transientPage)"
+        if(!$midOk){
+            # Re-press only when the inventory page was never instantiated; a
+            # blind re-press would toggle a slowly-opening inventory closed.
+            if(-not [bool]$probe.transientPage){ Key 73 }
+            Start-Sleep -Seconds 6
+        }
     }
-    if(!$midOk){throw 'Game inventory never bound its transient item-show material after six probes'}
+    if(!$midOk){throw 'Game inventory never bound its transient item-show material after eight probes'}
     Shot 'preview-native-inventory'
     try {
         $cmd='702 previewopen'
