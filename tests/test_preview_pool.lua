@@ -96,11 +96,15 @@ local function captureActor(vantage, rot)
     spawnN = spawnN + 1
     local nm = 'pm-cap-' .. spawnN
     local pos = nil
+    -- Component carries its own unique name and registry entry so adoption can
+    -- resolve the component directly when the actor route is purged.
+    local comp = stub(nm .. '.SceneCaptureComponent2D', {
+        TextureTarget = nil,
+        CaptureScene = function(self) self.captured = (self.captured or 0) + 1 end
+    })
+    registry[comp:GetFullName()] = comp
     local actor = stub(nm, {
-        SceneCaptureComponent2D = stub('SceneCaptureComponent2D', {
-            TextureTarget = nil,
-            CaptureScene = function(self) self.captured = (self.captured or 0) + 1 end
-        }),
+        SceneCaptureComponent2D = comp,
         K2_SetActorLocation = function(self, v) pos = { X = v.X, Y = v.Y, Z = v.Z } end,
         K2_GetActorLocation = function() return pos end,
         K2_DestroyActor = inertDestroy
@@ -362,6 +366,28 @@ assert(h5.stats().rigSpawns == spPre,
        'stale adoption grew the session spawn tally: ' .. h5.stats().rigSpawns)
 staleHeld = false
 assert(h5.release('stale') == nil, 'stale-adoption release reported survivors')
+
+-- 8. Purged capture-actor route: when the pooled capture ACTOR name is gone
+-- from the world but its component name still resolves, adoption binds the
+-- resolved component directly (source 'resolved') and spawns nothing — the
+-- engine exposes no owned-component property on resolved actor wrappers.
+for k in pairs(registry) do
+    if k:match('^pm%-cap%-%d+$') then registry[k] = nil end
+end
+staleHeld = true
+local h6 = Host.new()
+local spPre6 = h6.stats().rigSpawns
+local pre6 = counts()
+assert(h6.create_preview('purged') == true, 'purged-capture create failed')
+assert(counts().mesh == pre6.mesh and counts().capture == pre6.capture and counts().light == pre6.light,
+       'purged-capture adoption respawned actors: ' .. C.json(counts()))
+assert(h6.slots['purged'].captureSource == 'resolved',
+       'purged-capture attach source was ' .. tostring(h6.slots['purged'].captureSource))
+assert(h6.render3d({ slot = 'purged', specimen = { gem = 'Ruby' } }) == true, 'purged-capture render failed')
+assert(h6.bindings('purged').material == 'MI_Ruby', 'purged-capture lost the specimen bind')
+assert(h6.stats().rigSpawns == spPre6, 'purged-capture adoption grew the session spawn tally')
+staleHeld = false
+assert(h6.release('purged') == nil, 'purged-capture release reported survivors')
 local h4 = Host.new()
 assert(h4.release('ghost') == nil, 'unknown slot release must be a silent no-op')
 assert(h4.release('cyc-3') == nil and h4.stats().pooled == 2, 'double release re-pooled')

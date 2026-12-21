@@ -401,9 +401,16 @@ function M.new(options)
     -- ASceneCapture2D owns its SceneCaptureComponent2D root; the owned
     -- component is preferred because a component added at runtime may never
     -- join the scene (an unregistered duplicate captures nothing). The owned
-    -- member is read as a property; a component is only added if absent.
-    local function attachCapture(actor, rt)
+    -- member is read as a property; a component is only added if absent. A
+    -- pre-resolved component (adoption by stored name) wins over every actor
+    -- route: on this engine a StaticFindObject-resolved SceneCapture2D wrapper
+    -- exposes neither the owned component property nor GetComponentByClass,
+    -- and AddComponentByClass on it raises 'scene capture component unavailable'.
+    local function attachCapture(actor, rt, precomp)
         local comp, source = nil, 'owned'
+        if valid(precomp) then
+            comp, source = precomp, 'resolved'
+        else
         local ok = pcall(function() comp = actor.SceneCaptureComponent2D end)
         if not ok or not valid(comp) then
             -- The owned member may not be reflected by name; the actor's own
@@ -426,6 +433,7 @@ function M.new(options)
                 return actor:AddComponentByClass(cls, false, { X = 0, Y = 0, Z = 0 }, true)
             end)
             if not valid(comp) then return nil, err or 'scene capture component unavailable' end
+        end
         end
         local bound = try(function()
             comp.TextureTarget = rt
@@ -670,26 +678,32 @@ function M.new(options)
         -- per session. The rig carries its own frame, so the reused capture
         -- keeps its anchor sector (capture isolation survives reuse).
         local rig = popRig()
-        local actor, frame
+        local actor, frame, precomp
         if rig then
             frame = rig.frame
-            if valid(rig.capture) then
-                actor = rig.capture
-                hideActor(actor, false)
-            else
-                -- Pooled capture died or went stale: spawn a fresh one at the
-                -- rig's own vantage so adopted displays stay inside its frustum.
-                actor = createCapture(id, rig.frame)
+            actor = rig.capture
+            if not valid(actor) then
+                -- Held capture proxies go stale across verbs. A resolved
+                -- SceneCapture2D wrapper exposes neither the owned component
+                -- property nor GetComponentByClass (run 50753965747 phase A),
+                -- so the capture COMPONENT resolves by name first, like display
+                -- roots; the actor route is only a placement/hide fallback.
+                precomp = rig.captureCompName and resolveByName(rig.captureCompName) or nil
+                actor = resolveByName(rig.captureName)
+                if not valid(actor) and not valid(precomp) then
+                    actor = createCapture(id, rig.frame)
+                end
             end
+            if valid(actor) then hideActor(actor, false) end
         else
             actor, frame = createCapture(id)
         end
-        if not valid(actor) then
+        if not valid(actor) and not valid(precomp) then
             -- Release the orphaned target before degrading; never leak native resources.
             H.degraded = H.degraded + 1
             return nil, frame
         end
-        local comp, source = attachCapture(actor, rt)
+        local comp, source = attachCapture(actor, rt, precomp)
         if not valid(comp) then H.degraded = H.degraded + 1; return nil, source end
         H.slots[id] = { renderTarget = rt, captureActor = actor, capture = comp,
                         captureSource = source, specimen = nil, frame = frame }
@@ -915,6 +929,7 @@ function M.new(options)
         end
         local rig = { frame = slot.frame, displays = {}, light = nil, capture = nil }
         rig.captureName = C.try(function() return slot.captureActor and slot.captureActor:GetFullName() end)
+        rig.captureCompName = C.try(function() return slot.capture and slot.capture:GetFullName() end)
         rig.lightName = C.try(function() return slot.displayLight and slot.displayLight:GetFullName() end)
         for _, entry in ipairs(aliveDisplays) do
             poolHide(entry.actor)

@@ -871,6 +871,12 @@ public static class ALEWin {
     if($prCleanup.slots -ne 0 -or $prCleanup.placeholder -ne 'missing_slot'){throw 'Cleanup did not remove preview slots'}
     Write-Host ('Production preview: discovery matched='+$previewRender.discovery.matched+' rendering='+$prRendering.command+' specimen='+$prRendering.specimen.gem+' cleanup='+$prCleanup.placeholder)
     Pass 'Production private preview pipeline validated: gemstone rendering, selection change, cleanup'
+    # Read-only audit of the game's own item-preview system (RT_ShowItem feed,
+    # MI_ItemShow surfaces, material-brush display): evidence for the rendering
+    # approach decision, never a gate. Runs BEFORE the shot gates so its
+    # evidence lands in artifacts even when a later gate fails.
+    $audit=Invoke-PreviewCommand 740 'previewaudit'
+    Write-Host "Preview audit: rtShowItem=$($audit.rtShowItem | ConvertTo-Json -Compress -Depth 4) owners=$(@($audit.owners).Count) brushMaterial=$(if($audit.brushMaterialSurface){$audit.brushMaterialSurface.setBrushFromMaterial}else{'nil'})"
     # Actual private 3D rendering, proven by screenshot comparison. Specimen A
     # renders through the slot's dedicated native capture (SceneCapture2D + its
     # own render target) and is displayed on a mod-owned UMG panel; specimen B
@@ -1032,19 +1038,14 @@ public static class ALEWin {
     Start-Sleep -Seconds 8
     $settled=Invoke-PreviewCommand 733 'previewshots'
     if($settled.nativeLiveAfter -ne 0){throw "Cleanup left native preview slots behind after settle: $($settled.nativeLiveAfter)"}
-    # Zero world growth is unachievable on this build: engine destroy is inert
-    # and cross-verb capture proxies go stale, so each adopting claim respawns
-    # exactly one capture (+1 per cycle, counted in the cycle-2 evidence). The
-    # delta travels as evidence; a live-slot leak remains a hard failure.
+    # Settled transient delta is advisory: adoption resolves capture components
+    # by name (no respawn), engine destroy stays inert, so a residual delta only
+    # means a proxy failed to resolve. The hard accumulation proof is the
+    # cycle-2 rigSpawns tally above; a live-slot leak remains a hard failure.
     if($settled.transientAfter -ne $settled.transientBaseline){
         Write-Warning "Settled transient delta: after=$($settled.transientAfter) baseline=$($settled.transientBaseline) (documented partial-adoption respawns; see cycle2 counters and flagTally)"
     }
     Write-Host "Settled cleanup: nativeLive=$($settled.nativeLiveAfter), transient actors $($settled.transientAfter)/baseline $($settled.transientBaseline)"
-    # Read-only audit of the game's own item-preview system (RT_ShowItem feed,
-    # MI_ItemShow surfaces, material-brush display): evidence for the rendering
-    # approach decision, never a gate.
-    $audit=Invoke-PreviewCommand 740 'previewaudit'
-    Write-Host "Preview audit: rtShowItem=$($audit.rtShowItem | ConvertTo-Json -Compress -Depth 4) owners=$(@($audit.owners).Count) brushMaterial=$(if($audit.brushMaterialSurface){$audit.brushMaterialSurface.setBrushFromMaterial}else{'nil'})"
 } catch {
     Write-Warning $_.Exception.Message
     if ($script:gameProcess) { try { Shot 'failure' } catch { Write-Warning "Failure screenshot unavailable: $_" } }
