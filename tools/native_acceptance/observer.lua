@@ -45,8 +45,9 @@ if ciOut and ciOut~='' then
         -- RT_ShowItem) to the image. This engine renders a raw render target
         -- straight on a brush as flat black, so the slot's transient dynamic
         -- material (which samples the target) is preferred; the production
-        -- SetBrushFromTexture path and explicit Slate brush resource remain as
-        -- fallbacks. No other display path is used.
+        -- SetBrushFromTexture path (two-argument arity first: the one-argument
+        -- call fails UFunction setup on this surface) and the explicit Slate
+        -- brush resource remain as fallbacks. No other display path is used.
         local display=nil
         local probe={}
         if mid and C.valid(mid) then
@@ -56,12 +57,11 @@ if ciOut and ciOut~='' then
         else
             probe.material='no material'
         end
-        -- Bind the slot's DEDICATED render target (never the game's shared
-        -- RT_ShowItem) to the image. This engine renders a raw render target
-        -- straight on a brush as flat black, so the slot's transient dynamic
-        -- material (which samples the target) is preferred; the production
-        -- SetBrushFromTexture path and explicit Slate brush resource remain as
-        -- fallbacks. No other display path is used.
+        if not display then
+            local ok,e=pcall(function() img:SetBrushFromTexture(target,false) end)
+            probe.texture2=ok and 'ok' or tostring(e):sub(1,80)
+            if ok then display='SetBrushFromTexture(target,false)' end
+        end
         if not display then
             local ok,e=pcall(function() img:SetBrushFromTexture(target) end)
             probe.texture=ok and 'ok' or tostring(e):sub(1,80)
@@ -78,6 +78,16 @@ if ciOut and ciOut~='' then
             if ok then display='brush.ResourceObject' end
         end
         assert(display,'dedicated render target could not bind to a UMG image')
+        -- Read back what Slate actually received: if the brush resource is the
+        -- render target yet the screen region stays flat, the engine cannot
+        -- draw an RT brush and the gap travels as evidence, not as a guess.
+        probe.brushReadback=(function()
+            local ok,v=pcall(function()
+                local r=img.Brush and img.Brush.ResourceObject
+                return (C.valid(r) and r:GetFullName()) or 'nil'
+            end)
+            return ok and tostring(v) or ('error:'..tostring(v))
+        end)()
         V.place(s,img,0.32,0.19,0.68,0.62)
         V.place(s,V.text(s,label,Theme.text,16),0.07,0.66,0.93,0.73)
         root:SetVisibility(3)
@@ -115,6 +125,66 @@ if ciOut and ciOut~='' then
         return 'error:'..table.concat(errs,' | ')
     end
     local tick=0
+    -- Transient mod-owned preview actors in the world (capture/display/light
+    -- classes, outer on the persistent level or under /Engine/Transient).
+    -- Phase A records the count before any preview resource exists; the
+    -- settled rescan (verb 733) must return the world to it, proving release
+    -- destroyed every spawned actor instead of trusting the call.
+    local transientBaseline=nil
+    local settledState=nil
+    -- Destruction detection. AActor::Destroy is latent and the GC-time
+    -- EInternalObjectFlags::PendingKill only appears once garbage collection
+    -- processes the object; immediately after a destroy the object carries the
+    -- EObjectFlags destruction bits instead (RF_BeginDestroyed 0x8000 /
+    -- RF_FinishDestroyed 0x10000). Check every destruction signal so a
+    -- deferred-but-real destroy is excluded from the leak count, and tally which
+    -- signals the lingering actors actually carry as evidence.
+    local DESTROY_SIGNALS={
+        {mode='flags',value=0x8000,label='beginDestroyed'},    -- RF_BeginDestroyed
+        {mode='flags',value=0x10000,label='finishDestroyed'},  -- RF_FinishDestroyed
+        {mode='internal',value=0x20000000,label='pendingKill'},-- EInternalObjectFlags::PendingKill
+    }
+    local function destroySignal(o)
+        for _,s in ipairs(DESTROY_SIGNALS) do
+            local ok,v
+            if s.mode=='flags' then
+                ok,v=pcall(function() return o:HasAnyFlags(s.value) end)
+            else
+                ok,v=pcall(function() return o:HasAnyInternalFlags(s.value) end)
+            end
+            if ok and v==true then return s.label end
+        end
+        return nil
+    end
+    local transientFlagTally=nil
+    local function transientModActors()
+        local n=0
+        local pending=0
+        local tally={}
+        local each=ForEachUObject
+        if type(each)~='function' then return -1,0 end
+        each(function(o)
+            local nm=C.try(function() return o:GetFullName() end)
+            -- Runtime-spawned actors outer on the persistent level; widget-tree
+            -- objects sit under /Engine/Transient. Both are scanned; class match
+            -- keeps the count to preview actor kinds only.
+            if not nm or not (nm:find(':PersistentLevel.',1,true) or nm:find('/Engine/Transient',1,true)) then return end
+            local cls=C.try(function() local c=o:GetClass(); return c and c:GetFullName() end)
+            if cls and (cls:find('SceneCapture2D',1,true) or cls:find('StaticMeshActor',1,true)
+                or cls:find('PointLight',1,true)) then
+                local sig=destroySignal(o)
+                if sig then
+                    pending=pending+1
+                    tally[sig]=(tally[sig] or 0)+1
+                else
+                    n=n+1
+                    tally.alive=(tally.alive or 0)+1
+                end
+            end
+        end)
+        transientFlagTally=tally
+        return n,pending
+    end
     local function pollCI()
         tick=tick+1
         if shotsRoot and recapture and tick%4==0 then
@@ -521,6 +591,9 @@ if ciOut and ciOut~='' then
                             P=require('ale_preview').default()
                             assert(P.status().hostAttached,'native preview host unavailable')
                             assert(#minerals>=2,'Private preview shots need at least two minerals')
+                            -- World baseline BEFORE any preview actor exists: cleanup
+                            -- must return the transient actor count to this value.
+                            transientBaseline=transientModActors()
                             local a=minerals[1]
                             assert(P.claim('ci-shots','ci://preview-shots',{gem=nameOf(a),color=colourOf(a)})==true,'shot slot claim failed')
                             local cmd=P.render3d('ci-shots')
@@ -537,12 +610,28 @@ if ciOut and ciOut~='' then
                             shotRtName='preview-rt-a'
                             recapture=function() return P.render3d('ci-shots') end
                             local targetName=C.try(function() return target:GetFullName() end) or tostring(target)
+                            -- Material-invisibility probe: export once more with
+                            -- the specimen material cleared. Identical hashes mean
+                            -- the specimen contributes no pixels at all (geometry
+                            -- or visibility problem); a grey cut-gem silhouette in
+                            -- the second export proves the material is what hides
+                            -- it. render3d re-binds afterwards, so nothing else
+                            -- changes.
+                            local hMat=P.host()
+                            local matEntries=(hMat and hMat.slots and hMat.slots['ci-shots']
+                                and hMat.slots['ci-shots'].displayActors) or {}
+                            for _,e in ipairs(matEntries) do
+                                pcall(function() e.component:SetMaterial(0,nil) end)
+                            end
+                            local defaultExport=exportRenderTarget(target,'preview-rt-a-default')
+                            P.render3d('ci-shots')
                             -- Read-back of the bound display geometry and pixel
                             -- evidence of what the capture saw, so a blank preview
                             -- is diagnosable from the artifact alone.
                             return {schema=1,phase='a',specimen={gem=nameOf(a),color=colourOf(a)},
                                 hostRendered=true,display='panel',binding=bind,renderDisplay=cmd.display,target=targetName,
                                 geometry=P.bindings('ci-shots'),bindingProbe=probe,rtExport=exportRenderTarget(target,'preview-rt-a'),
+                                rtExportDefault=defaultExport,
                                 diagnostic=diagnostic}
                         elseif n==731 then
                             -- Phase B: selection change; specimen B through the SAME
@@ -560,8 +649,20 @@ if ciOut and ciOut~='' then
                             return {schema=1,phase='b',specimen={gem=nameOf(b),color=colourOf(b)},
                                 hostRendered=true,retained=true,renderDisplay=cmd.display,target=targetName,
                                 geometry=P.bindings('ci-shots'),rtExport=exportRenderTarget(target,'preview-rt-b')}
+                        elseif n==733 then
+                            -- Settled cleanup rescan: destroyed actors purge on GC,
+                            -- so the world check runs after the settle window instead
+                            -- of trusting immediate post-release counts. Pending-kill
+                            -- actors are excluded from the live count (deferred
+                            -- destroys, not leaks); pendingKillExcluded proves it.
+                            local st=settledState
+                            assert(st,'cleanup settle state missing (run 732 first)')
+                            local transientAfter,pendingAfter=transientModActors()
+                            return {schema=1,phase='settled',
+                                nativeLiveAfter=st.host and st.host.stats().live or nil,
+                                transientAfter=transientAfter,pendingKillExcluded=pendingAfter,
+                                flagTally=transientFlagTally,transientBaseline=st.baseline}
                         else
-                            -- Cleanup: panel removed, every slot released.
                             if shotsRoot and C.valid(shotsRoot) then
                                 shotsRoot:RemoveFromParent()
                                 assert(not shotsRoot:IsInViewport(),'preview panel remained attached')
@@ -569,13 +670,185 @@ if ciOut and ciOut~='' then
                             shotsRoot,shotsTarget=nil,nil
                             recapture=nil
                             shotRtName=nil
-                            P.reset()
+                            local hostBefore=P.host()
+                            local liveBefore=hostBefore and hostBefore.stats().live or -1
+                            local transientBefore,pendingBefore=transientModActors()
+                            local tallyBefore=transientFlagTally
+                            local reset=P.reset()
                             local status=P.status()
                             assert(status.slots==0,'cleanup left preview slots behind')
-                            return {schema=1,phase='cleanup',slots=status.slots,hostAttached=status.hostAttached}
+                            local liveAfter=hostBefore and hostBefore.stats().live or nil
+                            local transientAfter,pendingAfter=transientModActors()
+                            local tallyAfter=transientFlagTally
+                            assert(liveAfter==0,'cleanup left native preview slots behind: '..tostring(liveAfter))
+                            -- Repeated cleanup cycle: cycle 1's release pooled
+                            -- the rig; cycle 2 claims through the pool and must
+                            -- not grow the world. World counts are the proof
+                            -- (host counters restart per instance); adoption or
+                            -- fresh-spawn reasons travel with lastPop. A failure
+                            -- degrades to a recorded error so the settled rescan
+                            -- still adjudicates the world state.
+                            local cycle2=nil
+                            do
+                                local ok2,r2=pcall(function()
+                                    -- reset() detached the host; re-fetch default()
+                                    -- so ensureHost re-attaches a fresh one over
+                                    -- the module-scope pool.
+                                    local P2=require('ale_preview').default()
+                                    assert(P2.status().hostAttached,'cycle-2 host re-attach failed')
+                                    local sp0=(function() local h=P2.host(); return h and h.stats().rigSpawns or -1 end)()
+                                    local transientBefore2=transientModActors()
+                                    assert(P2.claim('ci-shots','ci://preview-shots-cycle2',{gem=nameOf(minerals[1])})==true,'cycle-2 claim failed')
+                                    local c2=P2.render3d('ci-shots')
+                                    local h2=P2.host()
+                                    local st2=(h2 and h2.stats()) or {}
+                                    local rep={command=c2.command,hostRendered=c2.hostRendered,
+                                        geometryProven=(P2.bindings('ci-shots')~=nil),
+                                        created=st2.created,pooled=st2.pooled,live=st2.live,
+                                        transientBefore=transientBefore2}
+                                    rep.transientDuring=transientModActors()
+                                    -- Capture before reset(): release deletes the
+                                    -- slot, and the light diagnostics travel with it.
+                                    rep.bindings=P2.bindings('ci-shots')
+                                    local rel=P2.reset()
+                                    rep.releaseErrors=(rel and rel.errors) or {}
+                                    local stEnd=(h2 and h2.stats()) or {}
+                                    rep.pooledFinal=stEnd.pooled
+                                    rep.liveFinal=stEnd.live
+                                    rep.transientAfterCycle=transientModActors()
+                                    rep.lastPop=(h2 and h2.lastPop) or nil
+                                    -- Session spawn tally delta: adoption must add
+                                    -- zero rig actors (accumulation proof).
+                                    rep.rigSpawnsSpawned=((h2 and h2.stats() or {}).rigSpawns or 0)-sp0
+                                    rep.adoptLog=(h2 and h2.stats() or {}).adoptLog
+                                    rep.spawnLog=(h2 and h2.stats() or {}).spawnLog
+                                    return rep
+                                end)
+                                cycle2=ok2 and r2 or {error=tostring(r2)}
+                            end
+                            -- Per-handle destroy verification travels as evidence;
+                            -- the authoritative world check is the settled rescan
+                            -- (verb 733), because destroyed actors purge on GC and
+                            -- immediate counts cannot distinguish deferred from leaked.
+                            -- pendingKillExcluded* count actors destroyed-but-deferred
+                            -- (excluded from the live count), proving a clean release.
+                            settledState={host=hostBefore,baseline=transientBaseline,liveBefore=liveBefore}
+                            return {schema=1,phase='cleanup',slots=status.slots,hostAttached=status.hostAttached,
+                                nativeLiveBefore=liveBefore,nativeLiveAfter=liveAfter,
+                                transientActorsBefore=transientBefore,transientActorsAfter=transientAfter,
+                                pendingKillExcludedBefore=pendingBefore,pendingKillExcludedAfter=pendingAfter,
+                                flagTallyBefore=tallyBefore,flagTallyAfter=tallyAfter,
+                                lastReleaseDiag=(hostBefore and hostBefore.lastReleaseDiag) or nil,
+                                hostStatsBefore=(hostBefore and hostBefore.stats and hostBefore.stats()) or nil,
+                                hostLastPop=(hostBefore and hostBefore.lastPop) or nil,
+                                transientBaseline=transientBaseline,releaseErrors=(reset and reset.errors) or {},
+                                cycle2=cycle2}
                         end
                     end)
                     if not ok then report={error=tostring(report),diagnostic=diagnostic} end
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
+                elseif sequence and verb=='previewaudit' then
+                    assert(type(licence)=='number','Native preview audit requires workshop')
+                    lastCommand=line
+                    local name='ui-preview-'..sequence..'.json'
+                    -- Read-only investigation of the game's OWN item-preview system
+                    -- (RT_ShowItem + MI_ItemShow_* + SetBrushFromMaterial): who feeds
+                    -- the shared target, whether a material brush draws on this build,
+                    -- and what pixel evidence the shared target holds. No gate; the
+                    -- report decides whether native reuse can carry the preview.
+                    local ok,report=pcall(function()
+                        local rep={schema=1}
+                        local function probe(n,fn)
+                            local pok,v,e=pcall(fn)
+                            if not pok then rep[n]='error:'..tostring(v) elseif v~=nil then rep[n]=v else rep[n]='nil' end
+                        end
+                        local rt=StaticFindObject('/Game/AGCMC/UIMisc/Material/RT_ShowItem.RT_ShowItem')
+                        probe('rtShowItem',function()
+                            if not C.valid(rt) then return nil,'unresolved' end
+                            return {name=C.try(function() return rt:GetFullName() end),
+                                    width=C.try(function() return rt:Blueprint_GetSizeX() end),
+                                    height=C.try(function() return rt:Blueprint_GetSizeY() end)}
+                        end)
+                        probe('rtExport',function()
+                            if not C.valid(rt) then return 'unresolved' end
+                            return exportRenderTarget(rt,'preview-rt-native-'..(tonumber(sequence)==740 and 'a' or 'b'))
+                        end)
+                        -- Bounded scan: components/images whose TextureTarget or brush
+                        -- resource IS the shared target, so the producer is named.
+                        probe('owners',function()
+                            local hits=C.array()
+                            local each=ForEachUObject
+                            if type(each)~='function' then return nil,'ForEachUObject absent' end
+                            local rtName=C.try(function() return rt:GetFullName() end)
+                            each(function(o)
+                                if #hits>=20 then return end
+                                local nm=C.try(function() return o:GetFullName() end)
+                                if type(nm)~='string' then return end
+                                if not (nm:find('SceneCaptureComponent',1,true) or nm:find(':WidgetTree.Image',1,true)) then return end
+                                local tt=C.try(function() return o.TextureTarget end)
+                                if C.valid(tt) and C.try(function() return tt:GetFullName() end)==rtName then
+                                    hits[#hits+1]={kind='textureTarget',name=nm}
+                                end
+                                local br=C.try(function() return o.Brush and o.Brush.ResourceObject end)
+                                if C.valid(br) and C.try(function() return br:GetFullName() end)==rtName then
+                                    hits[#hits+1]={kind='brushResource',name=nm}
+                                end
+                            end)
+                            return hits
+                        end)
+                        -- Item-show material surfaces: parent asset and the FName gate
+                        -- that blocks texture-parameter writes on this engine.
+                        probe('itemShowMaterials',function()
+                            local out=C.array()
+                            for _,base in ipairs({'MI_ItemShow_Plain','MI_ItemShow_CodexMineral','MI_ItemShow_Sketch'}) do
+                                local path='/Game/AGCMC/UIMisc/Material/'..base..'.'..base
+                                local m=StaticFindObject(path)
+                                local e={path=path,exists=C.valid(m)}
+                                if C.valid(m) then
+                                    e.parent=(function()
+                                        local okp,p=pcall(function() return m.Parent end)
+                                        if not okp or not C.valid(p) then return 'nil' end
+                                        return C.try(function() return p:GetFullName() end) or 'nil'
+                                    end)()
+                                    e.fName=(type(FName)=='function') and 'present' or 'absent'
+                                end
+                                out[#out+1]=e
+                            end
+                            return out
+                        end)
+                        -- Display surface: does SetBrushFromMaterial exist, and does a
+                        -- material brush read back on the image? Throwaway widget only.
+                        probe('brushMaterialSurface',function()
+                            local V=require('ale_widgets')
+                            local lib=V.find('Default__WidgetBlueprintLibrary')
+                            local pc2=helper.GetPlayerController()
+                            local root=lib:Create(pc2,V.find('UserWidget'),pc2)
+                            if not C.valid(root) then return nil,'widget root unavailable' end
+                            local s={root=root,tree=StaticConstructObject(V.find('WidgetTree'),root)}
+                            root.WidgetTree=s.tree
+                            local img=V.create(s,'Image')
+                            local mat=StaticFindObject('/Game/AGCMC/UIMisc/Material/MI_ItemShow_CodexMineral.MI_ItemShow_CodexMineral')
+                            local rep2={materialResolves=C.valid(mat)}
+                            if C.valid(mat) then
+                                local okb,e=pcall(function() return img:SetBrushFromMaterial(mat) end)
+                                rep2.setBrushFromMaterial=okb and 'ok' or ('error:'..tostring(e):sub(1,80))
+                                rep2.brushReadback=(function()
+                                    local okr,v=pcall(function()
+                                        local b=img.Brush
+                                        local r=b and (b.Material or b.ResourceObject)
+                                        return (C.valid(r) and r:GetFullName()) or 'nil'
+                                    end)
+                                    return okr and tostring(v) or ('error:'..tostring(v))
+                                end)()
+                            end
+                            pcall(function() root:RemoveFromParent() end)
+                            return rep2
+                        end)
+                        return rep
+                    end)
+                    if not ok then report={error=tostring(report)} end
                     local file=assert(io.open(ciOut..'/'..name,'wb'))
                     file:write(C.json(report));file:close()
                     note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)

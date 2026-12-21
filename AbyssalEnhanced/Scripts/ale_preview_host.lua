@@ -72,11 +72,25 @@ local VANTAGE_OFFSET = { X = 0, Y = 0, Z = 0 }
 -- pipeline resets and host instances within one game session, and dies with
 -- the process.
 local POOLED = { rigs = {} }
+-- Last adoption decisions, newest last: which proof route carried each claim
+-- (resolved component, proven held proxy, or respawn). The cycle-2 gate reads
+-- the respawn flag; world scans alone cannot separate staleness from death.
+-- C.array: integer-key append order must serialize as a JSON array (ale_core).
+local ADOPT_LOG = C.array()
 local HIDE_SURFACES = { 'SetActorHiddenInGame', 'SetHidden' }
 -- Session-wide spawn tally: every SpawnActor of a rig part, across every host
 -- instance and claim cycle. World scans are noisy under GC, so this counter is
 -- the accumulation proof: an adopting claim must add zero to it.
 local RIG_SPAWNS = 0
+-- Spawn-site log: which part spawned, on which slot. World scans cannot tell
+-- a stray spawn from GC noise; this names the surface when the cycle-2 tally
+-- grows by one (adoptLog already names the capture route).
+local SPAWN_LOG = C.array()
+local function noteSpawn(kind, slot)
+    RIG_SPAWNS = RIG_SPAWNS + 1
+    SPAWN_LOG[#SPAWN_LOG + 1] = { kind = kind, slot = slot }
+    if #SPAWN_LOG > 12 then table.remove(SPAWN_LOG, 1) end
+end
 
 local function rotateXZ(v, angle)
     local c, s = math.cos(angle), math.sin(angle)
@@ -338,7 +352,7 @@ function M.new(options)
                 { Pitch = 0, Yaw = math.deg(frame.angle), Roll = 0 })
         end)
         if not valid(actor) then return nil, err or 'capture actor spawn failed' end
-        RIG_SPAWNS = RIG_SPAWNS + 1
+        noteSpawn('capture', id)
         -- Facing proof: this engine may ignore the spawn rotation argument,
         -- leaving the capture looking along world +X while the display cluster
         -- sits at the frame angle (evidence: settled RT exports held only the
@@ -401,9 +415,16 @@ function M.new(options)
     -- ASceneCapture2D owns its SceneCaptureComponent2D root; the owned
     -- component is preferred because a component added at runtime may never
     -- join the scene (an unregistered duplicate captures nothing). The owned
-    -- member is read as a property; a component is only added if absent.
-    local function attachCapture(actor, rt)
+    -- member is read as a property; a component is only added if absent. A
+    -- pre-resolved component (adoption by stored name) wins over every actor
+    -- route: on this engine a StaticFindObject-resolved SceneCapture2D wrapper
+    -- exposes neither the owned component property nor GetComponentByClass,
+    -- and AddComponentByClass on it raises 'scene capture component unavailable'.
+    local function attachCapture(actor, rt, precomp)
         local comp, source = nil, 'owned'
+        if valid(precomp) then
+            comp, source = precomp, 'resolved'
+        else
         local ok = pcall(function() comp = actor.SceneCaptureComponent2D end)
         if not ok or not valid(comp) then
             -- The owned member may not be reflected by name; the actor's own
@@ -427,6 +448,7 @@ function M.new(options)
             end)
             if not valid(comp) then return nil, err or 'scene capture component unavailable' end
         end
+        end
         local bound = try(function()
             comp.TextureTarget = rt
             return true
@@ -438,9 +460,33 @@ function M.new(options)
     -- Directly above the cluster centre: lights every azimuth offset. An
     -- adopted rig can arrive without its light (pooled proxies die), and an
     -- unlit specimen renders black-on-black in the night-dark interior, so the
-    -- guarantee must run on the adopted path too (run 50731031416).
+    -- guarantee must run on the adopted path too (run 50731031416). The held
+    -- light proxy fails IsValid across verbs, but its spawn-time name resolves
+    -- through StaticFindObject like every other pooled part (run 50769207046
+    -- spawnLog named the respawn); adoption re-resolves that name before any
+    -- spawn, so the session tally stays flat across adopting cycles.
     local function ensureLight(slot, frame)
         if slot.displayLight then return end
+        local light = resolveByName(slot.displayLightName)
+        if not valid(light) then
+            -- Diagnostics: did we even have a name, and did resolution fail?
+            -- Own field: the spawn path below overwrites displayLightReason.
+            slot.lightResolveDiag = slot.displayLightName and 'resolve-failed' or 'no-name'
+        end
+        if valid(light) then
+            -- Adopted mod-owned light: un-hide it (pooled rigs hide best-effort)
+            -- and place through the proven K2 surface; no spawn, so the session
+            -- tally stays flat across adopting cycles.
+            hideActor(light, false)
+            local lp, lrb = placeActor(light,
+                { X = frame.anchor.X, Y = frame.anchor.Y, Z = frame.anchor.Z + 48 })
+            frame.lightPlacement = lp
+            frame.lightLoc = lrb
+            slot.displayLight = light
+            slot.displayLightName = C.try(function() return light:GetFullName() end)
+            slot.displayLightReason = 'adopted'
+            return
+        end
         local world = resolveContext(options)
         if not valid(world) or not hasMethod(world, 'SpawnActor') then
             slot.displayLightReason = 'world unavailable for specimen light'
@@ -457,12 +503,13 @@ function M.new(options)
                 { Pitch = 0, Yaw = 0, Roll = 0 })
         end)
         if valid(light) then
-            RIG_SPAWNS = RIG_SPAWNS + 1
+            noteSpawn('light', slot.id)
             local lp, lrb = placeActor(light,
                 { X = frame.anchor.X, Y = frame.anchor.Y, Z = frame.anchor.Z + 48 })
             frame.lightPlacement = lp
             frame.lightLoc = lrb
             slot.displayLight = light
+            slot.displayLightName = C.try(function() return light:GetFullName() end)
             slot.displayLightReason = 'present'
         else
             slot.displayLightReason = 'light spawn failed: ' .. tostring(lerr)
@@ -501,7 +548,7 @@ function M.new(options)
             if not valid(actor) then
                 firstErr = firstErr or ('display spawn failed: ' .. tostring(err))
             else
-                RIG_SPAWNS = RIG_SPAWNS + 1
+                noteSpawn('display', slot.id)
                 -- A StaticMeshActor owns its StaticMeshComponent root; prefer it
                 -- over a runtime-added component (which may never join the scene).
                 local comp, source, cerr = nil, 'owned', nil
@@ -670,29 +717,48 @@ function M.new(options)
         -- per session. The rig carries its own frame, so the reused capture
         -- keeps its anchor sector (capture isolation survives reuse).
         local rig = popRig()
-        local actor, frame
+        local actor, frame, comp, source, respawned
         if rig then
             frame = rig.frame
-            if valid(rig.capture) then
-                actor = rig.capture
-                hideActor(actor, false)
-            else
-                -- Pooled capture died or went stale: spawn a fresh one at the
-                -- rig's own vantage so adopted displays stay inside its frustum.
+            -- Adoption ladder, cheapest proof first. Held capture proxies pass
+            -- IsValid across verbs yet raise on every read (run 589d524), so a
+            -- held proxy earns trust only through a real attach attempt; names
+            -- recorded at spawn while fresh resolve through StaticFindObject,
+            -- the same ladder display roots use (run 50753965747: resolved
+            -- SceneCapture2D wrappers expose no owned component property and
+            -- AddComponentByClass on them raises).
+            if rig.captureCompName then
+                local pc = resolveByName(rig.captureCompName)
+                if valid(pc) then comp, source = attachCapture(nil, rt, pc) end
+            end
+            if not valid(comp) and valid(rig.capture) then
+                local c2, s2 = attachCapture(rig.capture, rt, nil)
+                if valid(c2) then comp, source, actor = c2, s2, rig.capture end
+            end
+            if not valid(comp) then
+                respawned = true
                 actor = createCapture(id, rig.frame)
+                if valid(actor) then comp, source = attachCapture(actor, rt, nil) end
             end
         else
             actor, frame = createCapture(id)
+            if valid(actor) then comp, source = attachCapture(actor, rt, nil) end
         end
-        if not valid(actor) then
-            -- Release the orphaned target before degrading; never leak native resources.
+        ADOPT_LOG[#ADOPT_LOG + 1] = { slot = id, source = source or 'none', respawned = respawned == true }
+        if #ADOPT_LOG > 8 then table.remove(ADOPT_LOG, 1) end
+        -- The capture actor is un-hidden for reuse even when the component came
+        -- in by name: a pooled capture stays hidden between claims.
+        local hideRef = valid(actor) and actor or resolveByName(rig and rig.captureName)
+        if valid(hideRef) then hideActor(hideRef, false) end
+        if not valid(comp) then
             H.degraded = H.degraded + 1
-            return nil, frame
+            return nil, source or frame
         end
-        local comp, source = attachCapture(actor, rt)
-        if not valid(comp) then H.degraded = H.degraded + 1; return nil, source end
-        H.slots[id] = { renderTarget = rt, captureActor = actor, capture = comp,
-                        captureSource = source, specimen = nil, frame = frame }
+        H.slots[id] = { id = id, renderTarget = rt, captureActor = hideRef, capture = comp,
+                        captureSource = source, specimen = nil, frame = frame,
+                        lightNameAtAdopt = rig and rig.lightName,
+                        captureName = C.try(function() return hideRef and hideRef:GetFullName() end),
+                        captureCompName = C.try(function() return comp:GetFullName() end) }
         local slot = H.slots[id]
         if rig then
             if #rig.displays > 0 then
@@ -703,6 +769,11 @@ function M.new(options)
             if valid(rig.light) then
                 hideActor(rig.light, false)
                 slot.displayLight = rig.light
+                -- Carry the pooled light's name into the slot: release reads
+                -- slot.displayLightName when pooling, so dropping it here made
+                -- every re-pool lose the name and respawn the light next cycle
+                -- (run 50790095667: diag 'no-name', +1 per cycle).
+                slot.displayLightName = rig.lightName
             end
         end
         -- Display material for the bound image widget. A failure here degrades
@@ -914,14 +985,22 @@ function M.new(options)
             return false
         end
         local rig = { frame = slot.frame, displays = {}, light = nil, capture = nil }
-        rig.captureName = C.try(function() return slot.captureActor and slot.captureActor:GetFullName() end)
-        rig.lightName = C.try(function() return slot.displayLight and slot.displayLight:GetFullName() end)
+        -- Names recorded at spawn while fresh: held proxies raise on GetFullName
+        -- across verbs, so the slot carries them from creation onward.
+        rig.captureName = slot.captureName
+        rig.captureCompName = slot.captureCompName
+        rig.lightName = slot.displayLightName
         for _, entry in ipairs(aliveDisplays) do
             poolHide(entry.actor)
             rig.displays[#rig.displays + 1] = entry
             pooledCount = pooledCount + 1
         end
-        if capSt == 'alive' and poolHide(slot.captureActor) then
+        -- The capture actor stays VISIBLE in the pool: hiding it deactivates
+        -- its SceneCaptureComponent2D on this build, so an adopted hidden
+        -- capture renders a black buffer (run 50792515076: flat-black RT
+        -- exports). It carries no mesh, so visibility leaks nothing into the
+        -- world; displays and light stay hidden between claims.
+        if capSt == 'alive' and valid(slot.captureActor) then
             rig.capture = slot.captureActor
             pooledCount = pooledCount + 1
         end
@@ -1062,6 +1141,8 @@ function M.new(options)
                 displayPlacement = entry.placement or 'none',
                 displayLoc = fmtVec(entry.loc),
                 displayLightReason = slot.displayLightReason or 'none',
+                lightResolveDiag = slot.lightResolveDiag,
+                lightNameAtAdopt = slot.lightNameAtAdopt,
                 actors = #slot.displayActors, meshActors = stuck,
                 scale = C.try(function() return entry.scale end) or 'none',
                 hidden = (hiddenRb == true and 'hidden') or (hiddenRb == false and 'visible') or tostring(hiddenRb),
@@ -1097,7 +1178,8 @@ function M.new(options)
     -- Honest counters for the pipeline's status report.
     function H.stats()
         return { created = H.created, rendered = H.rendered, degraded = H.degraded,
-                 pooled = #POOLED.rigs, rigSpawns = RIG_SPAWNS,
+                 pooled = #POOLED.rigs, rigSpawns = RIG_SPAWNS, adoptLog = ADOPT_LOG,
+                 spawnLog = SPAWN_LOG,
                  live = (function()
             local n = 0; for _ in pairs(H.slots) do n = n + 1 end; return n end)() }
     end

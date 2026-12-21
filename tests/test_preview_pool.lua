@@ -96,11 +96,15 @@ local function captureActor(vantage, rot)
     spawnN = spawnN + 1
     local nm = 'pm-cap-' .. spawnN
     local pos = nil
+    -- Component carries its own unique name and registry entry so adoption can
+    -- resolve the component directly when the actor route is purged.
+    local comp = stub(nm .. '.SceneCaptureComponent2D', {
+        TextureTarget = nil,
+        CaptureScene = function(self) self.captured = (self.captured or 0) + 1 end
+    })
+    registry[comp:GetFullName()] = comp
     local actor = stub(nm, {
-        SceneCaptureComponent2D = stub('SceneCaptureComponent2D', {
-            TextureTarget = nil,
-            CaptureScene = function(self) self.captured = (self.captured or 0) + 1 end
-        }),
+        SceneCaptureComponent2D = comp,
         K2_SetActorLocation = function(self, v) pos = { X = v.X, Y = v.Y, Z = v.Z } end,
         K2_GetActorLocation = function() return pos end,
         K2_DestroyActor = inertDestroy
@@ -261,10 +265,18 @@ assert(destroyAttempts - attemptsBefore == 14,
 assert(h1.lastReleaseDiag ~= nil and h1.lastReleaseDiag.id == 'fresh'
        and h1.lastReleaseDiag.hiddenReadback == 'proven',
        'cleanup diagnostic missing: ' .. tostring(h1.lastReleaseDiag))
--- All actors spawned so far are retained hidden in the module pool.
+-- Retained actors: displays and light stay hidden between claims, but the
+-- capture actor stays VISIBLE — hiding it deactivates its SceneCapture
+-- component on this build (run 50792515076: flat-black RT exports).
 for i = 1, #spawnLog do
-    assert(spawnLog[i].actor.bHidden == true,
-           'retained actor ' .. i .. ' left visible after release')
+    -- Unwritten bHidden reads as visible: the pooled capture is never hidden
+    -- now, so its flag stays untouched. (No `and/or` ternary: it would
+    -- collapse to true for the capture branch.)
+    local want = true
+    if spawnLog[i].kind == 'capture' then want = false end
+    assert((spawnLog[i].actor.bHidden or false) == want,
+           'retained actor ' .. i .. ' (' .. tostring(spawnLog[i].kind)
+               .. ') hidden state wrong after release')
 end
 assert(h1.stats().live == 0 and h1.stats().pooled == 2,
        'pool state wrong after two releases: live=' .. h1.stats().live
@@ -362,6 +374,28 @@ assert(h5.stats().rigSpawns == spPre,
        'stale adoption grew the session spawn tally: ' .. h5.stats().rigSpawns)
 staleHeld = false
 assert(h5.release('stale') == nil, 'stale-adoption release reported survivors')
+
+-- 8. Purged capture-actor route: when the pooled capture ACTOR name is gone
+-- from the world but its component name still resolves, adoption binds the
+-- resolved component directly (source 'resolved') and spawns nothing — the
+-- engine exposes no owned-component property on resolved actor wrappers.
+for k in pairs(registry) do
+    if k:match('^pm%-cap%-%d+$') then registry[k] = nil end
+end
+staleHeld = true
+local h6 = Host.new()
+local spPre6 = h6.stats().rigSpawns
+local pre6 = counts()
+assert(h6.create_preview('purged') == true, 'purged-capture create failed')
+assert(counts().mesh == pre6.mesh and counts().capture == pre6.capture and counts().light == pre6.light,
+       'purged-capture adoption respawned actors: ' .. C.json(counts()))
+assert(h6.slots['purged'].captureSource == 'resolved',
+       'purged-capture attach source was ' .. tostring(h6.slots['purged'].captureSource))
+assert(h6.render3d({ slot = 'purged', specimen = { gem = 'Ruby' } }) == true, 'purged-capture render failed')
+assert(h6.bindings('purged').material == 'MI_Ruby', 'purged-capture lost the specimen bind')
+assert(h6.stats().rigSpawns == spPre6, 'purged-capture adoption grew the session spawn tally')
+staleHeld = false
+assert(h6.release('purged') == nil, 'purged-capture release reported survivors')
 local h4 = Host.new()
 assert(h4.release('ghost') == nil, 'unknown slot release must be a silent no-op')
 assert(h4.release('cyc-3') == nil and h4.stats().pooled == 2, 'double release re-pooled')
