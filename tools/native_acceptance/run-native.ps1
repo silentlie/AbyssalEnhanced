@@ -952,8 +952,8 @@ public static class ALEWin {
         throw "Phase A material read-back missing and no probe reason recorded"
     }
     Write-Host "Preview shot A: specimen=$($shotsA.specimen.gem) target=$($shotsA.target) geometry=$($ga.mesh)+$($ga.material) box=$($ga.displayBox) at=$($ga.ownerLoc) light=$($ga.light) rtExport=$($shotsA.rtExport)"
-    Set-Verdict materialBinding (if($ga.material){'proven'}else{'unproven-probe-recorded'})
-    Set-Verdict gemstoneGeometryVisibility (if($ga.hidden -eq 'visible'){'visible-readback'}elseif($ga.mesh){'mesh-readback-unproven-visibility'}else{'missing'})
+    Set-Verdict materialBinding $(if($ga.material){'proven'}else{'unproven-probe-recorded'})
+    Set-Verdict gemstoneGeometryVisibility $(if($ga.hidden -eq 'visible'){'visible-readback'}elseif($ga.mesh){'mesh-readback-unproven-visibility'}else{'missing'})
     # Both RT exports are collected BEFORE any screen gate so specimen pixel
     # evidence exists in artifacts even when a screen check fails.
     $shotsB=Invoke-PreviewCommand 731 'previewshots'
@@ -974,7 +974,7 @@ public static class ALEWin {
     Write-Host "Preview shot A captured with $($rcA.region) region colors, panel=$($rcA.panel)"
     $rcB=CapturePreview 'preview-native-b'
     Write-Host "Preview shot B captured with $($rcB.region) region colors, panel=$($rcB.panel)"
-    Set-Verdict umgPresentation (if($rcA.panel -ge 0.9 -and $rcB.panel -ge 0.9){'panel-composited'}else{'not-composited'})
+    Set-Verdict umgPresentation $(if($rcA.panel -ge 0.9 -and $rcB.panel -ge 0.9){'panel-composited'}else{'not-composited'})
     $shotsClose=Invoke-PreviewCommand 732 'previewshots'
     if($shotsClose.phase -ne 'cleanup' -or $shotsClose.slots -ne 0){throw "Preview shot cleanup failed: $($shotsClose | ConvertTo-Json -Compress -Depth 6)"}
     # Native cleanup evidence: host slots freed and every owned actor destroy
@@ -1058,7 +1058,7 @@ public static class ALEWin {
             # honest-unavailable milestone, never world noise.
             $silhouetteProven=($rtFraction -ge 0.02)
             $verdict=if($silhouetteProven){'proven'}else{'unproven-engine-limitation'}
-            Set-Verdict specimenDifferentiation (if($silhouetteProven){'proven'}elseif($exportsBlank){'unproven-blank-export'}else{'unproven-world-noise'})
+            Set-Verdict specimenDifferentiation $(if($silhouetteProven){'proven'}elseif($exportsBlank){'unproven-blank-export'}else{'unproven-world-noise'})
             $distinctA=RegionColors $imgA;$distinctB=RegionColors $imgB
             # The UMG image region stays recorded but unenforced: this build's
             # Slate draws material brushes but never a raw render target brush,
