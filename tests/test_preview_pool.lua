@@ -23,6 +23,16 @@ local targets = {}
 local destroyAttempts = 0
 local registerCalls = 0
 local unregisteredRoots = false
+-- Held proxies go stale across verbs on this engine (IsValid false or methods
+-- raise); StaticFindObject name resolution returns a fresh valid wrapper. The
+-- flag makes the stub faithful so adoption-by-name is proven by test.
+local staleHeld = false
+
+local function heldProxy(nm, actor)
+    local held = setmetatable({ GetFullName = function() return nm end }, { __index = actor })
+    held.IsValid = function() return not staleHeld end
+    return held
+end
 
 local meshActorClass = stub('StaticMeshActor class')
 local captureActorClass = stub('SceneCapture2D class')
@@ -79,7 +89,7 @@ local function meshActor(loc)
         return v
     end
     registry[nm] = actor
-    return actor
+    return heldProxy(nm, actor)
 end
 
 local function captureActor(vantage, rot)
@@ -98,7 +108,7 @@ local function captureActor(vantage, rot)
     -- Spawn rotation honored: the facing probe reads it back from the property.
     actor.ControlRotation = { Pitch = 0, Yaw = (rot and rot.Yaw) or 0, Roll = 0 }
     registry[nm] = actor
-    return actor
+    return heldProxy(nm, actor)
 end
 
 local function lightActor()
@@ -111,7 +121,7 @@ local function lightActor()
         K2_DestroyActor = inertDestroy
     })
     registry[nm] = actor
-    return actor
+    return heldProxy(nm, actor)
 end
 
 local world = stub('World', {
@@ -316,6 +326,7 @@ local gems = { 'Amethyst', 'Ruby', 'Sapphire' }
 for cycle = 1, 3 do
     local hh = Host.new()
     local pre = counts()
+    local sp0 = hh.stats().rigSpawns
     assert(hh.create_preview('cyc-' .. cycle) == true, 'cycle ' .. cycle .. ' create failed')
     local post = counts()
     assert(post.mesh == pre.mesh and post.capture == pre.capture and post.light == pre.light,
@@ -323,12 +334,34 @@ for cycle = 1, 3 do
     assert(hh.render3d({ slot = 'cyc-' .. cycle, specimen = { gem = gems[cycle] } }) == true,
            'cycle ' .. cycle .. ' render failed')
     assert(hh.release('cyc-' .. cycle) == nil, 'cycle ' .. cycle .. ' release reported survivors')
+    assert(hh.stats().rigSpawns == sp0,
+           'cycle ' .. cycle .. ' grew the session spawn tally: ' .. hh.stats().rigSpawns)
     local fin = counts()
     assert(fin.mesh == base.mesh and fin.capture == base.capture and fin.light == base.light,
            'actor count grew across pooling cycles (unbounded pool): ' .. C.json(counts()))
     assert(hh.stats().pooled == 2 and hh.stats().live == 0,
            'pool drifted during cycling: pooled=' .. hh.stats().pooled)
 end
+
+-- 7. Stale held-proxy adoption: when held capture/light proxies go stale across
+-- verbs, adoption re-resolves them by stored name and spawns NOTHING; the
+-- session spawn tally stays flat. This is the accumulation proof the native
+-- cycle-2 gate reads (world scans are noisy under GC; the counter is not).
+staleHeld = true
+local h5 = Host.new()
+local spPre = h5.stats().rigSpawns
+local pre5 = counts()
+assert(h5.create_preview('stale') == true, 'stale-adoption create failed')
+assert(counts().mesh == pre5.mesh and counts().capture == pre5.capture and counts().light == pre5.light,
+       'stale adoption respawned actors: ' .. C.json(counts()))
+assert(h5.render3d({ slot = 'stale', specimen = { gem = 'Amethyst' } }) == true,
+       'stale-adoption render failed')
+assert(h5.bindings('stale').material == 'MI_Amethyst',
+       'stale adoption lost the specimen bind: ' .. tostring(h5.bindings('stale').material))
+assert(h5.stats().rigSpawns == spPre,
+       'stale adoption grew the session spawn tally: ' .. h5.stats().rigSpawns)
+staleHeld = false
+assert(h5.release('stale') == nil, 'stale-adoption release reported survivors')
 local h4 = Host.new()
 assert(h4.release('ghost') == nil, 'unknown slot release must be a silent no-op')
 assert(h4.release('cyc-3') == nil and h4.stats().pooled == 2, 'double release re-pooled')
