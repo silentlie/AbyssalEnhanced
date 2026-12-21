@@ -74,6 +74,19 @@ MI_ItemShow_* parent + FName availability, and a throwaway-widget
 SetBrushFromMaterial draw probe. Evidence only; no gate consumes it directly —
 the decision above moves when it reports.
 
+## Native outcome (run 50802323227)
+
+First fully green native run of the pooled rig: cycle 2 adopted every part
+with a zero spawn tally (`rigSpawnsSpawned=0`, `pooledFinal=1`), the verdict
+recorded `unproven-engine-limitation` with `rtExportsBlank=true`, and the
+evidence checker certified the honest-unavailable milestone. The blank exports
+are the last engine limitation: the adopted capture's component proxy is stale
+across verbs so `CaptureScene` no-ops, the component's subobject name does not
+resolve through StaticFindObject, and the resolved SceneCapture2D wrapper
+exposes no component route — there is no native surface left to re-bind a
+pooled capture. Until one exists, the static tinted icon stays the honest
+display and the dedicated capture records world-level pixels only.
+
 ## Audit results (run 50759149690)
 
 - The native producer is named: `BP_ItemCamera_C`, placed in Map_Game's
