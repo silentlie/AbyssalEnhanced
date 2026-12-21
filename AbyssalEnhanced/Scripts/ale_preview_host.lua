@@ -468,6 +468,11 @@ function M.new(options)
     local function ensureLight(slot, frame)
         if slot.displayLight then return end
         local light = resolveByName(slot.displayLightName)
+        if not valid(light) then
+            -- Diagnostics: did we even have a name, and did resolution fail?
+            -- Own field: the spawn path below overwrites displayLightReason.
+            slot.lightResolveDiag = slot.displayLightName and 'resolve-failed' or 'no-name'
+        end
         if valid(light) then
             -- Adopted mod-owned light: un-hide it (pooled rigs hide best-effort)
             -- and place through the proven K2 surface; no spawn, so the session
@@ -751,6 +756,7 @@ function M.new(options)
         end
         H.slots[id] = { id = id, renderTarget = rt, captureActor = hideRef, capture = comp,
                         captureSource = source, specimen = nil, frame = frame,
+                        lightNameAtAdopt = rig and rig.lightName,
                         captureName = C.try(function() return hideRef and hideRef:GetFullName() end),
                         captureCompName = C.try(function() return comp:GetFullName() end) }
         local slot = H.slots[id]
@@ -1125,6 +1131,8 @@ function M.new(options)
                 displayPlacement = entry.placement or 'none',
                 displayLoc = fmtVec(entry.loc),
                 displayLightReason = slot.displayLightReason or 'none',
+                lightResolveDiag = slot.lightResolveDiag,
+                lightNameAtAdopt = slot.lightNameAtAdopt,
                 actors = #slot.displayActors, meshActors = stuck,
                 scale = C.try(function() return entry.scale end) or 'none',
                 hidden = (hiddenRb == true and 'hidden') or (hiddenRb == false and 'visible') or tostring(hiddenRb),

@@ -719,6 +719,7 @@ if ciOut and ciOut~='' then
                                     rep.rigSpawnsSpawned=((h2 and h2.stats() or {}).rigSpawns or 0)-sp0
                                     rep.adoptLog=(h2 and h2.stats() or {}).adoptLog
                                     rep.spawnLog=(h2 and h2.stats() or {}).spawnLog
+                                    rep.bindings=(h2 and h2.bindings('ci-shots'))
                                     return rep
                                 end)
                                 cycle2=ok2 and r2 or {error=tostring(r2)}
