@@ -179,6 +179,16 @@ function Key([byte]$key) {
     Start-Sleep -Milliseconds 350
     [ALEWin]::keybd_event($key,0,2,[UIntPtr]::Zero)
 }
+# Hold a key down across several frames: under WARP full-world rendering the
+# engine can sample input once per frame, so a 350 ms tap between frames is
+# missed entirely. One down event held for $ms spans multiple frames without
+# generating autorepeat (only one down is sent).
+function Hold-Key([byte]$key,[int]$ms) {
+    Focus-Game | Out-Null
+    [ALEWin]::keybd_event($key,0,0,[UIntPtr]::Zero)
+    Start-Sleep -Milliseconds $ms
+    [ALEWin]::keybd_event($key,0,2,[UIntPtr]::Zero)
+}
 function Render-State([int]$seq,[bool]$enabled) {
     $verb=if ($enabled) {'renderon'} else {'renderoff'}
     $cmd="$seq $verb"
@@ -752,7 +762,7 @@ public static class ALEWin {
     Wait-State 'Item preview baseline discovery' {param($s,$expected) $s.command -eq $expected} 180 @($cmd) | Out-Null
     $baseline=Get-Content -LiteralPath (Join-Path $out 'ui-preview-baseline.json') -Raw | ConvertFrom-Json -Depth 100
     if($baseline.error -or $baseline.metadataOnly -ne $true -or $baseline.visited -le 0 -or !$baseline.assets.target){throw "Preview baseline invalid: $($baseline.error)"}
-    Key 73
+    Hold-Key 73 1500
     Start-Sleep -Seconds 4
     # The game inventory binds its transient item-show material when the page
     # opens; under always-on world rendering the WARP runner's UI thread can lag
@@ -767,11 +777,12 @@ public static class ALEWin {
         $probe=Get-Content -LiteralPath (Join-Path $out 'ui-preview-741.json') -Raw | ConvertFrom-Json -Depth 100
         if($probe.error){throw "Inventory MID probe failed: $($probe.error)"}
         $midOk=[bool]$probe.midPresent
-        Write-Host "Inventory MID probe $($try): present=$($midOk) transientPage=$($probe.transientPage)"
+        Write-Host "Inventory MID probe $($try): present=$($midOk) transientPage=$($probe.transientPage) tick=$($probe.tick)"
         if(!$midOk){
             # Re-press only when the inventory page was never instantiated; a
             # blind re-press would toggle a slowly-opening inventory closed.
-            if(-not [bool]$probe.transientPage){ Key 73 }
+            # Hold the key so a frame-starved engine still samples the press.
+            if(-not [bool]$probe.transientPage){ Hold-Key 73 1500 }
             Start-Sleep -Seconds 6
         }
     }

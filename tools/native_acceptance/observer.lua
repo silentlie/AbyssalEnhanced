@@ -407,7 +407,7 @@ if ciOut and ciOut~='' then
                             if c.visible==true then visible=visible+1 end
                             if c.visible==true and tostring(c.brushResource or ''):match('^MaterialInstanceDynamic ') then mid=true end
                         end
-                        return {midPresent=mid,transientPage=transient,visibleConsumers=visible,consumers=#(rep.consumers or {})}
+                        return {midPresent=mid,transientPage=transient,visibleConsumers=visible,consumers=#(rep.consumers or {}),tick=tick}
                     end)
                     if not ok then report={error=tostring(report)} end
                     local file=assert(io.open(ciOut..'/ui-preview-'..sequence..'.json','wb'))
