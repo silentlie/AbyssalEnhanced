@@ -269,8 +269,12 @@ assert(h1.lastReleaseDiag ~= nil and h1.lastReleaseDiag.id == 'fresh'
 -- capture actor stays VISIBLE — hiding it deactivates its SceneCapture
 -- component on this build (run 50792515076: flat-black RT exports).
 for i = 1, #spawnLog do
-    local want = spawnLog[i].kind == 'capture' and false or true
-    assert(spawnLog[i].actor.bHidden == want,
+    -- Unwritten bHidden reads as visible: the pooled capture is never hidden
+    -- now, so its flag stays untouched. (No `and/or` ternary: it would
+    -- collapse to true for the capture branch.)
+    local want = true
+    if spawnLog[i].kind == 'capture' then want = false end
+    assert((spawnLog[i].actor.bHidden or false) == want,
            'retained actor ' .. i .. ' (' .. tostring(spawnLog[i].kind)
                .. ') hidden state wrong after release')
 end
