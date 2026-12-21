@@ -754,6 +754,22 @@ public static class ALEWin {
     if($baseline.error -or $baseline.metadataOnly -ne $true -or $baseline.visited -le 0 -or !$baseline.assets.target){throw "Preview baseline invalid: $($baseline.error)"}
     Key 73
     Start-Sleep -Seconds 4
+    # The game inventory binds its transient item-show material when the page
+    # opens; under always-on world rendering the WARP runner's UI thread can lag
+    # behind this fixed wait, so probe (read-only scan) and re-press up to six
+    # times before the calibration gate. Identical in every experiment run.
+    $midOk=$false
+    for($try=1;$try -le 6 -and !$midOk;$try++){
+        $cmd='741 midcheck'
+        Write-Command $cmd
+        Wait-State "Inventory MID probe $try" {param($s,$expected) $s.command -eq $expected} 90 @($cmd) | Out-Null
+        $probe=Get-Content -LiteralPath (Join-Path $out 'ui-preview-741.json') -Raw | ConvertFrom-Json -Depth 100
+        if($probe.error){throw "Inventory MID probe failed: $($probe.error)"}
+        $midOk=[bool]$probe.midPresent
+        Write-Host "Inventory MID probe $try: present=$($midOk)"
+        if(!$midOk){ Key 73; Start-Sleep -Seconds 4 }
+    }
+    if(!$midOk){throw 'Game inventory never bound its transient item-show material after six probes'}
     Shot 'preview-native-inventory'
     try {
         $cmd='702 previewopen'

@@ -389,6 +389,28 @@ if ciOut and ciOut~='' then
                     local file=assert(io.open(ciOut..'/'..name,'wb'))
                     file:write(C.json(report));file:close()
                     note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
+                elseif sequence and verb=='midcheck' then
+                    -- Phase 1C harness probe: read-only metadata scan reporting whether
+                    -- the game inventory bound its transient item-show MID. The fixed
+                    -- keypress wait can miss a slow UI under full world rendering, so the
+                    -- calibration gate would otherwise measure input timing instead of
+                    -- the experiment. Identical probe in every run.
+                    assert(type(licence)=='number','Inventory MID probe requires workshop')
+                    lastCommand=line
+                    local ok,report=pcall(function()
+                        local trace=require('ale_ci_preview_trace')
+                        local rep,_=trace.scan()
+                        local mid=false;local visible=0
+                        for _,c in ipairs(rep.consumers or {}) do
+                            if c.visible==true then visible=visible+1 end
+                            if c.visible==true and tostring(c.brushResource or ''):match('^MaterialInstanceDynamic ') then mid=true end
+                        end
+                        return {midPresent=mid,visibleConsumers=visible,consumers=#(rep.consumers or {})}
+                    end)
+                    if not ok then report={error=tostring(report)} end
+                    local file=assert(io.open(ciOut..'/ui-preview-'..sequence..'.json','wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
                 elseif sequence and verb=='previewrender' then
                     assert(type(licence)=='number','Production preview render probe requires workshop')
                     lastCommand=line
