@@ -769,6 +769,11 @@ function M.new(options)
             if valid(rig.light) then
                 hideActor(rig.light, false)
                 slot.displayLight = rig.light
+                -- Carry the pooled light's name into the slot: release reads
+                -- slot.displayLightName when pooling, so dropping it here made
+                -- every re-pool lose the name and respawn the light next cycle
+                -- (run 50790095667: diag 'no-name', +1 per cycle).
+                slot.displayLightName = rig.lightName
             end
         end
         -- Display material for the bound image widget. A failure here degrades
