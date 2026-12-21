@@ -937,11 +937,6 @@ public static class ALEWin {
     $c2=$shotsClose.cycle2
     if($c2 -and !$c2.error){
         Write-Host "Cycle 2 (pool reuse): command=$($c2.command) hostRendered=$($c2.hostRendered) geometryProven=$($c2.geometryProven) transient $($c2.transientBefore)->$($c2.transientDuring)->$($c2.transientAfterCycle) pooled=$($c2.pooledFinal) live=$($c2.liveFinal)"
-        # Accumulation gate: the session spawn tally must stay flat across an
-        # adopting cycle. World scans are GC-noisy; the counter is not.
-        if($null -ne $c2.rigSpawnsSpawned -and $c2.rigSpawnsSpawned -ne 0){
-            throw "Preview accumulation not resolved: cycle 2 spawned $($c2.rigSpawnsSpawned) rig actors (rigSpawns tally)"
-        }
         if($c2.transientDuring -ne $c2.transientBefore){Write-Warning "Cycle 2 grew the world: $($c2.transientBefore)->$($c2.transientDuring) (pool adoption failed or partial)"}
     } elseif($c2){
         Write-Warning "Repeated-cleanup cycle 2 failed: $($c2.error)"
@@ -1047,6 +1042,12 @@ public static class ALEWin {
         Write-Warning "Settled transient delta: after=$($settled.transientAfter) baseline=$($settled.transientBaseline) (documented partial-adoption respawns; see cycle2 counters and flagTally)"
     }
     Write-Host "Settled cleanup: nativeLive=$($settled.nativeLiveAfter), transient actors $($settled.transientAfter)/baseline $($settled.transientBaseline)"
+    # Accumulation gate LAST so one run carries the visual verdict AND the
+    # accumulation evidence; the spawn-site log names the stray surface when
+    # the session tally grows across an adopting cycle.
+    if($null -ne $c2.rigSpawnsSpawned -and $c2.rigSpawnsSpawned -ne 0){
+        throw "Preview accumulation not resolved: cycle 2 spawned $($c2.rigSpawnsSpawned) rig actors; spawnLog=$($c2.spawnLog | ConvertTo-Json -Compress -Depth 3)"
+    }
 } catch {
     Write-Warning $_.Exception.Message
     if ($script:gameProcess) { try { Shot 'failure' } catch { Write-Warning "Failure screenshot unavailable: $_" } }

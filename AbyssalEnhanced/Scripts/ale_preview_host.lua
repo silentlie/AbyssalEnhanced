@@ -82,6 +82,15 @@ local HIDE_SURFACES = { 'SetActorHiddenInGame', 'SetHidden' }
 -- instance and claim cycle. World scans are noisy under GC, so this counter is
 -- the accumulation proof: an adopting claim must add zero to it.
 local RIG_SPAWNS = 0
+-- Spawn-site log: which part spawned, on which slot. World scans cannot tell
+-- a stray spawn from GC noise; this names the surface when the cycle-2 tally
+-- grows by one (adoptLog already names the capture route).
+local SPAWN_LOG = C.array()
+local function noteSpawn(kind, slot)
+    RIG_SPAWNS = RIG_SPAWNS + 1
+    SPAWN_LOG[#SPAWN_LOG + 1] = { kind = kind, slot = slot }
+    if #SPAWN_LOG > 12 then table.remove(SPAWN_LOG, 1) end
+end
 
 local function rotateXZ(v, angle)
     local c, s = math.cos(angle), math.sin(angle)
@@ -343,7 +352,7 @@ function M.new(options)
                 { Pitch = 0, Yaw = math.deg(frame.angle), Roll = 0 })
         end)
         if not valid(actor) then return nil, err or 'capture actor spawn failed' end
-        RIG_SPAWNS = RIG_SPAWNS + 1
+        noteSpawn('capture', id)
         -- Facing proof: this engine may ignore the spawn rotation argument,
         -- leaving the capture looking along world +X while the display cluster
         -- sits at the frame angle (evidence: settled RT exports held only the
@@ -470,7 +479,7 @@ function M.new(options)
                 { Pitch = 0, Yaw = 0, Roll = 0 })
         end)
         if valid(light) then
-            RIG_SPAWNS = RIG_SPAWNS + 1
+            noteSpawn('light', slot.id)
             local lp, lrb = placeActor(light,
                 { X = frame.anchor.X, Y = frame.anchor.Y, Z = frame.anchor.Z + 48 })
             frame.lightPlacement = lp
@@ -515,7 +524,7 @@ function M.new(options)
             if not valid(actor) then
                 firstErr = firstErr or ('display spawn failed: ' .. tostring(err))
             else
-                RIG_SPAWNS = RIG_SPAWNS + 1
+                noteSpawn('display', slot.id)
                 -- A StaticMeshActor owns its StaticMeshComponent root; prefer it
                 -- over a runtime-added component (which may never join the scene).
                 local comp, source, cerr = nil, 'owned', nil
@@ -721,7 +730,7 @@ function M.new(options)
             H.degraded = H.degraded + 1
             return nil, source or frame
         end
-        H.slots[id] = { renderTarget = rt, captureActor = hideRef, capture = comp,
+        H.slots[id] = { id = id, renderTarget = rt, captureActor = hideRef, capture = comp,
                         captureSource = source, specimen = nil, frame = frame,
                         captureName = C.try(function() return hideRef and hideRef:GetFullName() end),
                         captureCompName = C.try(function() return comp:GetFullName() end) }
@@ -1133,6 +1142,7 @@ function M.new(options)
     function H.stats()
         return { created = H.created, rendered = H.rendered, degraded = H.degraded,
                  pooled = #POOLED.rigs, rigSpawns = RIG_SPAWNS, adoptLog = ADOPT_LOG,
+                 spawnLog = SPAWN_LOG,
                  live = (function()
             local n = 0; for _ in pairs(H.slots) do n = n + 1 end; return n end)() }
     end
