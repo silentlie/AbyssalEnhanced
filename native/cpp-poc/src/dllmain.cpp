@@ -501,7 +501,16 @@ namespace AleMods
         s += "  end\n";
         s += "  local name = try1(function() return actor:GetFullName() end)\n";
         s += "  if not name then return 'ERR:GetFullName failed' end\n";
-        s += "  return 'OK:' .. name .. ' comp=' .. source .. ' rt=' .. rtStatus\n";
+        // GetFullName can stringify as "ClassName /Game/..." on this surface (proxy
+        // __tostring quirk seen on SceneCapture2D actors, run 51092415392); extract
+        // the pure full-path token (always starts with '/') so the recorded name
+        // resolves through StaticFindObject like every other actor. If no '/' token
+        // exists the raw value travels on and adjudicates honestly downstream.
+        s += "  local pure = tostring(name)\n";
+        s += "  for tok in string.gmatch(pure, '%S+') do\n";
+        s += "    if string.sub(tok, 1, 1) == '/' then pure = tok break end\n";
+        s += "  end\n";
+        s += "  return 'OK|name=' .. pure .. '|comp=' .. tostring(source) .. '|rt=' .. tostring(rtStatus)\n";
         s += "end)\n";
         s += "__ale_native_poc_report_capture(ok and payload or ('ERR:snippet raised: ' .. tostring(payload)))\n";
         return s;
@@ -517,25 +526,38 @@ namespace AleMods
             return 0;
         }
         const std::string payload(lua.get_string()); // copy immediately: the view borrows stack memory
-        if (payload.rfind("OK:", 0) != 0) {
+        // Unconditional raw-payload diagnostic: the parsing below is evidence, and the
+        // raw bytes are the ground truth if a future surface quirk distorts a field.
+        const std::wstring wraw(payload.begin(), payload.end());
+        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: capture report raw payload: {}\n"), wraw);
+        if (payload.rfind("OK|", 0) != 0) {
             const std::wstring wreason(payload.begin(), payload.end()); // reasons are ASCII-only
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: capture rig creation FAILED — reason recorded: {}\n"), wreason);
             AbortInconclusive(L"capture rig creation failed (reason recorded above)");
             return 0;
         }
-        // OK:<fullname> comp=<source> rt=<status> — Unreal full names contain no spaces.
-        const std::string body(payload.begin() + 3, payload.end());
-        const size_t sp = body.find(' ');
-        const std::string nameStr = (sp == std::string::npos) ? body : body.substr(0, sp);
-        const std::string meta = (sp == std::string::npos) ? std::string() : body.substr(sp + 1);
+        // Marker-delimited fields: OK|name=<path>|comp=<source>|rt=<status>. Unreal
+        // full names contain neither '|' nor '=', so marker search is unambiguous.
+        auto field = [&payload](const char* key) -> std::string {
+            const std::string pat(key);
+            const std::string needle = pat + "=";
+            const size_t p = payload.find(needle);
+            if (p == std::string::npos) return std::string();
+            const size_t s = p + needle.size();
+            const size_t e = payload.find('|', s);
+            return payload.substr(s, (e == std::string::npos) ? std::string::npos : e - s);
+        };
+        const std::string nameStr = field("name");
+        const std::string compStr = field("comp");
+        const std::string rtStr = field("rt");
         ActorRecord rec;
         rec.fullName = std::wstring(nameStr.begin(), nameStr.end());
         rec.stage = kCaptureStageBase + g_state.captureDone; // E4 stage encoding (>= 1000)
         rec.spawnSucceeded = true;
         g_state.records.push_back(rec);
-        const std::wstring wmeta(meta.begin(), meta.end());
-        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: spawned production-equivalent capture rig [cycle {}]: {} {}\n"),
-            g_state.captureDone, rec.fullName, wmeta);
+        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: spawned production-equivalent capture rig [cycle {}]: name={} comp={} rt={}\n"),
+            g_state.captureDone, rec.fullName,
+            std::wstring(compStr.begin(), compStr.end()), std::wstring(rtStr.begin(), rtStr.end()));
         return 0;
     }
 
@@ -844,7 +866,7 @@ namespace AleMods
     class AleNativePoc : public RC::CppUserModBase {
     public:
         AleNativePoc() {
-            ModVersion = STR("0.4");
+            ModVersion = STR("0.5");
             ModName = STR("AleNativePoc");
             ModAuthors = STR("AbyssalEnhanced");
             ModDescription = STR("Native destruction PoC: value-record lifecycle accounting + staged 1/10/100 churn with control calibration + production-equivalent SceneCapture2D lifecycle (E4)");

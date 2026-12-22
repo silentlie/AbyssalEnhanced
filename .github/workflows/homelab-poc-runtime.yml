@@ -28,7 +28,7 @@ on:
       release_tag:
         description: 'Private release tag holding the AleNativePoc.dll asset'
         required: true
-        default: 'poc-runtime-binaries-e4'
+        default: 'poc-runtime-binaries-e4-v2'
       expected_sha256:
         description: 'Expected SHA-256 (hex) of AleNativePoc.dll, verified before load'
         required: true
@@ -37,8 +37,8 @@ on:
 # git history here — the integrity gate is auditable, and a rebuild updates the asset
 # and this constant together in one commit.
 env:
-  POC_RELEASE_TAG: poc-runtime-binaries-e4
-  POC_EXPECTED_SHA256: db886e7272ea102d02061df4c59ba91c5163383b4a04a8d0150ad286004883af
+  POC_RELEASE_TAG: poc-runtime-binaries-e4-v2
+  POC_EXPECTED_SHA256: 43cbfc4f5897576e418a5ddbe418cb615e0193310077ecfff43fa86e638ca98f
 
 # Never overlap: the experiment mutates shared game state at fixed paths.
 concurrency:
