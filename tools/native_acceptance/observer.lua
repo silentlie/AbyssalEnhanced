@@ -955,6 +955,7 @@ if ciOut and ciOut~='' then
                         -- else, and every cycle must end with zero live slots.
                         local minerals=(R.catalogue() or {}).minerals or {}
                         local cycles={}
+                        local lastH=nil
                         for i=1,3 do
                             local P=require('ale_preview').default()
                             assert(P.status().hostAttached,'respawn-bound host attach failed cycle '..i)
@@ -970,13 +971,13 @@ if ciOut and ciOut~='' then
                             -- post-reset P.host() read would index nil.
                             local rel=P.reset()
                             local st=H.stats()
+                            lastH=H
                             cycles[i]={spawnDelta=(st.rigSpawns or 0)-sp0,
                                 transientDelta=transientModActors()-t0,
                                 pooledFinal=st.pooled,liveFinal=st.live,
                                 rendered=c.hostRendered,releaseErrors=(rel and rel.errors) or {}}
                         end
-                        local endHost=P.host()
-                        return {schema=1,cycles=cycles,liveFinal=(endHost and endHost.stats() or {}).live}
+                        return {schema=1,cycles=cycles,liveFinal=(lastH and lastH.stats() or {}).live}
                     end)
                     report=ok and rep or {error=tostring(rep)}
                     local file=assert(io.open(ciOut..'/'..name,'wb'))
