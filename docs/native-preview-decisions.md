@@ -66,6 +66,25 @@ Until one of those proves out, the static tinted-icon fallback is the honest pro
 behaviour and the acceptance gate applies to it (image region non-blank, A/B tint
 differs), not to a capture that renders nothing.
 
+## Production gate (2026-12-22, after Phase 1E diagnostics)
+
+The catalogue detail panel's live-preview binding (`renderGemPreview` in
+`ale_interactive.lua`) is gated OFF in production (`LIVE_PREVIEW_ENABLED=false`).
+Measured reasons, recorded in `docs/phase-1d-capture-isolation.md` and PR #46:
+
+- The dedicated rig renders world-level pixels only across four placement designs;
+  specimen A/B delta 0.12–1.34%, always below the 2% silhouette floor.
+- Binding the unproven capture to the hero image would show world pixels while the
+  tooltip claims "not a live 3D render" — dishonest presentation.
+- Every claim spawns a capture actor that destroy cannot free (inert destruction):
+  +1 transient actor per lifecycle cycle, measured over 100 cycles (issue #47,
+  production blocker).
+
+With the gate off, selection renders only the static mineral-tinted sphere + faceted
+icon path — no native claim, no actors, no shared-resource risk. The gate flips on
+only when (a) specimen-specific pixels are proven by the harness and (b) the
+cumulative-growth acceptance criterion of issue #47 passes.
+
 ## Probe instrument
 
 `previewaudit` verb (observer.lua, sequence 740): read-only dump of RT_ShowItem
