@@ -38,7 +38,13 @@ end
 -- dedicated geometry in place. Per-row slots would spawn display actors for
 -- every row ever clicked and never release them, starving the game loop.
 local PREVIEW_SLOT='catalogue-detail'
+-- Production shows the static tinted fallback until the live path proves
+-- specimen-specific pixels AND the capture-actor leak is fixed (issue #47):
+-- claim/render here would spawn a capture actor per selection and bind
+-- world-level pixels to the hero image. Flip to true only with native evidence.
+local LIVE_PREVIEW_ENABLED=false
 local function renderGemPreview(s,r)
+    if not LIVE_PREVIEW_ENABLED then return end
     if not r then return end
     local ok,P=pcall(require,'ale_preview')
     if not ok then return end
