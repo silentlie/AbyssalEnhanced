@@ -55,11 +55,13 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Download + verify DLL (abort on mismatch, before any install)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $token = $env:GITHUB_TOKEN
-          if (-not $token) { throw 'GITHUB_TOKEN not available to this run' }
+          $token = $env:GH_TOKEN
+          if (-not $token) { throw 'built-in GITHUB_TOKEN not mapped into this step' }
           $repo = 'silentlie/AbyssalEnhanced'
           $tag = '${{ inputs.release_tag }}'; if (-not $tag) { $tag = $env:POC_RELEASE_TAG }
           $work = Join-Path $env:RUNNER_TEMP 'poc-deploy'
@@ -97,6 +99,11 @@ jobs:
           # Byte-exact backup so restoration cannot alter encoding/BOM.
           $backup = Join-Path $work 'mods.txt.bak'
           Copy-Item -LiteralPath $modsTxt -Destination $backup -Force
+          # Evidence (§7): preserve the PRE-modification mods.txt so a non-attaching run
+          # shows exactly which mods were enabled — observed fact, not guesswork.
+          $evDir0 = Join-Path $work 'evidence'
+          New-Item -ItemType Directory -Force -Path $evDir0 | Out-Null
+          Copy-Item -LiteralPath $modsTxt -Destination (Join-Path $evDir0 'mods.txt.original') -Force
           # Install the DLL under the cppmod layout CppMod.cpp expects: dlls/main.dll.
           New-Item -ItemType Directory -Force -Path (Join-Path $pocDir 'dlls') | Out-Null
           Copy-Item -LiteralPath $dll -Destination (Join-Path $pocDir 'dlls\main.dll') -Force
@@ -128,6 +135,15 @@ jobs:
           if (Get-Process -Name 'GCMC-Win64-Shipping' -ErrorAction SilentlyContinue) {
             throw 'A game process is already running — aborting (do not disturb an existing session)'
           }
+          # Isolate THIS run's log. UE4SS's FileDevice opens UE4SS.log in APPEND mode
+          # (FileDevice.hpp:20,60-64), so stale [AleNativePoc]/ACCEPTANCE VERDICT lines from
+          # prior runs would falsely satisfy the verdict + fast-fail greps. Move any existing
+          # log aside (preserved in $work for forensics) so UE4SS recreates a fresh log holding
+          # only this run. Done after the pre-check so the file is not locked by a running game.
+          if (Test-Path $log) {
+            Move-Item -LiteralPath $log -Destination (Join-Path $work 'UE4SS.log.pre-run') -Force
+            Write-Host 'Moved pre-existing UE4SS.log aside — polling a fresh log (append-mode isolation)'
+          }
           # Launch args mirrored from the proven harness (run-native.ps1:434).
           $gameArgs = @('-d3d11','-AllowSoftwareRendering','-windowed','-ResX=1152','-ResY=720','-WinX=32','-WinY=32','-ForceRes','-nosound','-ExecCmds="t.MaxFPS 15"')
           $proc = Start-Process -FilePath $exe -WorkingDirectory $game -PassThru -ArgumentList $gameArgs
@@ -143,10 +159,21 @@ jobs:
 
           $deadline = (Get-Date).AddMinutes(40)
           $verdict = $false
+          $sawAny = $false
+          $polls = 0
           while ((Get-Date) -lt $deadline) {
             Start-Sleep -Seconds 15
+            $polls++
             $c = Read-Shared $log
             if ($c -match 'ACCEPTANCE VERDICT') { $verdict = $true; Write-Host 'PoC ACCEPTANCE VERDICT observed in log'; break }
+            if ($c -match '\[AleNativePoc\]') { $sawAny = $true }
+            # Fast-fail (§2 safe rollback): after ~4 min with zero [AleNativePoc] lines the DLL
+            # did not load/attach (mods.txt enablement, or no enabled Lua mod for on_lua_start).
+            # Abort instead of burning the full experiment window.
+            if (-not $sawAny -and $polls -ge 16) {
+              Write-Host 'EARLY ABORT: no [AleNativePoc] log lines after ~4 min — DLL not loaded/attached (verify mods.txt enablement + at least one enabled Lua mod)'
+              break
+            }
             if (-not (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue)) { Write-Host 'Game process exited before a verdict was logged'; break }
           }
 
