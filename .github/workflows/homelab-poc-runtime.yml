@@ -16,6 +16,13 @@ name: homelab-poc-runtime
 # throwaway actors and does not save), so there is nothing to restore for them.
 
 on:
+  # Branch-scoped push trigger: this repo's proven workaround for the dispatch 404
+  # (workflow_dispatch only resolves workflows registered on the default branch, and
+  # PR #51 must stay unmerged per directive §7). Pushing this file IS the controlled
+  # trigger; other pushes to the branch do not touch it and do not fire.
+  push:
+    branches: [phase-1e/cpp-poc]
+    paths: ['.github/workflows/homelab-poc-runtime.yml']
   workflow_dispatch:
     inputs:
       release_tag:
@@ -25,6 +32,13 @@ on:
       expected_sha256:
         description: 'Expected SHA-256 (hex) of AleNativePoc.dll, verified before load'
         required: true
+
+# Defaults used when dispatched via push (no inputs). The expected SHA-256 lives in
+# git history here — the integrity gate is auditable, and a rebuild updates the asset
+# and this constant together in one commit.
+env:
+  POC_RELEASE_TAG: poc-runtime-binaries
+  POC_EXPECTED_SHA256: 9b148dd1ac989ea7aac68c57bc977293e065a3ed1d5cbd41bd780ba4d658e35f
 
 # Never overlap: the experiment mutates shared game state at fixed paths.
 concurrency:
@@ -37,8 +51,8 @@ permissions:
 
 jobs:
   runtime-validation:
-    runs-on: [self-hosted, Windows, X64, homelab]
-    timeout-minutes: 55
+    runs-on: [self-hosted, Windows, X64, homelab, ue574, warp]
+    timeout-minutes: 90
     steps:
       - name: Download + verify DLL (abort on mismatch, before any install)
         shell: pwsh
@@ -47,7 +61,7 @@ jobs:
           $token = $env:GITHUB_TOKEN
           if (-not $token) { throw 'GITHUB_TOKEN not available to this run' }
           $repo = 'silentlie/AbyssalEnhanced'
-          $tag = '${{ inputs.release_tag }}'
+          $tag = '${{ inputs.release_tag }}'; if (-not $tag) { $tag = $env:POC_RELEASE_TAG }
           $work = Join-Path $env:RUNNER_TEMP 'poc-deploy'
           New-Item -ItemType Directory -Force -Path $work | Out-Null
           $dll = Join-Path $work 'AleNativePoc.dll'
@@ -59,7 +73,8 @@ jobs:
           $dlHdr = @{ Authorization = "Bearer ***"; Accept = 'application/octet-stream' }
           Invoke-WebRequest -Uri $asset.url -Headers $dlHdr -OutFile $dll
           $actual = (Get-FileHash $dll -Algorithm SHA256).Hash.ToLower()
-          $expected = '${{ inputs.expected_sha256 }}'.Trim().ToLower()
+          $expected = '${{ inputs.expected_sha256 }}'; if (-not $expected) { $expected = $env:POC_EXPECTED_SHA256 }
+          $expected = $expected.Trim().ToLower()
           Write-Host "SHA-256 expected=$expected actual=$actual"
           if ($actual -ne $expected) { throw "SHA-256 MISMATCH — refusing to load an unverified binary (integrity gate §4)" }
           "DLL_PATH=$dll" | Set-Content -FilePath (Join-Path $work 'state.env') -Encoding ascii
