@@ -42,12 +42,16 @@
 #include <Mod/CppUserModBase.hpp>
 #include <Unreal/UObjectGlobals.hpp>
 #include <Unreal/UObject.hpp>
-// [ASSUMPTION-PSEUDO] UEPseudo mirrors the engine tree (bundled mods include
-// <Unreal/CoreUObject/UObject/Class.hpp> for CoreUObject/Public/UObject/Class.h),
-// so engine types are expected at these paths. Settle at first compile.
-#include <Unreal/Engine/Actor.h>
-#include <Unreal/Engine/World.h>
+// Verified against the UEPseudo tree at the v4.0.0 pin (deps/first/Unreal @ 6f8683f,
+// pinned by RE-UE4SS 30afe5ff): engine classes are flat PascalCase .hpp headers
+// directly under include/Unreal/. Flag enum, FTransform and TArray::Num verified
+// in-place before this rewrite; no include path here is a guess.
+#include <Unreal/AActor.hpp>
+#include <Unreal/World.hpp>
+#include <Unreal/UnrealFlags.hpp>
+#include <Unreal/Transform.hpp>
 
+#include <string>
 #include <vector>
 
 namespace AleMods
@@ -74,21 +78,25 @@ namespace AleMods
         int destroyedConfirmed = 0;                  // destroys with recorded evidence
         std::vector<AActor*> owned;                  // mod-owned handles, spawn order
         AActor* testActor = nullptr;                 // single-actor destruction-test handle
+        UWorld* world = nullptr;                     // bootstrapped via UEHelpers route (case 0)
+        FString worldName;                           // full name captured at bootstrap
+        bool bootstrapTried = false;                 // one-shot bootstrap guard
         int cycleIndex = 0;
         int cyclePhase = 0;                          // 0=spawn-wait, 1=destroy-wait
     };
     static PoCState g_state;
 
-    // World actor count. Rejects invalid/unavailable measurements (directive section 4):
-    // returns -1 with a recorded wide reason instead of fabricating a number.
-    static int WorldActorCount(const wchar_t** reason) {
-        *reason = nullptr;
-        // [ASSUMPTION-PSEUDO] GWorld global + UWorld::GetActorCount in the pseudo headers.
-        auto world = GWorld;
-        if (!world) { *reason = L"GWorld null"; return -1; }
-        auto n = world->GetActorCount();
-        if (n < 0) { *reason = L"GetActorCount returned negative"; return -1; }
-        return static_cast<int>(n);
+    // World actor count surface: verified ABSENT — UEPseudo's UWorld exposes no
+    // GetActorCount, and its only actor collection (GetNetworkActorsBase) holds
+    // network-replicated actors only, so it is not an authoritative world total.
+    // Directive section 4 rejects unavailable measurements rather than fabricating
+    // them: the mod-owned live counter (spawnedTotal - destroyedConfirmed) is the
+    // definitive orphan metric; the network-actor size below is logged as explicitly
+    // non-authoritative secondary evidence. No ForEachUObject-style world scans:
+    // harness evidence says they crash the F1 native viewport on this build.
+    static int NetworkActorCountSecondary() {
+        if (!g_state.world) return -1;
+        return static_cast<int>(g_state.world->GetNetworkActorsBase().Num());
     }
 
     // Queue the next game-thread step. Re-entrant queuing from inside a tick callback
@@ -104,23 +112,66 @@ namespace AleMods
     // a succeed-but-inert native Destroy raises nothing, so evidence kept only on
     // failure paths proves nothing.
     static void RecordDestroyReadback(AActor* actor, const wchar_t* when) {
-        // [ASSUMPTION-PSEUDO] IsValid/HasAnyFlags surfaces; flag names per the Lua
-        // harness evidence (RF_BeginDestroyed=0x8000, RF_FinishDestroyed=0x10000).
-        bool valid = actor->IsValid();
+        // Verified surfaces: HasAnyFlags + EObjectFlags (UnrealFlags.hpp:59-81;
+        // RF_BeginDestroyed=0x8000, RF_FinishDestroyed=0x10000). IsValid is ABSENT
+        // from UEPseudo's UObject — recorded as a capability gap, never guessed.
         bool begin = actor->HasAnyFlags(RF_BeginDestroyed);
         bool finish = actor->HasAnyFlags(RF_FinishDestroyed);
-        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: readback({}) — isValid={} beginDestroyed={} finishDestroyed={}\n"),
-            FString(when), valid ? STR("true") : STR("false"), begin ? STR("true") : STR("false"), finish ? STR("true") : STR("false"));
+        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: readback({}) — beginDestroyed={} finishDestroyed={} (isValid surface absent from pseudo headers)\n"),
+            FString(when), begin ? STR("true") : STR("false"), finish ? STR("true") : STR("false"));
+    }
+
+    // World bootstrap via the production-proven UEHelpers route (UEHelpers.lua:96:
+    // PlayerController:GetWorld(), GameInstance:GetWorld() fallback; bundled as the
+    // shared UEHelpers mod). The snippet runs INSIDE a game-thread step; the world's
+    // full name is handed back through a registered callback and re-resolved with
+    // StaticFindObject so no stale proxy is held across steps. 'OK:'/'ERR:' payload
+    // prefixes separate outcomes without heuristics.
+    static int ReportWorld(const LuaMadeSimple::Lua& lua) {
+        auto payload = lua.get<std::string>(1);
+        if (payload.rfind("OK:", 0) == 0) {
+            std::wstring wname(payload.begin() + 3, payload.end()); // world paths are ASCII
+            auto world = UObjectGlobals::StaticFindObject<UWorld*>(nullptr, nullptr, wname.c_str());
+            if (world) {
+                g_state.world = world;
+                g_state.worldName = FString(wname.c_str());
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world bootstrapped via UEHelpers route: {}\n"), world->GetFullName());
+                return 0;
+            }
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world bootstrap FAILED — StaticFindObject returned null for {} (reason recorded)\n"), FString(wname.c_str()));
+        } else {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world bootstrap FAILED — reason recorded: {}\n"), FString(payload.c_str()));
+        }
+        g_state.dormant = true;
+        return 0;
+    }
+
+    static void BootstrapWorld() {
+        if (g_state.bootstrapTried || !g_state.mainLua) return;
+        g_state.bootstrapTried = true;
+        g_state.mainLua->execute_string(std::wstring(
+            L"local ok, payload = pcall(function() "
+            L"  local helpers = UEHelpers "
+            L"  if type(helpers) ~= 'table' and type(require) == 'function' then helpers = require('UEHelpers') end "
+            L"  if type(helpers) ~= 'table' or type(helpers.GetWorld) ~= 'function' then return 'ERR:UEHelpers.GetWorld unavailable' end "
+            L"  local w = helpers.GetWorld() "
+            L"  if not w then return 'ERR:GetWorld returned nil' end "
+            L"  local nameOk, name = pcall(function() return w:GetFullName() end) "
+            L"  if not nameOk then return 'ERR:GetFullName failed: '..tostring(name) end "
+            L"  return 'OK:'..name end); "
+            L"if ok then __ale_native_poc_report_world(payload) else __ale_native_poc_report_world('ERR:snippet raised: '..tostring(payload)) end"));
     }
 
     static void RunChurnStep() {
-        auto world = GWorld;
-        if (!world) { Output::send<LogLevel::Warning>(STR("[AleNativePoc]: no GWorld mid-churn — aborting\n")); g_state.dormant = true; return; }
+        auto world = g_state.world;
+        if (!world) { Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world unavailable mid-churn — aborting (bootstrap evidence recorded above)\n")); g_state.dormant = true; return; }
         if (g_state.cyclePhase == 0) {
-            // Spawn one mod-owned throwaway actor. [ASSUMPTION-PSEUDO] base-class
-            // SpawnActor without game SDK headers; failure logs its reason and stops
-            // the churn rather than guessing a verdict.
-            auto spawned = world->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, FActorSpawnParameters());
+            // Spawn one mod-owned throwaway actor. Verified surface (World.hpp):
+            // class AActor* SpawnActor(UClass*, FTransform const*); the default-
+            // constructed FTransform is identity (Transform.hpp:75-76). Failure logs
+            // its reason and stops the churn rather than guessing a verdict.
+            FTransform identity;
+            auto spawned = world->SpawnActor(AActor::StaticClass(), &identity);
             if (!spawned) {
                 Output::send<LogLevel::Warning>(STR("[AleNativePoc]: churn SpawnActor failed at cycle {} — reason recorded; churn stopped\n"), g_state.cycleIndex);
                 g_state.dormant = true;
@@ -132,17 +183,19 @@ namespace AleMods
             ArmNextStep(kCycleSettleFrames);
             return;
         }
-        // Destroy the mod-owned actor spawned this cycle (tracked handles only).
+        // K2_DestroyActor is the ONLY destroy surface in UEPseudo's AActor (no plain
+        // Destroy member exists in the pseudo headers). Lua-harness evidence says it
+        // is callable-but-inert through Lua proxies; this experiment adjudicates
+        // whether the direct C++ call differs. Read-backs are recorded unconditionally.
         auto victim = g_state.owned.back();
         g_state.owned.pop_back();
-        victim->Destroy();
+        victim->K2_DestroyActor();
         ++g_state.cycleIndex;
         g_state.cyclePhase = 0;
         if (g_state.cycleIndex % kLogEvery == 0 || g_state.cycleIndex == kCycleCount) {
-            const wchar_t* reason = nullptr;
-            int count = WorldActorCount(&reason);
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: cycle {}/{} — world actors {} (fresh baseline {}, mod-owned live {})\n"),
-                g_state.cycleIndex, kCycleCount, count, g_state.baselineActors, g_state.spawnedTotal - g_state.destroyedConfirmed);
+            int secondary = NetworkActorCountSecondary();
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: cycle {}/{} — mod-owned live {} (spawned {}, destroyed-confirmed {}); networkActors {} (secondary, non-authoritative)\n"),
+                g_state.cycleIndex, kCycleCount, g_state.spawnedTotal - g_state.destroyedConfirmed, g_state.spawnedTotal, g_state.destroyedConfirmed, secondary);
         }
         if (g_state.cycleIndex >= kCycleCount) {
             // Authoritative post-loop settle: pending-kill purges on GC, so the final
@@ -155,7 +208,6 @@ namespace AleMods
     }
 
     static void RunPhase() {
-        const wchar_t* reason = nullptr;
         switch (g_state.phase) {
         case 0: { // Experiment 1: reflection probe (game-thread context).
             auto probe = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/CoreUObject.Object"));
@@ -166,26 +218,34 @@ namespace AleMods
                 g_state.dormant = true;
                 return;
             }
+            BootstrapWorld();
+            if (!g_state.world) {
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world bootstrap did not yield a world — lifecycle cannot proceed (reason recorded above)\n"));
+                g_state.dormant = true;
+                return;
+            }
             g_state.phase = 1;
             ArmNextStep(kSettleFrames);
             break;
         }
-        case 1: { // Pre-test baseline (reject invalid counts).
-            int count = WorldActorCount(&reason);
-            if (count < 0) {
-                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: baseline measurement unavailable ({}) — lifecycle aborted\n"), FString(reason));
+        case 1: { // Pre-test baseline: mod-owned state must be fresh (reject invalid counts).
+            int modLive = g_state.spawnedTotal - g_state.destroyedConfirmed;
+            if (modLive != 0 || !g_state.owned.empty()) {
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: pre-test mod-owned state not fresh (live {}) — lifecycle aborted\n"), modLive);
                 g_state.dormant = true;
                 return;
             }
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: pre-test world actors = {}\n"), count);
+            int secondary = NetworkActorCountSecondary();
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: pre-test baseline — mod-owned live = 0 (authoritative orphan metric); networkActors = {} (secondary, non-authoritative; complete world-count surface absent from UEPseudo)\n"), secondary);
             g_state.phase = 2;
             ArmNextStep(kCycleSettleFrames);
             break;
         }
         case 2: { // Spawn the single mod-owned test actor.
-            auto world = GWorld;
-            if (!world) { Output::send<LogLevel::Warning>(STR("[AleNativePoc]: no GWorld at spawn — aborting\n")); g_state.dormant = true; return; }
-            auto spawned = world->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, FActorSpawnParameters());
+            auto world = g_state.world;
+            if (!world) { Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world unavailable at spawn — aborting (bootstrap evidence recorded above)\n")); g_state.dormant = true; return; }
+            FTransform identity;
+            auto spawned = world->SpawnActor(AActor::StaticClass(), &identity);
             if (!spawned) {
                 Output::send<LogLevel::Warning>(STR("[AleNativePoc]: SpawnActor surface failed — reason recorded; destruction test cannot proceed\n"));
                 g_state.dormant = true;
@@ -202,8 +262,8 @@ namespace AleMods
         case 3: { // Invoke native Destroy on the mod-owned test actor — the surface under test.
             auto actor = g_state.testActor;
             if (!actor) { Output::send<LogLevel::Warning>(STR("[AleNativePoc]: test actor handle lost — aborting\n")); g_state.dormant = true; return; }
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: invoking native Destroy on {}\n"), actor->GetFullName());
-            actor->Destroy();
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: invoking K2_DestroyActor on {} (only destroy surface in pseudo headers)\n"), actor->GetFullName());
+            actor->K2_DestroyActor();
             RecordDestroyReadback(actor, L"immediate");
             g_state.phase = 4;
             ArmNextStep(kSettleFrames);
@@ -213,29 +273,26 @@ namespace AleMods
             auto actor = g_state.testActor;
             if (actor) {
                 RecordDestroyReadback(actor, L"settled");
-                bool flagsSet = actor->HasAnyFlags(RF_BeginDestroyed | RF_FinishDestroyed);
-                int count = WorldActorCount(&reason);
-                bool countOk = (count >= 0 && reason == nullptr);
-                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: destruction evidence — flagsSet={} countSurface={} count={}\n"),
-                    flagsSet ? STR("true") : STR("false"), countOk ? STR("ok") : FString(reason), count);
-                // Evidence-based confirmation only: flags set, or the rescan returned to
-                // the pre-test level. Never asserted on an unproven surface alone.
-                if (flagsSet || (countOk && count <= g_state.baselineActors + 0)) g_state.destroyedConfirmed++;
+                bool flagsSet = actor->HasAnyFlags(RF_BeginDestroyed) || actor->HasAnyFlags(RF_FinishDestroyed);
+                int secondary = NetworkActorCountSecondary();
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: destruction evidence — flagsSet={} networkActors={} (secondary; complete world-count surface unavailable)\n"),
+                    flagsSet ? STR("true") : STR("false"), secondary);
+                // Evidence-based confirmation only: destruction flags set. The world-
+                // count surface is unavailable on this build, so flags carry the verdict.
+                if (flagsSet) g_state.destroyedConfirmed++;
             }
             g_state.phase = 5;
             ArmNextStep(kSettleFrames);
             break;
         }
         case 5: { // FRESH baseline immediately before the lifecycle loop (directive section 4).
-            int count = WorldActorCount(&reason);
-            if (count < 0) {
-                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: fresh baseline unavailable ({}) — churn aborted\n"), FString(reason));
-                g_state.dormant = true;
-                return;
-            }
-            g_state.baselineActors = count;
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: fresh churn baseline = {} (mod-owned live so far: {})\n"),
-                count, g_state.spawnedTotal - g_state.destroyedConfirmed);
+            // Authoritative baseline: mod-owned live counter at churn start. The world
+            // count surface is unavailable (recorded above), so orphan growth is measured
+            // against this baseline instead of a world total.
+            g_state.baselineActors = g_state.spawnedTotal - g_state.destroyedConfirmed;
+            int secondary = NetworkActorCountSecondary();
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: fresh churn baseline — mod-owned live {} (authoritative); networkActors {} (secondary, non-authoritative)\n"),
+                g_state.baselineActors, secondary);
             g_state.phase = 6;
             ArmNextStep(kCycleSettleFrames);
             break;
@@ -244,16 +301,17 @@ namespace AleMods
             RunChurnStep();
             break;
         }
-        case 7: { // Authoritative final settled rescan.
-            int finalCount = WorldActorCount(&reason);
+        case 7: { // Authoritative final settled measurement.
             int modOwnedLive = g_state.spawnedTotal - g_state.destroyedConfirmed;
-            if (finalCount < 0) {
-                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: FINAL measurement unavailable ({}) — no verdict claimed\n"), FString(reason));
+            int secondary = NetworkActorCountSecondary();
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: FINAL after {} cycles — mod-owned live {} (spawned {} minus destroyed-confirmed {}; fresh baseline {})\n"),
+                kCycleCount, modOwnedLive, g_state.spawnedTotal, g_state.destroyedConfirmed, g_state.baselineActors);
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: networkActors {} (secondary, non-authoritative; complete world-count surface absent from UEPseudo)\n"), secondary);
+            if (modOwnedLive <= g_state.baselineActors) {
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ACCEPTANCE EVIDENCE — zero cumulative mod-owned orphan growth across {} cycles\n"), kCycleCount);
             } else {
-                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: FINAL after {} cycles — world actors {} vs fresh baseline {}, orphan delta {}\n"),
-                    kCycleCount, finalCount, g_state.baselineActors, finalCount - g_state.baselineActors);
-                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: mod-owned live counter = {} (spawned {} minus destroyed-confirmed {})\n"),
-                    modOwnedLive, g_state.spawnedTotal, g_state.destroyedConfirmed);
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ACCEPTANCE EVIDENCE — FAILS zero-orphan criterion: {} mod-owned actors above fresh baseline (destroy surface inert or detection gap; read-backs above adjudicate)\n"),
+                    modOwnedLive - g_state.baselineActors);
             }
             g_state.dormant = true; // experiment complete
             break;
@@ -299,6 +357,7 @@ namespace AleMods
             if (g_state.luaReady) return;
             g_state.mainLua = &main_lua;
             main_lua.register_function("__ale_native_poc_step", &NativeStep);
+            main_lua.register_function("__ale_native_poc_report_world", &ReportWorld);
             g_state.luaReady = true;
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: attached to a Lua mod start event; step registered, machine armed\n"));
             ArmNextStep(kStartDelayFrames);
