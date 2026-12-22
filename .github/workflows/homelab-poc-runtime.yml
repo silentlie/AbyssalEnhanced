@@ -81,7 +81,7 @@ jobs:
           $expected = $expected.Trim().ToLower()
           Write-Host "SHA-256 expected=$expected actual=$actual"
           if ($actual -ne $expected) { throw "SHA-256 MISMATCH — refusing to load an unverified binary (integrity gate §4)" }
-          "DLL_PATH=$dll" | Set-Content -FilePath (Join-Path $work 'state.env') -Encoding ascii
+          "DLL_PATH=$dll" | Set-Content -Path (Join-Path $work 'state.env') -Encoding ascii
           Write-Host "DLL integrity verified and staged at $dll"
 
       - name: Install mod temporarily + enable in mods.txt (backup first)
@@ -154,9 +154,17 @@ jobs:
 
           function Read-Shared([string]$path) {
             if (-not (Test-Path $path)) { return '' }
-            $fs = [System.IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
-            $sr = New-Object System.IO.StreamReader($fs)
-            $c = $sr.ReadToEnd(); $sr.Close(); return $c
+            # Share=ReadWrite + Access=Read so this handle never conflicts with UE4SS's
+            # append handle (a FileShare.Read handle would throw once the game holds the
+            # log open). try/catch: a transient AV/flush lock returns '' and the next poll
+            # retries, instead of ErrorActionPreference=Stop aborting the experiment window.
+            try {
+                $fs = [System.IO.File]::Open($path, 'Open', 'ReadWrite', 'Read')
+                $sr = New-Object System.IO.StreamReader($fs)
+                $c = $sr.ReadToEnd(); $sr.Close(); return $c
+            } catch {
+                return ''
+            }
           }
 
           $deadline = (Get-Date).AddMinutes(40)
