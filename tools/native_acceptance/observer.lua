@@ -1225,22 +1225,31 @@ if ciOut and ciOut~='' then
                                 rep.cubeError='no-world'
                             else
                                 local cls=StaticFindObject('/Script/Engine.StaticMeshActor')
-                                local mesh=StaticFindObject('/Engine/BasicShapes/Cube.Cube')
+                                local mesh=StaticFindObject('/Game/AGCMC/OreAndGem/Meshes/Cuts/SM_Cut_RoundBrilliant.SM_Cut_RoundBrilliant')
                                 rep.cubeClass=C.valid(cls) and 'valid' or 'unresolved'
                                 rep.cubeAsset=C.valid(mesh) and 'valid' or 'unresolved'
+                                if not C.valid(mesh) then
+                                    rep.cubeError='mesh-unresolved'
+                                    return rep
+                                end
                                 -- Fair-geometry placement. Two anchored designs already
                                 -- failed on geometry, not on engine behaviour: cubes at
                                 -- camera+/-64uu sit ~86 degrees off-axis (run 50955194235,
                                 -- 1.27% delta = noise), and the display-actor read-back
                                 -- returned the origin while the capture camera reads
                                 -- ~(828,602,64) (run 50957916841, 1.2%), so the specimen
-                                -- was never inside the frustum either way. The ring
-                                -- cannot fail that way: 12 engine cubes (100uu) at radius
-                                -- 60uu around the camera's read-back position keep the
-                                -- camera OUTSIDE every cube (near face 10uu away -> front
-                                -- faces render, no back-face culling) and each cube's
-                                -- ~80-degree angular size guarantees one lands inside any
-                                -- forward-facing 60-degree frustum whatever the yaw.
+                                -- was never inside the frustum either way. The ring keeps
+                                -- the camera OUTSIDE every test mesh (front faces render,
+                                -- no back-face culling) and its angular coverage
+                                -- guarantees one lands inside any forward-facing
+                                -- 60-degree frustum whatever the yaw (nearest centre
+                                -- <=15 degrees off-axis vs 30-degree half-FOV).
+                                -- Run 50961136203: the engine Cube asset killed the game
+                                -- on its first rendered frame in phase B (no engine log
+                                -- captured; cause unrecorded). The gem cut mesh is cooked
+                                -- game content proven resolvable+bindable by verb 730's
+                                -- displaySpawn probe; ring radius 12uu keeps even a small
+                                -- gem large enough in frame to clear the 2% floor.
                                 local disp=slot.displayActors and slot.displayActors[1]
                                 local dloc=disp and disp.actor and C.try(function() return disp.actor:K2_GetActorLocation() end)
                                 rep.displayActorLoc=(dloc and dloc.X~=nil and dloc.Y~=nil and dloc.Z~=nil) and
@@ -1255,7 +1264,7 @@ if ciOut and ciOut~='' then
                                 local offsets=C.array()
                                 for deg=0,330,30 do
                                     local rad=math.rad(deg)
-                                    offsets[#offsets+1]={math.floor(60*math.cos(rad)+0.5),math.floor(60*math.sin(rad)+0.5),0}
+                                    offsets[#offsets+1]={math.floor(12*math.cos(rad)+0.5),math.floor(12*math.sin(rad)+0.5),0}
                                 end
                                 for _,off in ipairs(offsets) do
                                     local at={X=base.X+off[1],Y=base.Y+off[2],Z=base.Z+off[3]}
