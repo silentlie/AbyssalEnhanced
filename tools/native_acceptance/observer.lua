@@ -977,7 +977,7 @@ if ciOut and ciOut~='' then
                                 pooledFinal=st.pooled,liveFinal=st.live,
                                 rendered=c.hostRendered,releaseErrors=(rel and rel.errors) or {}}
                         end
-                        return {schema=1,cycles=cycles,liveFinal=(lastH and lastH.stats() or {}).live}
+                        return {schema=1,cycles=C.array(cycles),liveFinal=(lastH and lastH.stats() or {}).live}
                     end)
                     report=ok and rep or {error=tostring(rep)}
                     local file=assert(io.open(ciOut..'/'..name,'wb'))
