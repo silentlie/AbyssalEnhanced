@@ -158,35 +158,43 @@ jobs:
 
           function Read-Shared([string]$path) {
             if (-not (Test-Path $path)) { return '' }
-            # Share=ReadWrite + Access=Read so this handle never conflicts with UE4SS's
-            # append handle (a FileShare.Read handle would throw once the game holds the
-            # log open). try/catch: a transient AV/flush lock returns '' and the next poll
-            # retries, instead of ErrorActionPreference=Stop aborting the experiment window.
+            # Primary: shared read (never conflicts with UE4SS's append handle). Fallback:
+            # Get-Content — run 51071012137 showed the primary open can be DENIED while the
+            # game holds the log; an empty read must never be mistaken for "DLL not attached".
             try {
                 $fs = [System.IO.File]::Open($path, 'Open', 'ReadWrite', 'Read')
                 $sr = New-Object System.IO.StreamReader($fs)
                 $c = $sr.ReadToEnd(); $sr.Close(); return $c
             } catch {
-                return ''
+                try { return (Get-Content -LiteralPath $path -Raw -ErrorAction Stop) } catch { return '' }
             }
           }
 
-          $deadline = (Get-Date).AddMinutes(40)
+          $deadline = (Get-Date).AddMinutes(60)   # 1→10→100 escalation ≈ 35 min + margins
           $verdict = $false
           $sawAny = $false
+          $everRead = $false
+          $unreadableNoted = $false
           $polls = 0
           while ((Get-Date) -lt $deadline) {
             Start-Sleep -Seconds 15
             $polls++
             $c = Read-Shared $log
+            if ($c) { $everRead = $true }
             if ($c -match 'ACCEPTANCE VERDICT') { $verdict = $true; Write-Host 'PoC ACCEPTANCE VERDICT observed in log'; break }
             if ($c -match '\[AleNativePoc\]') { $sawAny = $true }
-            # Fast-fail (§2 safe rollback): after ~4 min with zero [AleNativePoc] lines the DLL
-            # did not load/attach (mods.txt enablement, or no enabled Lua mod for on_lua_start).
-            # Abort instead of burning the full experiment window.
+            # Fast-fail (§2 safe rollback): ONLY when the log was actually readable and still
+            # shows zero [AleNativePoc] lines after ~4 min — a denied read proves nothing about
+            # attachment (run 51071012137: 16 denied reads misfired this gate mid-churn).
             if (-not $sawAny -and $polls -ge 16) {
-              Write-Host 'EARLY ABORT: no [AleNativePoc] log lines after ~4 min — DLL not loaded/attached (verify mods.txt enablement + at least one enabled Lua mod)'
-              break
+              if ($everRead) {
+                Write-Host 'EARLY ABORT: log readable but zero [AleNativePoc] lines after ~4 min — DLL not loaded/attached (verify mods.txt enablement + at least one enabled Lua mod)'
+                break
+              }
+              if (-not $unreadableNoted) {
+                Write-Host "NOTE: UE4SS.log unreadable for $polls polls while the game holds it — fast-fail unavailable; continuing to deadline (verdict/evidence come from the post-kill read)"
+                $unreadableNoted = $true
+              }
             }
             if (-not (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue)) { Write-Host 'Game process exited before a verdict was logged'; break }
           }
@@ -198,6 +206,12 @@ jobs:
           }
           Start-Sleep -Seconds 3
           $final = Read-Shared $log
+          # Authoritative verdict check on the complete post-kill log (live polling may have
+          # been denied the whole window — run 51071012137).
+          if (-not $verdict -and $final -match 'ACCEPTANCE VERDICT') {
+            $verdict = $true
+            Write-Host 'ACCEPTANCE VERDICT found in the post-kill log read (live polling could not read the held log)'
+          }
 
           # Evidence bundle (§2 crash diagnostics + §7 per-experiment results).
           $evDir = Join-Path $work 'evidence'
