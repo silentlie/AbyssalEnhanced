@@ -1,0 +1,153 @@
+name: Homelab SSH diagnostics (UEPseudo access)
+
+# Dispatch-only diagnostic for UEPseudo access from the self-hosted runner
+# (issue #50, section 1 of the Phase 1E directive). Sanitised output only:
+# key FILE NAMES and fingerprints — never key contents, tokens or secrets.
+# Host-key verification is preserved (no StrictHostKeyChecking overrides).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homelab-ssh-diagnostics
+  cancel-in-progress: false
+
+jobs:
+  ssh-diagnostics:
+    if: github.ref == 'refs/heads/experiment/homelab-runner-preflight'
+    runs-on: [self-hosted, Windows, X64, homelab, ue574, warp]
+    timeout-minutes: 20
+    steps:
+      - name: Sanitised SSH + access diagnostics
+        shell: pwsh
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+          GCM_INTERACTIVE: "never"
+        run: |
+          $ErrorActionPreference = 'Continue'
+          function Section($name) { Write-Host ''; Write-Host "== $name ==" }
+
+          Section 'identity'
+          $wid = [Security.Principal.WindowsIdentity]::GetCurrent()
+          Write-Host ("  windows identity: " + $wid.Name)
+          Write-Host ("  account: " + $env:USERNAME)
+
+          Section 'ssh directory (names/sizes only — never contents)'
+          $sshDir = Join-Path $env:USERPROFILE '.ssh'
+          if (Test-Path $sshDir) {
+            Get-ChildItem $sshDir -Force | ForEach-Object {
+              Write-Host ("  " + $_.Name + " (" + $_.Length + " bytes)")
+            }
+            $kh = Join-Path $sshDir 'known_hosts'
+            if (Test-Path $kh) {
+              $hits = @(Select-String -Path $kh -Pattern 'github.com' -SimpleMatch -ErrorAction SilentlyContinue)
+              Write-Host ("  known_hosts github.com entries: " + $hits.Count)
+            } else {
+              Write-Host '  known_hosts: MISSING (host-key verification will fail closed)'
+            }
+          } else {
+            Write-Host '  no .ssh directory under USERPROFILE'
+          }
+
+          Section 'git / OpenSSH availability'
+          git --version | ForEach-Object { Write-Host ("  " + $_) }
+          $sshV = & ssh -V 2>&1
+          Write-Host ("  " + ($sshV -join ' '))
+
+          Section 'ssh-agent (loaded identities; fingerprints are sanitised)'
+          $agentOut = & ssh-add -l 2>&1
+          Write-Host ("  exit=" + $LASTEXITCODE)
+          ($agentOut | ForEach-Object { Write-Host ("  " + $_) })
+
+          Section 'GitHub SSH authentication (BatchMode, bounded)'
+          # GitHub returns exit code 1 WITH "successfully authenticated" on success.
+          $authOut = & ssh -o BatchMode=yes -o ConnectTimeout=10 -T git@github.com 2>&1
+          $authExit = $LASTEXITCODE
+          Write-Host ("  exit=" + $authExit)
+          ($authOut | ForEach-Object { Write-Host ("  " + $_) })
+          $sshAuthOk = $false
+          if ($authOut -match 'successfully authenticated') { $sshAuthOk = $true }
+          elseif ($authExit -eq 0) { $sshAuthOk = $true }
+          Write-Host ("  SSH_AUTH: " + $(if ($sshAuthOk) { 'OK' } else { 'FAILED' }))
+
+          Section 'UEPseudo read access via SSH (bounded)'
+          $lsOut = & git -c core.sshCommand='ssh -o BatchMode=yes -o ConnectTimeout=10' ls-remote git@github.com:Re-UE4SS/UEPseudo.git HEAD 2>&1
+          $lsExit = $LASTEXITCODE
+          Write-Host ("  exit=" + $lsExit)
+          $uepseudoSsh = $false
+          if ($lsExit -eq 0) {
+            $uepseudoSsh = $true
+            Write-Host ("  HEAD " + (($lsOut | Select-Object -First 1) -join ''))
+          } else {
+            ($lsOut | ForEach-Object { Write-Host ("  " + $_) })
+          }
+          Write-Host ("  UEPSEUDO_SSH: " + $(if ($uepseudoSsh) { 'OK' } else { 'FAILED' }))
+
+          Section 'HTTPS fallback (only matters if SSH failed; no credentials exposed)'
+          if (-not $uepseudoSsh) {
+            gh auth status 2>&1 | ForEach-Object { Write-Host ("  " + $_) }
+            $httpsOut = & git ls-remote https://github.com/Re-UE4SS/UEPseudo.git HEAD 2>&1
+            Write-Host ("  exit=" + $LASTEXITCODE)
+            if ($LASTEXITCODE -eq 0) {
+              Write-Host ("  HTTPS_HEAD " + (($httpsOut | Select-Object -First 1) -join ''))
+              Write-Host '  UEPSEUDO_HTTPS: OK'
+            } else {
+              ($httpsOut | ForEach-Object { Write-Host ("  " + $_) })
+              Write-Host '  UEPSEUDO_HTTPS: FAILED'
+            }
+          } else {
+            Write-Host '  skipped (SSH access confirmed)'
+          }
+
+          Section 'existing UE4SS / UEPseudo dev checkouts on this runner'
+          $roots = @('C:\UnrealCI', $env:USERPROFILE, 'C:\dev', 'C:\src', 'D:\')
+          foreach ($root in $roots) {
+            if (-not (Test-Path $root)) { continue }
+            Get-ChildItem $root -Directory -Depth 2 -ErrorAction SilentlyContinue | Where-Object {
+              $_.Name -match 'UE4SS|UEPseudo|Unreal' -or (Test-Path (Join-Path $_.FullName 'deps\first\Unreal'))
+            } | ForEach-Object {
+              Write-Host ("  candidate: " + $_.FullName)
+            }
+          }
+
+          Section 'toolchain (MSVC / Windows SDK / CMake) vs upstream requirements'
+          if (Get-Command cmake -ErrorAction SilentlyContinue) {
+            (cmake --version | Select-Object -First 1) | ForEach-Object { Write-Host ("  " + $_) }
+          } else { Write-Host '  cmake: NOT FOUND (upstream requires >= 3.22)' }
+          $vsw = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vsw) {
+            & $vsw -latest -products * -property installationPath | ForEach-Object { Write-Host ("  VS install: " + $_) }
+            & $vsw -latest -products * -property catalog_productDisplayVersion | ForEach-Object { Write-Host ("  VS version: " + $_) }
+          } else { Write-Host '  vswhere: NOT FOUND' }
+          $msvcRoot = 'C:\Program Files\Microsoft Visual Studio'
+          Get-ChildItem $msvcRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            $msvc = Join-Path $_.FullName 'VC\Tools\MSVC'
+            if (Test-Path $msvc) {
+              Get-ChildItem $msvc -Directory -ErrorAction SilentlyContinue | ForEach-Object { Write-Host ("  MSVC toolset: " + $_.Name + " (" + $_.Parent.Parent.Name + ")") }
+            }
+          }
+          $sdkInc = 'C:\Program Files (x86)\Windows Kits\10\Include'
+          if (Test-Path $sdkInc) {
+            Get-ChildItem $sdkInc -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 2 | ForEach-Object { Write-Host ("  Windows SDK: " + $_.Name) }
+          } else { Write-Host '  Windows SDK Include dir: NOT FOUND' }
+
+          Section 'installed UE4SS version (game side)'
+          $ue4ssDir = 'C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64\ue4ss'
+          if (Test-Path $ue4ssDir) {
+            $dll = Join-Path $ue4ssDir 'UE4SS.dll'
+            if (Test-Path $dll) {
+              Write-Host ("  UE4SS.dll version: " + (Get-Item $dll).VersionInfo.FileVersion)
+            }
+            $modsTxt = Join-Path $ue4ssDir 'mods\mods.txt'
+            if (Test-Path $modsTxt) { Write-Host '  mods.txt: present' }
+            Get-ChildItem (Join-Path $ue4ssDir 'Mods') -Directory -ErrorAction SilentlyContinue | ForEach-Object { Write-Host ("  mod dir: " + $_.Name) }
+          } else {
+            Write-Host '  game ue4ss directory: NOT FOUND at expected path'
+          }
+
+          Section 'summary'
+          Write-Host ("  SSH_AUTH=" + $(if ($sshAuthOk) { 'OK' } else { 'FAILED' }))
+          Write-Host ("  UEPSEUDO_SSH=" + $(if ($uepseudoSsh) { 'OK' } else { 'FAILED' }))
