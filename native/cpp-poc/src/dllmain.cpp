@@ -1,13 +1,28 @@
 // AleNativePoc — native C++ UE4SS proof of concept for the actor-destruction
 // surfaces (issue #50; feasibility record: docs/phase-1e-native-cpp-feasibility.md).
 //
-// Experiments implemented here (feasibility doc sequence 1-2, Phase 1E directive):
-//   1. Skeleton: log + StaticFindObject reflection probe (inside the first
-//      game-thread step, not on the event-loop thread).
-//   2. Destruction test: ONE mod-owned test actor spawned, natively destroyed,
-//      verified after a settle window (deferred destruction / GC accounted for),
-//      then 100 consecutive spawn/destroy cycles counting world actors.
-//      Success = zero cumulative mod-owned orphan growth.
+// Phase 1E directive §1 P0 fix — lifecycle accounting defect corrected:
+//   The previous churn loop incremented spawnedTotal and called K2_DestroyActor()
+//   but never recorded per-actor destruction evidence, so the final orphan
+//   calculation could not distinguish successful from failed destruction during
+//   churn. This revision tracks EVERY mod-owned actor as a value-type record
+//   (accounting.h): spawn, destruction request and verified destruction are
+//   recorded separately; a destruction request is NEVER counted as destruction.
+//   No raw AActor* is held across a settle window — actors are re-resolved by
+//   captured full name inside each game-thread step, so nothing can dangle.
+//   States are classified destroyed / pending / surviving / unobservable, and an
+//   unavailable resolver yields an INCONCLUSIVE verdict rather than a guess.
+//
+// Experiment sequence (Phase 1E directive §5):
+//   E1  DLL load/init: reflection probe + world bootstrap + fresh baseline.
+//   E2  Single-actor destruction: spawn one identifiable mod-owned actor, verify
+//       existence, request destruction, observe immediate AND settled states,
+//       independently verify removal by name re-resolution.
+//   E3  Progressive lifecycle stress: cumulative 1 / 10 / 100 cycles with a
+//       never-destroyed CONTROL actor calibrating the name resolver at each gate.
+//   E4  Production-equivalent SceneCapture2D: gated on generic success (separate
+//       experiment; not exercised here because generic destruction is adjudicated
+//       first). Generic AActor success alone does not resolve issue #47.
 //
 // Game-thread architecture (VERIFIED from UE4SS source, not guessed):
 //   - on_update fires from UE4SS's event-loop thread (UE4SSProgram.cpp process_events,
@@ -21,19 +36,30 @@
 //   ExecuteInGameThreadAfterFrames(N, step) calls; every engine touch happens inside
 //   the native step ON THE GAME THREAD.
 //
-// Safety constraints honoured here (Phase 1E directive section 4):
-//   - Destruction is restricted to actors THIS MOD spawned (tracked handles only);
+// §2 destruction-path finding (source-verified, adjudicated empirically by E2):
+//   AActor::K2_DestroyActor() (deps/first/Unreal/src/AActor.cpp:56-61) expands via
+//   UE_BEGIN_NATIVE_FUNCTION_BODY("/Script/Engine.Actor:K2_DestroyActor") to
+//   StaticFindObject<UFunction*>(...) + ProcessEvent(Function, ParamData)
+//   (BPMacros.hpp:83). That is the SAME UFunction-call mechanism UE4SS uses for Lua
+//   proxy calls, so the native call does NOT take a different engine path. Whether the
+//   surface is effective on this build is measured, not assumed: E2 records immediate
+//   and settled flags plus name-table removal, and the control actor calibrates the
+//   resolver so a broken surface yields INCONCLUSIVE, never a fabricated pass.
+//
+// Safety constraints honoured here (Phase 1E directive §2):
+//   - Destruction is restricted to actors THIS MOD spawned (tracked value records only);
 //     no name-based resolution or destruction of arbitrary world actors.
-//   - Invalid/unavailable actor-count measurements are rejected with a recorded
-//     reason; dependent phases abort instead of fabricating verdicts.
+//   - Invalid/unavailable measurements are rejected with a recorded reason; dependent
+//     phases abort instead of fabricating verdicts.
 //   - A FRESH baseline is measured immediately before the lifecycle loop.
-//   - Deferred destruction / GC: settle windows between destroy and count; the
-//     post-settle rescan is authoritative (pending-kill purges on GC). Raw read-backs
-//     are recorded UNCONDITIONALLY (a succeed-but-inert call raises nothing).
+//   - Deferred destruction / GC: settle windows between destroy and verify; the
+//     post-settle re-resolution is authoritative. Raw read-backs are recorded
+//     UNCONDITIONALLY (a succeed-but-inert call raises nothing).
 //   - DLL compatibility: build against RE-UE4SS v4.0.0 (commit 30afe5ff) — the exact
 //     revision installed on the runner (evidence: UE4SS.log "v4.0.0 - Git SHA #30afe5ff").
-//   - Crash diagnostics: run with the UE4SS crash dumper enabled (issue #1450 risk);
-//     harness save-restoration and process cleanup are untouched by this mod.
+//   - Crash diagnostics: run with the UE4SS crash dumper enabled; harness save-restoration
+//     and process cleanup are untouched by this mod. Rollback = uninstall the cppmod and
+//     restore mods.txt (deployment workflow), not something this DLL does itself.
 //
 // Evidence culture: surfaces not yet verified on this build carry [ASSUMPTION-PSEUDO]
 // markers and log their observed reasons at runtime instead of asserting verdicts.
@@ -53,6 +79,12 @@
 #include <Unreal/World.hpp>
 #include <Unreal/UnrealFlags.hpp>
 #include <Unreal/Transform.hpp>
+// GlobalMemoryStatusEx for the §5 E3 "available memory" measurement. kernel32 is a
+// standard UE4SS dependency (Windows.h is included across UE4SS sources), so this adds
+// no new link target; if the symbol were unavailable the build would say so.
+#include <Windows.h>
+
+#include "accounting.h"
 
 #include <string>
 #include <vector>
@@ -68,7 +100,8 @@ namespace AleMods
     constexpr int kCycleSettleFrames = 30;  // per-cycle settle inside the churn loop
     constexpr int kFinalSettleFrames = 120; // authoritative post-loop rescan window
     constexpr int kCycleCount = 100;
-    constexpr int kLogEvery = 10;
+    // Cumulative stage boundaries for §5 E3 progressive stress (1, then 10, then 100).
+    constexpr int kStageTargets[3] = { 1, 10, 100 };
 
     // File-scope state: LuaFunction is a raw function pointer (no captures allowed).
     struct PoCState {
@@ -76,15 +109,18 @@ namespace AleMods
         bool luaReady = false;                       // step registered + machine armed
         bool dormant = false;                        // attached mod stopped / aborted / complete
         int phase = 0;                               // state-machine phase (see RunPhase)
-        int baselineActors = -1;                     // fresh baseline before the churn loop
-        int spawnedTotal = 0;                        // mod-owned spawns (the only destroyable set)
-        int destroyedConfirmed = 0;                  // destroys with recorded evidence
-        std::vector<AActor*> owned;                  // mod-owned handles, spawn order
-        AActor* testActor = nullptr;                 // single-actor destruction-test handle
         UWorld* world = nullptr;                     // bootstrapped via UEHelpers route (case 0)
-        FString worldName;                           // full name captured at bootstrap
+        FString worldName;                           // full name captured at bootstrap (logging)
         bool bootstrapTried = false;                 // one-shot bootstrap guard
-        int cycleIndex = 0;
+        // P0 accounting: every mod-owned actor is a value record keyed by its captured
+        // full name. NO raw AActor* is stored here — actors are re-resolved by name
+        // inside each step, so a purged actor can never be dereferenced.
+        std::vector<ActorRecord> records;            // control + E2 test + all churn actors
+        bool controlCalibrated = false;              // control resolved as alive => resolver trusted
+        int churnStage = 0;                          // index into kStageTargets
+        int churnDone = 0;                           // churn cycles spawned+requested so far
+        int pendingRecordIdx = -1;                   // record index spawned in the current cycle
+        bool pendingStageVerify = false;             // settle elapsed; verify this stage next
         int cyclePhase = 0;                          // 0=spawn-wait, 1=destroy-wait
     };
     static PoCState g_state;
@@ -93,17 +129,116 @@ namespace AleMods
     // GetActorCount, and its only actor collection (GetNetworkActorsBase) holds
     // network-replicated actors only, so it is not an authoritative world total.
     // Directive section 4 rejects unavailable measurements rather than fabricating
-    // them: the mod-owned live counter (spawnedTotal - destroyedConfirmed) is the
-    // definitive orphan metric; the network-actor size below is logged as explicitly
-    // non-authoritative secondary evidence. No ForEachUObject-style world scans:
-    // harness evidence says they crash the F1 native viewport on this build.
+    // them: the per-actor value-record accounting is the definitive orphan metric;
+    // the network-actor size below is logged as explicitly non-authoritative secondary
+    // evidence. No ForEachUObject-style world scans: harness evidence says they crash
+    // the F1 native viewport on this build.
     static int NetworkActorCountSecondary() {
         // C2248 build evidence: GetNetworkActorsBase is a PRIVATE member of the
         // generated UWorld wrapper — inaccessible from mod code. Per directive
         // section 4 this measurement is recorded as unavailable (-1), never
-        // fabricated; the mod-owned live counter carries the verdict.
+        // fabricated; the value-record accounting carries the verdict.
         (void)g_state.world;
         return -1;
+    }
+
+    // §5 E3 "available memory" measurement. Returns MiB of physical memory available,
+    // or -1 if the surface is unavailable (recorded, never fabricated).
+    static long long AvailableMemoryMB() {
+        MEMORYSTATUSEX msx{};
+        msx.dwLength = sizeof(msx);
+        if (GlobalMemoryStatusEx(&msx))
+            return static_cast<long long>(msx.ullAvailPhys / (1024 * 1024));
+        return -1;
+    }
+
+    // Re-resolve a mod-owned actor by its captured full name. This is the ONLY way this
+    // mod obtains an AActor* after spawn: transient, within the current game-thread step,
+    // never stored. Returns null if the object no longer resolves (purged / unregistered).
+    static AActor* ResolveByName(const std::wstring& fullName) {
+        return UObjectGlobals::StaticFindObject<AActor*>(nullptr, nullptr, fullName.c_str());
+    }
+
+    // Map a freshly-resolved actor to verification evidence. Null => purged from the
+    // object table. Otherwise destruction flags decide destroyed vs pending vs surviving.
+    static ActorRecord::VerifyResult VerifyResultFromActor(AActor* a) {
+        if (!a) return ActorRecord::VerifyResult::Purged;
+        if (a->HasAnyFlags(RF_FinishDestroyed)) return ActorRecord::VerifyResult::ResolvedDestroyedFlags;
+        if (a->HasAnyFlags(RF_BeginDestroyed))  return ActorRecord::VerifyResult::ResolvedPendingFlags;
+        return ActorRecord::VerifyResult::ResolvedSurviving;
+    }
+
+    static const wchar_t* StateName(LifecycleState s) {
+        switch (s) {
+        case LifecycleState::Spawned:           return L"SPAWNED";
+        case LifecycleState::DestroyedVerified: return L"DESTROYED-VERIFIED";
+        case LifecycleState::PendingDestruction:return L"PENDING";
+        case LifecycleState::Surviving:         return L"SURVIVING";
+        case LifecycleState::Unobservable:      return L"UNOBSERVABLE";
+        }
+        return L"?";
+    }
+
+    static const wchar_t* VerifyName(ActorRecord::VerifyResult v) {
+        switch (v) {
+        case ActorRecord::VerifyResult::NotVerified:           return L"NOT-VERIFIED";
+        case ActorRecord::VerifyResult::ResolvedDestroyedFlags:return L"RESOLVED-FINISH-FLAG";
+        case ActorRecord::VerifyResult::ResolvedPendingFlags:  return L"RESOLVED-BEGIN-FLAG";
+        case ActorRecord::VerifyResult::ResolvedSurviving:     return L"RESOLVED-ALIVE";
+        case ActorRecord::VerifyResult::Purged:                return L"PURGED-FROM-TABLE";
+        case ActorRecord::VerifyResult::ResolutionFailed:      return L"RESOLUTION-FAILED";
+        }
+        return L"?";
+    }
+
+    // Unconditional read-back of a transiently-resolved actor (fresh pointer only).
+    static void LogFlags(const wchar_t* when, AActor* a) {
+        if (!a) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: {} readback — actor does not resolve (purged/unregistered)"), when);
+            return;
+        }
+        bool begin = a->HasAnyFlags(RF_BeginDestroyed);
+        bool finish = a->HasAnyFlags(RF_FinishDestroyed);
+        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: {} readback — {} beginDestroyed={} finishDestroyed={} (isValid surface absent from pseudo headers)"),
+            when, a->GetFullName(), begin ? STR("true") : STR("false"), finish ? STR("true") : STR("false"));
+    }
+
+    // Verify one record in place via name re-resolution only (never a stored pointer).
+    static void VerifyRecordInPlace(ActorRecord& rec, bool force) {
+        if (!force && rec.verify != ActorRecord::VerifyResult::NotVerified) return;
+        AActor* a = ResolveByName(rec.fullName);
+        rec.verify = VerifyResultFromActor(a);
+        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: verify {} — evidence={} state={}"),
+            rec.fullName, VerifyName(rec.verify), StateName(Classify(rec)));
+    }
+
+    // Cumulative tally of churn records with stage < target (control excluded).
+    static StageTally TallyUpTo(int target) {
+        StageTally t{};
+        for (const auto& r : g_state.records) {
+            if (r.isControl || r.stage < 0 || r.stage >= target) continue;
+            ++t.spawned;
+            if (r.destroyRequested && r.resolvedAtRequest) ++t.requests;
+            switch (Classify(r)) {
+            case LifecycleState::DestroyedVerified: ++t.destroyed; break;
+            case LifecycleState::PendingDestruction: ++t.pending; break;
+            case LifecycleState::Surviving: ++t.surviving; break;
+            default: ++t.unobservable; break;
+            }
+        }
+        return t;
+    }
+
+    // Mod-owned actors still present (not verified destroyed), excluding the control.
+    static int ModOwnedLive() {
+        int live = 0;
+        for (const auto& r : g_state.records) {
+            if (r.isControl) continue;
+            auto s = Classify(r);
+            if (s == LifecycleState::Spawned || s == LifecycleState::PendingDestruction || s == LifecycleState::Surviving)
+                ++live;
+        }
+        return live;
     }
 
     // Queue the next game-thread step. Re-entrant queuing from inside a tick callback
@@ -113,19 +248,6 @@ namespace AleMods
         if (!g_state.mainLua || g_state.dormant) return;
         g_state.mainLua->execute_string(std::string("ExecuteInGameThreadAfterFrames(") + std::to_string(frames)
             + ", function() return __ale_native_poc_step() end)");
-    }
-
-    // Raw read-backs recorded UNCONDITIONALLY at both immediate and settled points:
-    // a succeed-but-inert native Destroy raises nothing, so evidence kept only on
-    // failure paths proves nothing.
-    static void RecordDestroyReadback(AActor* actor, const wchar_t* when) {
-        // Verified surfaces: HasAnyFlags + EObjectFlags (UnrealFlags.hpp:59-81;
-        // RF_BeginDestroyed=0x8000, RF_FinishDestroyed=0x10000). IsValid is ABSENT
-        // from UEPseudo's UObject — recorded as a capability gap, never guessed.
-        bool begin = actor->HasAnyFlags(RF_BeginDestroyed);
-        bool finish = actor->HasAnyFlags(RF_FinishDestroyed);
-        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: readback({}) — beginDestroyed={} finishDestroyed={} (isValid surface absent from pseudo headers)\n"),
-            when, begin ? STR("true") : STR("false"), finish ? STR("true") : STR("false"));
     }
 
     // World bootstrap via the production-proven UEHelpers route (UEHelpers.lua:96:
@@ -180,46 +302,121 @@ namespace AleMods
             L"if ok then __ale_native_poc_report_world(payload) else __ale_native_poc_report_world('ERR:snippet raised: '..tostring(payload)) end"));
     }
 
+    // Spawn one mod-owned throwaway actor and record it as a value-type record.
+    // Returns the record index on success, -1 on failure (reason logged).
+    static int SpawnOwnedActor(int stage) {
+        auto world = g_state.world;
+        if (!world) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world unavailable at spawn — aborting (bootstrap evidence recorded above)\n"));
+            g_state.dormant = true;
+            return -1;
+        }
+        // Verified surface (World.hpp): class AActor* SpawnActor(UClass*, FTransform const*);
+        // the default-constructed FTransform is identity (Transform.hpp:75-76).
+        FTransform identity;
+        auto spawned = world->SpawnActor(AActor::StaticClass(), &identity);
+        if (!spawned) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: SpawnActor surface failed at stage {} — reason recorded; cannot proceed\n"), stage);
+            g_state.dormant = true;
+            return -1;
+        }
+        ActorRecord rec;
+        rec.fullName = spawned->GetFullName(); // StringType == std::wstring; value copy, no pointer kept
+        rec.stage = stage;
+        rec.spawnSucceeded = true;
+        g_state.records.push_back(rec);
+        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: spawned mod-owned actor [stage {}]: {}\n"), stage, rec.fullName);
+        return static_cast<int>(g_state.records.size()) - 1;
+    }
+
+    // Request destruction of the record at idx by name re-resolution (fresh pointer, used
+    // only within this step). Records the request separately from any destruction claim.
+    static void RequestDestroy(int idx) {
+        ActorRecord& rec = g_state.records[idx];
+        AActor* victim = ResolveByName(rec.fullName);
+        if (!victim) {
+            // Vanished before the request could be delivered: unobservable, NOT destroyed.
+            rec.destroyRequested = false;
+            rec.resolvedAtRequest = false;
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: destroy request UNDELIVERED — {} does not resolve before request (recorded unobservable)\n"), rec.fullName);
+            return;
+        }
+        rec.resolvedAtRequest = true;
+        victim->K2_DestroyActor(); // only destroy surface in UEPseudo's AActor
+        rec.destroyRequested = true;
+        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: destroy REQUESTED for {} (request is not evidence of destruction)\n"), rec.fullName);
+        // Immediate read-back via a fresh resolve (object still alive until GC); evidence only.
+        LogFlags(L"immediate", ResolveByName(rec.fullName));
+    }
+
+    // Verify a stage window: re-verify the control (must remain alive) and every churn
+    // record with stage < target that is not yet verified; log cumulative tally + memory.
+    static void VerifyStageUpTo(int target) {
+        for (auto& r : g_state.records)
+            if (r.isControl) VerifyRecordInPlace(r, true);
+        for (auto& r : g_state.records) {
+            if (r.isControl || r.stage < 0 || r.stage >= target) continue;
+            VerifyRecordInPlace(r, false);
+        }
+        const StageTally t = TallyUpTo(target);
+        int secondary = NetworkActorCountSecondary();
+        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: STAGE GATE cumulative={} — spawned={} requested={} destroyed={} pending={} surviving={} unobservable={} modOwnedLive={} availMem={}MB networkActors={}\n"),
+            target, t.spawned, t.requests, t.destroyed, t.pending, t.surviving, t.unobservable, ModOwnedLive(), AvailableMemoryMB(), secondary);
+    }
+
     static void RunChurnStep() {
         auto world = g_state.world;
-        if (!world) { Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world unavailable mid-churn — aborting (bootstrap evidence recorded above)\n")); g_state.dormant = true; return; }
-        if (g_state.cyclePhase == 0) {
-            // Spawn one mod-owned throwaway actor. Verified surface (World.hpp):
-            // class AActor* SpawnActor(UClass*, FTransform const*); the default-
-            // constructed FTransform is identity (Transform.hpp:75-76). Failure logs
-            // its reason and stops the churn rather than guessing a verdict.
-            FTransform identity;
-            auto spawned = world->SpawnActor(AActor::StaticClass(), &identity);
-            if (!spawned) {
-                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: churn SpawnActor failed at cycle {} — reason recorded; churn stopped\n"), g_state.cycleIndex);
-                g_state.dormant = true;
+        if (!world) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world unavailable mid-churn — aborting (bootstrap evidence recorded above)\n"));
+            g_state.dormant = true;
+            return;
+        }
+        // Settle elapsed at a stage boundary: verify this window, then escalate or advance.
+        if (g_state.pendingStageVerify) {
+            g_state.pendingStageVerify = false;
+            const int target = kStageTargets[g_state.churnStage];
+            VerifyStageUpTo(target);
+            // Escalation gate (§5 E3): an unmeasurable window or a lost control calibration
+            // is an INVALID measurement — stop escalation rather than accumulate more orphans.
+            bool anyUnobservable = false;
+            for (const auto& r : g_state.records)
+                if (!r.isControl && Classify(r) == LifecycleState::Unobservable) anyUnobservable = true;
+            if (!g_state.controlCalibrated || anyUnobservable) {
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: escalation STOPPED at cumulative {} — invalid measurement (control calibrated={}, unobservable present={}); final verdict will be inconclusive\n"),
+                    target, g_state.controlCalibrated ? STR("true") : STR("false"), anyUnobservable ? STR("true") : STR("false"));
+                g_state.phase = 9;
+                ArmNextStep(kFinalSettleFrames);
                 return;
             }
-            g_state.owned.push_back(spawned);
-            g_state.spawnedTotal++;
+            ++g_state.churnStage;
+            if (g_state.churnStage >= 3 || g_state.churnDone >= kCycleCount) {
+                g_state.phase = 9;
+                ArmNextStep(kFinalSettleFrames);
+                return;
+            }
+            g_state.cyclePhase = 0;
+            ArmNextStep(kCycleSettleFrames);
+            return;
+        }
+        if (g_state.cyclePhase == 0) {
+            // Spawn the next churn actor.
+            int idx = SpawnOwnedActor(g_state.churnDone);
+            if (idx < 0) return; // failure already logged + dormant
+            g_state.pendingRecordIdx = idx;
+            ++g_state.churnDone;
             g_state.cyclePhase = 1;
             ArmNextStep(kCycleSettleFrames);
             return;
         }
-        // K2_DestroyActor is the ONLY destroy surface in UEPseudo's AActor (no plain
-        // Destroy member exists in the pseudo headers). Lua-harness evidence says it
-        // is callable-but-inert through Lua proxies; this experiment adjudicates
-        // whether the direct C++ call differs. Read-backs are recorded unconditionally.
-        auto victim = g_state.owned.back();
-        g_state.owned.pop_back();
-        victim->K2_DestroyActor();
-        ++g_state.cycleIndex;
+        // cyclePhase == 1: request destruction of the actor spawned in the previous step.
+        RequestDestroy(g_state.pendingRecordIdx);
+        g_state.pendingRecordIdx = -1;
         g_state.cyclePhase = 0;
-        if (g_state.cycleIndex % kLogEvery == 0 || g_state.cycleIndex == kCycleCount) {
-            int secondary = NetworkActorCountSecondary();
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: cycle {}/{} — mod-owned live {} (spawned {}, destroyed-confirmed {}); networkActors {} (secondary, non-authoritative)\n"),
-                g_state.cycleIndex, kCycleCount, g_state.spawnedTotal - g_state.destroyedConfirmed, g_state.spawnedTotal, g_state.destroyedConfirmed, secondary);
-        }
-        if (g_state.cycleIndex >= kCycleCount) {
-            // Authoritative post-loop settle: pending-kill purges on GC, so the final
-            // rescan after a generous window is the evidence, not immediate counts.
-            g_state.phase = 7;
-            ArmNextStep(kFinalSettleFrames);
+        const int target = kStageTargets[g_state.churnStage];
+        if (g_state.churnDone >= target) {
+            // Stage boundary reached: settle, then verify this window on the next step.
+            g_state.pendingStageVerify = true;
+            ArmNextStep(kSettleFrames);
             return;
         }
         ArmNextStep(kCycleSettleFrames);
@@ -227,7 +424,7 @@ namespace AleMods
 
     static void RunPhase() {
         switch (g_state.phase) {
-        case 0: { // Experiment 1: reflection probe (game-thread context).
+        case 0: { // E1: reflection probe (game-thread context) + world bootstrap.
             auto probe = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/CoreUObject.Object"));
             if (probe) {
                 Output::send<LogLevel::Warning>(STR("[AleNativePoc]: StaticFindObject probe ok: {}\n"), probe->GetFullName());
@@ -246,91 +443,111 @@ namespace AleMods
             ArmNextStep(kSettleFrames);
             break;
         }
-        case 1: { // Pre-test baseline: mod-owned state must be fresh (reject invalid counts).
-            int modLive = g_state.spawnedTotal - g_state.destroyedConfirmed;
-            if (modLive != 0 || !g_state.owned.empty()) {
-                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: pre-test mod-owned state not fresh (live {}) — lifecycle aborted\n"), modLive);
+        case 1: { // E1: pre-test baseline must be fresh; spawn the CONTROL actor.
+            if (!g_state.records.empty()) {
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: pre-test mod-owned state not fresh ({} records) — lifecycle aborted\n"), g_state.records.size());
                 g_state.dormant = true;
                 return;
             }
             int secondary = NetworkActorCountSecondary();
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: pre-test baseline — mod-owned live = 0 (authoritative orphan metric); networkActors = {} (secondary, non-authoritative; complete world-count surface absent from UEPseudo)\n"), secondary);
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: pre-test baseline — mod-owned live = 0 (authoritative orphan metric); networkActors = {} (secondary, non-authoritative); availMem={}MB\n"),
+                secondary, AvailableMemoryMB());
+            // Control actor: spawned, NEVER destroyed; calibrates the name resolver so a
+            // broken surface yields INCONCLUSIVE instead of a fabricated pass.
+            int cidx = SpawnOwnedActor(-2); // stage -2 marks the control
+            if (cidx < 0) return;
+            g_state.records[cidx].isControl = true;
             g_state.phase = 2;
-            ArmNextStep(kCycleSettleFrames);
+            ArmNextStep(kSettleFrames);
             break;
         }
-        case 2: { // Spawn the single mod-owned test actor.
-            auto world = g_state.world;
-            if (!world) { Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world unavailable at spawn — aborting (bootstrap evidence recorded above)\n")); g_state.dormant = true; return; }
-            FTransform identity;
-            auto spawned = world->SpawnActor(AActor::StaticClass(), &identity);
-            if (!spawned) {
-                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: SpawnActor surface failed — reason recorded; destruction test cannot proceed\n"));
+        case 2: { // E1/E2: verify the control resolves alive => resolver is trusted.
+            ActorRecord& ctrl = g_state.records[0];
+            VerifyRecordInPlace(ctrl, true);
+            g_state.controlCalibrated = (ctrl.verify == ActorRecord::VerifyResult::ResolvedSurviving);
+            if (!g_state.controlCalibrated) {
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: CONTROL did not resolve alive ({}) — name-resolution surface unavailable; lifecycle verification cannot proceed (reason recorded)\n"), VerifyName(ctrl.verify));
                 g_state.dormant = true;
                 return;
             }
-            g_state.testActor = spawned;
-            g_state.owned.push_back(spawned);
-            g_state.spawnedTotal++;
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: test actor spawned: {}\n"), spawned->GetFullName());
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: control calibrated — resolver resolves live mod-owned actors\n"));
             g_state.phase = 3;
             ArmNextStep(kCycleSettleFrames);
             break;
         }
-        case 3: { // Invoke native Destroy on the mod-owned test actor — the surface under test.
-            auto actor = g_state.testActor;
-            if (!actor) { Output::send<LogLevel::Warning>(STR("[AleNativePoc]: test actor handle lost — aborting\n")); g_state.dormant = true; return; }
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: invoking K2_DestroyActor on {} (only destroy surface in pseudo headers)\n"), actor->GetFullName());
-            actor->K2_DestroyActor();
-            RecordDestroyReadback(actor, L"immediate");
+        case 3: { // E2: spawn the single identifiable mod-owned test actor (stage -1).
+            int idx = SpawnOwnedActor(-1);
+            if (idx < 0) return;
+            g_state.pendingRecordIdx = idx;
             g_state.phase = 4;
-            ArmNextStep(kSettleFrames);
-            break;
-        }
-        case 4: { // Settle window elapsed: authoritative post-GC verification.
-            auto actor = g_state.testActor;
-            if (actor) {
-                RecordDestroyReadback(actor, L"settled");
-                bool flagsSet = actor->HasAnyFlags(RF_BeginDestroyed) || actor->HasAnyFlags(RF_FinishDestroyed);
-                int secondary = NetworkActorCountSecondary();
-                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: destruction evidence — flagsSet={} networkActors={} (secondary; complete world-count surface unavailable)\n"),
-                    flagsSet ? STR("true") : STR("false"), secondary);
-                // Evidence-based confirmation only: destruction flags set. The world-
-                // count surface is unavailable on this build, so flags carry the verdict.
-                if (flagsSet) g_state.destroyedConfirmed++;
-            }
-            g_state.phase = 5;
-            ArmNextStep(kSettleFrames);
-            break;
-        }
-        case 5: { // FRESH baseline immediately before the lifecycle loop (directive section 4).
-            // Authoritative baseline: mod-owned live counter at churn start. The world
-            // count surface is unavailable (recorded above), so orphan growth is measured
-            // against this baseline instead of a world total.
-            g_state.baselineActors = g_state.spawnedTotal - g_state.destroyedConfirmed;
-            int secondary = NetworkActorCountSecondary();
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: fresh churn baseline — mod-owned live {} (authoritative); networkActors {} (secondary, non-authoritative)\n"),
-                g_state.baselineActors, secondary);
-            g_state.phase = 6;
             ArmNextStep(kCycleSettleFrames);
             break;
         }
-        case 6: { // 100-cycle churn: spawn -> destroy -> settle -> count.
+        case 4: { // E2: verify existence BEFORE destruction (independent, by name).
+            VerifyRecordInPlace(g_state.records[g_state.pendingRecordIdx], true);
+            auto s = Classify(g_state.records[g_state.pendingRecordIdx]);
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: E2 pre-destroy existence check — state={}\n"), StateName(s));
+            g_state.phase = 5;
+            ArmNextStep(kCycleSettleFrames);
+            break;
+        }
+        case 5: { // E2: request destruction + immediate read-back (the surface under test).
+            RequestDestroy(g_state.pendingRecordIdx);
+            g_state.phase = 6;
+            ArmNextStep(kSettleFrames);
+            break;
+        }
+        case 6: { // E2: settled verification — authoritative post-GC evidence for the test actor.
+            VerifyRecordInPlace(g_state.records[g_state.pendingRecordIdx], true);
+            g_state.pendingRecordIdx = -1;
+            int secondary = NetworkActorCountSecondary();
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: E2 settled outcome — state={} networkActors={} (secondary)\n"),
+                StateName(Classify(g_state.records[1])), secondary);
+            g_state.phase = 7;
+            ArmNextStep(kSettleFrames);
+            break;
+        }
+        case 7: { // E3: FRESH baseline immediately before the lifecycle loop (§2).
+            int secondary = NetworkActorCountSecondary();
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: fresh churn baseline — modOwnedLive={} (authoritative; control excluded); networkActors={} (secondary, non-authoritative); availMem={}MB\n"),
+                ModOwnedLive(), secondary, AvailableMemoryMB());
+            g_state.phase = 8;
+            ArmNextStep(kCycleSettleFrames);
+            break;
+        }
+        case 8: { // E3: progressive 1/10/100 churn with control-calibrated stage gates.
             RunChurnStep();
             break;
         }
-        case 7: { // Authoritative final settled measurement.
-            int modOwnedLive = g_state.spawnedTotal - g_state.destroyedConfirmed;
-            int secondary = NetworkActorCountSecondary();
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: FINAL after {} cycles — mod-owned live {} (spawned {} minus destroyed-confirmed {}; fresh baseline {})\n"),
-                kCycleCount, modOwnedLive, g_state.spawnedTotal, g_state.destroyedConfirmed, g_state.baselineActors);
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: networkActors {} (secondary, non-authoritative; complete world-count surface absent from UEPseudo)\n"), secondary);
-            if (modOwnedLive <= g_state.baselineActors) {
-                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ACCEPTANCE EVIDENCE — zero cumulative mod-owned orphan growth across {} cycles\n"), kCycleCount);
-            } else {
-                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ACCEPTANCE EVIDENCE — FAILS zero-orphan criterion: {} mod-owned actors above fresh baseline (destroy surface inert or detection gap; read-backs above adjudicate)\n"),
-                    modOwnedLive - g_state.baselineActors);
+        case 9: { // Authoritative final measurement + acceptance verdict (§6).
+            // Re-verify EVERY mod-owned record after the generous settle window: late GC may
+            // purge more, and the control must still be alive for the verdict to be trusted.
+            for (auto& r : g_state.records)
+                VerifyRecordInPlace(r, true);
+            ActorRecord& ctrl = g_state.records[0];
+            g_state.controlCalibrated = (ctrl.verify == ActorRecord::VerifyResult::ResolvedSurviving);
+            Verdict v = FinalVerdict(g_state.records, g_state.controlCalibrated);
+            // Wide literal: Output::send formats into wformat_context; narrow const char*
+            // args hit fmt's 'formatting of non-void pointers is disallowed' (C2338 evidence).
+            const wchar_t* vname = L"INCONCLUSIVE";
+            if (v == Verdict::PassZeroOrphan) vname = L"PASS-ZERO-ORPHAN";
+            else if (v == Verdict::FailOrphans) vname = L"FAIL-ORPHANS";
+            int destroyed = 0, pending = 0, surviving = 0, unobservable = 0, owned = 0;
+            for (const auto& r : g_state.records) {
+                if (r.isControl) continue;
+                ++owned;
+                switch (Classify(r)) {
+                case LifecycleState::DestroyedVerified: ++destroyed; break;
+                case LifecycleState::PendingDestruction: ++pending; break;
+                case LifecycleState::Surviving: ++surviving; break;
+                default: ++unobservable; break;
+                }
             }
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: FINAL after {} churn cycles — owned={} destroyed={} pending={} surviving={} unobservable={} controlCalibrated={}\n"),
+                g_state.churnDone, owned, destroyed, pending, surviving, unobservable, g_state.controlCalibrated ? STR("true") : STR("false"));
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: networkActors {} (secondary, non-authoritative; complete world-count surface absent from UEPseudo); availMem={}MB\n"),
+                NetworkActorCountSecondary(), AvailableMemoryMB());
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ACCEPTANCE VERDICT — {} (zero-orphan criterion requires every mod-owned actor verified destroyed with a calibrated control)\n"), vname);
             g_state.dormant = true; // experiment complete
             break;
         }
@@ -349,10 +566,10 @@ namespace AleMods
     class AleNativePoc : public RC::CppUserModBase {
     public:
         AleNativePoc() {
-            ModVersion = STR("0.2");
+            ModVersion = STR("0.3");
             ModName = STR("AleNativePoc");
             ModAuthors = STR("AbyssalEnhanced");
-            ModDescription = STR("Native destruction PoC: mod-owned spawn/destroy verification + 100-cycle churn");
+            ModDescription = STR("Native destruction PoC: value-record lifecycle accounting + staged 1/10/100 churn with control calibration");
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: Init.\n"));
         }
 
