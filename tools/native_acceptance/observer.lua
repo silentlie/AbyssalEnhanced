@@ -1228,29 +1228,35 @@ if ciOut and ciOut~='' then
                                 local mesh=StaticFindObject('/Engine/BasicShapes/Cube.Cube')
                                 rep.cubeClass=C.valid(cls) and 'valid' or 'unresolved'
                                 rep.cubeAsset=C.valid(mesh) and 'valid' or 'unresolved'
-                                -- Anchor the cubes at the FRAMED specimen, not the camera:
-                                -- the preview camera sits ~4uu from the display actor, so
-                                -- cubes 64uu off-axis fell outside the frustum (run
-                                -- 50955194235: a 1.27% delta — noise, cubes never seen).
-                                -- Display-actor read-back first; capture-actor fallback
-                                -- recorded; neither means no spawn attempt.
-                                local function readLoc(a)
-                                    local v=a and C.try(function() return a:K2_GetActorLocation() end)
-                                    return (v and v.X~=nil and v.Y~=nil and v.Z~=nil) and v or nil
-                                end
+                                -- Fair-geometry placement. Two anchored designs already
+                                -- failed on geometry, not on engine behaviour: cubes at
+                                -- camera+/-64uu sit ~86 degrees off-axis (run 50955194235,
+                                -- 1.27% delta = noise), and the display-actor read-back
+                                -- returned the origin while the capture camera reads
+                                -- ~(828,602,64) (run 50957916841, 1.2%), so the specimen
+                                -- was never inside the frustum either way. The ring
+                                -- cannot fail that way: 12 engine cubes (100uu) at radius
+                                -- 60uu around the camera's read-back position keep the
+                                -- camera OUTSIDE every cube (near face 10uu away -> front
+                                -- faces render, no back-face culling) and each cube's
+                                -- ~80-degree angular size guarantees one lands inside any
+                                -- forward-facing 60-degree frustum whatever the yaw.
                                 local disp=slot.displayActors and slot.displayActors[1]
-                                local loc=readLoc(disp and disp.actor)
-                                rep.anchor=(loc and 'display-actor') or 'none'
-                                if not loc then
-                                    loc=readLoc(slot.captureActor)
-                                    if loc then rep.anchor='capture-actor' end
-                                end
-                                if not loc then
-                                    rep.cubeError='no-anchor'
+                                local dloc=disp and disp.actor and C.try(function() return disp.actor:K2_GetActorLocation() end)
+                                rep.displayActorLoc=(dloc and dloc.X~=nil and dloc.Y~=nil and dloc.Z~=nil) and
+                                    string.format('%.0f,%.0f,%.0f',dloc.X,dloc.Y,dloc.Z) or 'unreadable'
+                                local loc=C.try(function() return slot.captureActor:K2_GetActorLocation() end)
+                                if not (loc and loc.X~=nil and loc.Y~=nil and loc.Z~=nil) then
+                                    rep.cubeError='no-camera-anchor'
                                     return rep
                                 end
+                                rep.anchor='capture-camera-ring'
                                 local base={X=loc.X,Y=loc.Y,Z=loc.Z}
-                                local offsets={{0,0,0},{8,0,0},{-8,0,0},{0,8,0},{0,-8,0}}
+                                local offsets=C.array()
+                                for deg=0,330,30 do
+                                    local rad=math.rad(deg)
+                                    offsets[#offsets+1]={math.floor(60*math.cos(rad)+0.5),math.floor(60*math.sin(rad)+0.5),0}
+                                end
                                 for _,off in ipairs(offsets) do
                                     local at={X=base.X+off[1],Y=base.Y+off[2],Z=base.Z+off[3]}
                                     local sok,actor=pcall(function() return w:SpawnActor(cls,at,{Pitch=0,Yaw=0,Roll=0}) end)
