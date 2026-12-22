@@ -128,6 +128,18 @@ if ciOut and ciOut~='' then
             diagRoot=nil
         end
     end
+    -- Diagnostic slot guard: claim returns true even when the native resources
+    -- degrade, so every verb that needs a host slot verifies it and records the
+    -- pipeline reason instead of indexing nil (run 50949984322: a host-side
+    -- release left the pipeline slot 'ready', the re-claim skipped recreation
+    -- and H.slots[id] was nil).
+    local function diagSlot(P,H,id)
+        local slot=H.slots and H.slots[id]
+        if slot then return slot,nil end
+        local st=P.render(id)
+        return nil,'host slot missing after claim: state='..tostring(st.state)..
+            ', detail='..tostring(st.detail or st.reason or 'none')
+    end
     -- Diagnostic display panel: binds a render target or material to a fresh
     -- UMG image through the production brush path. Never asserts — every probe
     -- reason travels with the report — and tears the previous diagnostic panel
@@ -1081,10 +1093,11 @@ if ciOut and ciOut~='' then
                         local gem=first and (first.MineralName or first.name or first.id)
                         assert(P.claim('ci-diag','ci://opaque-alpha',{gem=gem})==true,'opaque-alpha claim failed')
                         local c=P.render3d('ci-diag')
-                        local slot=H.slots['ci-diag']
+                        rep={schema=1,gem=gem,rendered=c.hostRendered}
+                        local slot,derr=diagSlot(P,H,'ci-diag')
+                        if not slot then rep.degraded=derr; return rep end
                         local rt=slot.renderTarget
-                        rep={schema=1,gem=gem,rendered=c.hostRendered,
-                            target=C.try(function() return rt:GetFullName() end) or 'nil'}
+                        rep.target=C.try(function() return rt:GetFullName() end) or 'nil'
                         -- RT-side forcing candidates. ClearColor write is a documented
                         -- silent no-op and SetClearColor non-callable on this build;
                         -- probe both anyway so the record shows their current state.
@@ -1118,7 +1131,10 @@ if ciOut and ciOut~='' then
                         -- this export's alpha channel to see whether any surface moved it.
                         pcall(function() slot.capture:CaptureScene() end)
                         rep.export=exportRenderTarget(rt,'preview-rt-alpha')
-                        H.release('ci-diag')
+                        -- Pipeline-level release: keeps the pipeline slot consistent so
+                        -- later verbs can re-claim (host-side release left it 'ready'
+                        -- and poisoned the next claim; run 50949984322).
+                        P.release('ci-diag')
                         return rep
                     end)
                     report=ok and rep or {error=tostring(rep)}
@@ -1164,9 +1180,11 @@ if ciOut and ciOut~='' then
                     local phase=(tonumber(sequence)==790) and 'a' or 'b'
                     local ok,rep=pcall(function()
                         -- P1: prove cube visibility through controlled mesh-present vs
-                        -- mesh-absent captures. Phase A renders WITHOUT cubes and exports
-                        -- the baseline; phase B re-renders after the harness settle window
-                        -- with cubes spawned around the anchor (rotation is opaque on this
+                        -- mesh-absent captures. Phase A renders WITHOUT this verb's
+                        -- cubes and exports the baseline (verb 750's test mesh may
+                        -- already sit in the scene; it cancels in the A/B delta);
+                        -- phase B re-renders after the harness settle window with
+                        -- cubes spawned around the anchor (rotation is opaque on this
                         -- build, so cardinal offsets cover every azimuth). The harness
                         -- diffs cube-absent.png against cube-present.png: a real delta
                         -- proves the cubes rendered; nothing here claims gemstone pixels.
@@ -1181,8 +1199,9 @@ if ciOut and ciOut~='' then
                             local gem=first and (first.MineralName or first.name or first.id)
                             assert(P.claim('ci-diag','ci://cube-ab',{gem=gem})==true,'cube A/B claim failed')
                             local c=P.render3d('ci-diag')
-                            local slot=H.slots['ci-diag']
                             rep.rendered=c.hostRendered
+                            local slot,derr=diagSlot(P,H,'ci-diag')
+                            if not slot then rep.degraded=derr; return rep end
                             rep.baselineExport=exportRenderTarget(slot.renderTarget,'cube-absent')
                             -- Spawn the test cubes around the capture anchor. K2 placement
                             -- with read-back: spawn transforms are only loosely honoured.
@@ -1242,8 +1261,8 @@ if ciOut and ciOut~='' then
                             end
                             return rep
                         else
-                            local slot=H.slots['ci-diag']
-                            assert(slot,'cube A/B phase B: ci-diag slot missing (run 790 first)')
+                            local slot,derr=diagSlot(P,H,'ci-diag')
+                            if not slot then rep.degraded=derr; return rep end
                             -- The settle window elapsed between the two commands: freshly
                             -- spawned cube components have registered by now.
                             local c=P.render3d('ci-diag')
@@ -1265,7 +1284,7 @@ if ciOut and ciOut~='' then
                                 end)
                                 rep.cubeHide[#rep.cubeHide+1]=row
                             end
-                            H.release('ci-diag')
+                            P.release('ci-diag')
                             return rep
                         end
                     end)
@@ -1295,8 +1314,9 @@ if ciOut and ciOut~='' then
                         local gem=first and (first.MineralName or first.name or first.id)
                         assert(P.claim('ci-diag','ci://capture-source',{gem=gem})==true,'capture-source claim failed')
                         local c=P.render3d('ci-diag')
-                        local slot=H.slots['ci-diag']
                         rep={schema=1,gem=gem,rendered=c.hostRendered}
+                        local slot,derr=diagSlot(P,H,'ci-diag')
+                        if not slot then rep.degraded=derr; return rep end
                         rep.routes={}
                         diagProbe(rep.routes,'ownedProperty',function()
                             local v=slot.captureActor.SceneCaptureComponent2D
@@ -1332,7 +1352,7 @@ if ciOut and ciOut~='' then
                         else
                             rep.nativeTarget='unresolved'
                         end
-                        H.release('ci-diag')
+                        P.release('ci-diag')
                         return rep
                     end)
                     report=ok and rep or {error=tostring(rep)}
@@ -1361,8 +1381,9 @@ if ciOut and ciOut~='' then
                         local gem=first and (first.MineralName or first.name or first.id)
                         assert(P.claim('ci-diag','ci://component-iso',{gem=gem})==true,'component-iso claim failed')
                         local c=P.render3d('ci-diag')
-                        local slot=H.slots['ci-diag']
                         rep={schema=1,gem=gem,rendered=c.hostRendered}
+                        local slot,derr=diagSlot(P,H,'ci-diag')
+                        if not slot then rep.degraded=derr; return rep end
                         rep.baselineExport=exportRenderTarget(slot.renderTarget,'component-iso-visible')
                         local actors=slot.displayActors or {}
                         rep.displayCount=#actors
@@ -1403,7 +1424,7 @@ if ciOut and ciOut~='' then
                             pcall(function() if entry.component then entry.component:SetVisibility(true) end end)
                         end
                         rep.hiddenCount=hidden
-                        H.release('ci-diag')
+                        P.release('ci-diag')
                         return rep
                     end)
                     report=ok and rep or {error=tostring(rep)}

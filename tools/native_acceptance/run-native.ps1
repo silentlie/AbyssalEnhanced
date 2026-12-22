@@ -1254,8 +1254,10 @@ public static class ALEWin {
     # Per-cycle spawn cost and cumulative world growth are reported SEPARATELY:
     # engine destroy stays inert on this build, so a bounded per-cycle spawn does
     # not imply bounded cumulative actor usage — the transient curve is the
-    # evidence for whichever conclusion the run supports.
-    $cb=Invoke-PreviewCommand 820 'cyclebound' 600
+    # evidence for whichever conclusion the run supports. Wait budget: run
+    # 50937070450 measured ~9s/cycle (verb 760: 3 cycles < 28s incl. two full
+    # world scans each), so 100 cycles need ~15min; 1800s leaves headroom.
+    $cb=Invoke-PreviewCommand 820 'cyclebound' 1800
     $cbCumulative=0;$cbMaxSpawn=0
     $ci=0
     foreach($cy in @($cb.cycles)){
