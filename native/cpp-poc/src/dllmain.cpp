@@ -250,6 +250,16 @@ namespace AleMods
             + ", function() return __ale_native_poc_step() end)");
     }
 
+    // Terminate the experiment with a recorded inconclusive verdict (§1: "Return an
+    // inconclusive verdict when evidence is unavailable"). Every abort path logs the
+    // ACCEPTANCE VERDICT line so the evidence collector gets a definitive result
+    // instead of waiting out the poll timeout.
+    static void AbortInconclusive(const wchar_t* reason) {
+        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: aborting — {}\n"), reason);
+        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ACCEPTANCE VERDICT — INCONCLUSIVE (evidence unavailable; reason recorded above)\n"));
+        g_state.dormant = true;
+    }
+
     // World bootstrap via the production-proven UEHelpers route (UEHelpers.lua:96:
     // PlayerController:GetWorld(), GameInstance:GetWorld() fallback; bundled as the
     // shared UEHelpers mod). The snippet runs INSIDE a game-thread step; the world's
@@ -262,7 +272,7 @@ namespace AleMods
         // at the top of the stack when the callback fires; no indexed get<T>).
         if (!lua.is_string()) {
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world bootstrap FAILED — payload is not a string (reason recorded)\n"));
-            g_state.dormant = true;
+            AbortInconclusive(L"world bootstrap payload is not a string");
             return 0;
         }
         const std::string payload(lua.get_string()); // copy: the view borrows stack memory
@@ -276,13 +286,14 @@ namespace AleMods
                 return 0;
             }
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world bootstrap FAILED — StaticFindObject returned null for {} (reason recorded)\n"), wname);
+            AbortInconclusive(L"world name did not re-resolve via StaticFindObject");
         } else {
             // Evidence: FString.hpp:35 takes const TCHAR* (wchar on Windows); payload is a
             // narrow std::string — ASCII-only reason strings convert to wide first.
             const std::wstring wreason(payload.begin(), payload.end());
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world bootstrap FAILED — reason recorded: {}\n"), wreason);
         }
-        g_state.dormant = true;
+        AbortInconclusive(L"world bootstrap reported an error (reason recorded above)");
         return 0;
     }
 
@@ -308,7 +319,7 @@ namespace AleMods
         auto world = g_state.world;
         if (!world) {
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world unavailable at spawn — aborting (bootstrap evidence recorded above)\n"));
-            g_state.dormant = true;
+            AbortInconclusive(L"world unavailable at spawn");
             return -1;
         }
         // Verified surface (World.hpp): class AActor* SpawnActor(UClass*, FTransform const*);
@@ -317,7 +328,7 @@ namespace AleMods
         auto spawned = world->SpawnActor(AActor::StaticClass(), &identity);
         if (!spawned) {
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: SpawnActor surface failed at stage {} — reason recorded; cannot proceed\n"), stage);
-            g_state.dormant = true;
+            AbortInconclusive(L"SpawnActor surface failed");
             return -1;
         }
         ActorRecord rec;
@@ -368,7 +379,7 @@ namespace AleMods
         auto world = g_state.world;
         if (!world) {
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world unavailable mid-churn — aborting (bootstrap evidence recorded above)\n"));
-            g_state.dormant = true;
+            AbortInconclusive(L"world unavailable mid-churn");
             return;
         }
         // Settle elapsed at a stage boundary: verify this window, then escalate or advance.
@@ -430,13 +441,13 @@ namespace AleMods
                 Output::send<LogLevel::Warning>(STR("[AleNativePoc]: StaticFindObject probe ok: {}\n"), probe->GetFullName());
             } else {
                 Output::send<LogLevel::Warning>(STR("[AleNativePoc]: StaticFindObject probe returned null — reflection unavailable; aborting (reason recorded)\n"));
-                g_state.dormant = true;
+                AbortInconclusive(L"StaticFindObject probe returned null — reflection unavailable");
                 return;
             }
             BootstrapWorld();
             if (!g_state.world) {
                 Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world bootstrap did not yield a world — lifecycle cannot proceed (reason recorded above)\n"));
-                g_state.dormant = true;
+                AbortInconclusive(L"world bootstrap did not yield a world");
                 return;
             }
             g_state.phase = 1;
@@ -446,7 +457,7 @@ namespace AleMods
         case 1: { // E1: pre-test baseline must be fresh; spawn the CONTROL actor.
             if (!g_state.records.empty()) {
                 Output::send<LogLevel::Warning>(STR("[AleNativePoc]: pre-test mod-owned state not fresh ({} records) — lifecycle aborted\n"), g_state.records.size());
-                g_state.dormant = true;
+                AbortInconclusive(L"pre-test mod-owned state not fresh");
                 return;
             }
             int secondary = NetworkActorCountSecondary();
@@ -467,7 +478,7 @@ namespace AleMods
             g_state.controlCalibrated = (ctrl.verify == ActorRecord::VerifyResult::ResolvedSurviving);
             if (!g_state.controlCalibrated) {
                 Output::send<LogLevel::Warning>(STR("[AleNativePoc]: CONTROL did not resolve alive ({}) — name-resolution surface unavailable; lifecycle verification cannot proceed (reason recorded)\n"), VerifyName(ctrl.verify));
-                g_state.dormant = true;
+                AbortInconclusive(L"control did not resolve alive — name-resolution surface unavailable");
                 return;
             }
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: control calibrated — resolver resolves live mod-owned actors\n"));
@@ -484,9 +495,17 @@ namespace AleMods
             break;
         }
         case 4: { // E2: verify existence BEFORE destruction (independent, by name).
-            VerifyRecordInPlace(g_state.records[g_state.pendingRecordIdx], true);
-            auto s = Classify(g_state.records[g_state.pendingRecordIdx]);
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: E2 pre-destroy existence check — state={}\n"), StateName(s));
+            ActorRecord& rec = g_state.records[g_state.pendingRecordIdx];
+            VerifyRecordInPlace(rec, true);
+            // Pre-request Classify() would be UNOBSERVABLE by design (no request yet);
+            // the existence evidence is the resolution result itself.
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: E2 pre-destroy existence check — {}{}\n"),
+                VerifyName(rec.verify),
+                rec.verify == ActorRecord::VerifyResult::ResolvedSurviving ? STR(" (exists)") : STR(" (existence NOT confirmed)"));
+            if (rec.verify != ActorRecord::VerifyResult::ResolvedSurviving) {
+                AbortInconclusive(L"freshly spawned test actor could not be resolved alive before its destruction request");
+                return;
+            }
             g_state.phase = 5;
             ArmNextStep(kCycleSettleFrames);
             break;
@@ -498,11 +517,12 @@ namespace AleMods
             break;
         }
         case 6: { // E2: settled verification — authoritative post-GC evidence for the test actor.
-            VerifyRecordInPlace(g_state.records[g_state.pendingRecordIdx], true);
+            int idx = g_state.pendingRecordIdx;
+            VerifyRecordInPlace(g_state.records[idx], true);
             g_state.pendingRecordIdx = -1;
             int secondary = NetworkActorCountSecondary();
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: E2 settled outcome — state={} networkActors={} (secondary)\n"),
-                StateName(Classify(g_state.records[1])), secondary);
+                StateName(Classify(g_state.records[idx])), secondary);
             g_state.phase = 7;
             ArmNextStep(kSettleFrames);
             break;

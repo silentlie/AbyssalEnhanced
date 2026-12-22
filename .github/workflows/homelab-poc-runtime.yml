@@ -1,0 +1,215 @@
+name: homelab-poc-runtime
+
+# Phase 1E directive §4-§5: deploy the precompiled native PoC DLL to the Windows
+# runtime VM and execute the staged experiments (E1 load, E2 single-actor destroy,
+# E3 progressive 1/10/100 churn). The runner needs NO toolchain (no UEPseudo/CMake/
+# VS/SDK) merely to execute a compatible precompiled DLL.
+#
+# Transfer channel (§4): a PRIVATE GitHub Release asset on this private repo —
+# restricted access, built-in GITHUB_TOKEN on the runner (no personal credentials,
+# no SSH keys, no binaries committed to the repository). The DLL SHA-256 is verified
+# BEFORE any install/load; a mismatch aborts rather than trusting an unverified binary.
+#
+# Environment preservation (§4): mods.txt is backed up byte-exact and restored in an
+# `if: always()` step (including failure); the temporary Mods/AleNativePoc folder is
+# removed afterwards. Saves and Config are never touched by the PoC (it spawns
+# throwaway actors and does not save), so there is nothing to restore for them.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Private release tag holding the AleNativePoc.dll asset'
+        required: true
+        default: 'poc-runtime-binaries'
+      expected_sha256:
+        description: 'Expected SHA-256 (hex) of AleNativePoc.dll, verified before load'
+        required: true
+
+# Never overlap: the experiment mutates shared game state at fixed paths.
+concurrency:
+  group: poc-runtime
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  runtime-validation:
+    runs-on: [self-hosted, Windows, X64, homelab]
+    timeout-minutes: 55
+    steps:
+      - name: Download + verify DLL (abort on mismatch, before any install)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $token = $env:GITHUB_TOKEN
+          if (-not $token) { throw 'GITHUB_TOKEN not available to this run' }
+          $repo = 'silentlie/AbyssalEnhanced'
+          $tag = '${{ inputs.release_tag }}'
+          $work = Join-Path $env:RUNNER_TEMP 'poc-deploy'
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          $dll = Join-Path $work 'AleNativePoc.dll'
+          $hdr = @{ Authorization = "Bearer ***"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/tags/$tag" -Headers $hdr
+          $asset = $rel.assets | Where-Object { $_.name -eq 'AleNativePoc.dll' }
+          if (-not $asset) { throw "Asset AleNativePoc.dll not found in release '$tag'" }
+          # Release assets must be fetched via the API URL with octet-stream to get bytes.
+          $dlHdr = @{ Authorization = "Bearer ***"; Accept = 'application/octet-stream' }
+          Invoke-WebRequest -Uri $asset.url -Headers $dlHdr -OutFile $dll
+          $actual = (Get-FileHash $dll -Algorithm SHA256).Hash.ToLower()
+          $expected = '${{ inputs.expected_sha256 }}'.Trim().ToLower()
+          Write-Host "SHA-256 expected=$expected actual=$actual"
+          if ($actual -ne $expected) { throw "SHA-256 MISMATCH — refusing to load an unverified binary (integrity gate §4)" }
+          "DLL_PATH=$dll" | Set-Content -FilePath (Join-Path $work 'state.env') -Encoding ascii
+          Write-Host "DLL integrity verified and staged at $dll"
+
+      - name: Install mod temporarily + enable in mods.txt (backup first)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'poc-deploy'
+          $dll = ((Get-Content (Join-Path $work 'state.env')) | Where-Object { $_ -like 'DLL_PATH=*' }).Substring(10)
+          $game = 'C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64'
+          $ue4ss = Join-Path $game 'ue4ss'
+          $modsDir = Join-Path $ue4ss 'Mods'
+          $modsTxt = Join-Path $ue4ss 'Mods\mods.txt'
+          if (-not (Test-Path $modsTxt)) { throw "mods.txt not found at $modsTxt" }
+          # Refuse to clobber an existing install (preserve prior environment).
+          $pocDir = Join-Path $modsDir 'AleNativePoc'
+          if (Test-Path $pocDir) { throw "Mods/AleNativePoc already exists — refusing to overwrite; restore it manually first" }
+          # Byte-exact backup so restoration cannot alter encoding/BOM.
+          $backup = Join-Path $work 'mods.txt.bak'
+          Copy-Item -LiteralPath $modsTxt -Destination $backup -Force
+          # Install the DLL under the cppmod layout CppMod.cpp expects: dlls/main.dll.
+          New-Item -ItemType Directory -Force -Path (Join-Path $pocDir 'dlls') | Out-Null
+          Copy-Item -LiteralPath $dll -Destination (Join-Path $pocDir 'dlls\main.dll') -Force
+          # Enable via mods.txt. UE4SSProgram.cpp parses "<name> : 1" (spaces stripped,
+          # ';' comments skipped, BOM skipped). Append bytes only — never re-encode the
+          # existing file — so any leading BOM/encoding is preserved exactly.
+          $bytes = [System.IO.File]::ReadAllBytes($modsTxt)
+          $text = [System.Text.Encoding]::UTF8.GetString($bytes)
+          if ($text -notmatch 'AleNativePoc') {
+            $append = [System.Text.Encoding]::ASCII.GetBytes("`r`nAleNativePoc : 1`r`n")
+            [System.IO.File]::WriteAllBytes($modsTxt, $bytes + $append)
+            Write-Host 'Enabled AleNativePoc in mods.txt (byte-level append)'
+          } else {
+            Write-Host 'AleNativePoc already referenced in mods.txt'
+          }
+          "MODSTXT_BACKUP=$backup" | Add-Content (Join-Path $work 'state.env')
+          Write-Host "Installed temporary cppmod at $pocDir"
+
+      - name: Launch game, run staged PoC experiments, collect evidence
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'poc-deploy'
+          $game = 'C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64'
+          $exe = Join-Path $game 'GCMC-Win64-Shipping.exe'
+          $ue4ss = Join-Path $game 'ue4ss'
+          $log = Join-Path $ue4ss 'UE4SS.log'
+          # Pre-check (§2 safe rollback): never kill a user's running session.
+          if (Get-Process -Name 'GCMC-Win64-Shipping' -ErrorAction SilentlyContinue) {
+            throw 'A game process is already running — aborting (do not disturb an existing session)'
+          }
+          # Launch args mirrored from the proven harness (run-native.ps1:434).
+          $gameArgs = @('-d3d11','-AllowSoftwareRendering','-windowed','-ResX=1152','-ResY=720','-WinX=32','-WinY=32','-ForceRes','-nosound','-ExecCmds="t.MaxFPS 15"')
+          $proc = Start-Process -FilePath $exe -WorkingDirectory $game -PassThru -ArgumentList $gameArgs
+          "GAME_PID=$($proc.Id)" | Add-Content (Join-Path $work 'state.env')
+          Write-Host "Launched game PID $($proc.Id); polling UE4SS.log for the PoC verdict"
+
+          function Read-Shared([string]$path) {
+            if (-not (Test-Path $path)) { return '' }
+            $fs = [System.IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+            $sr = New-Object System.IO.StreamReader($fs)
+            $c = $sr.ReadToEnd(); $sr.Close(); return $c
+          }
+
+          $deadline = (Get-Date).AddMinutes(40)
+          $verdict = $false
+          while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 15
+            $c = Read-Shared $log
+            if ($c -match 'ACCEPTANCE VERDICT') { $verdict = $true; Write-Host 'PoC ACCEPTANCE VERDICT observed in log'; break }
+            if (-not (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue)) { Write-Host 'Game process exited before a verdict was logged'; break }
+          }
+
+          # Stop the specific instance we launched, then let buffers flush.
+          if (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue) {
+            Stop-Process -Id $proc.Id -Force
+            Start-Sleep -Seconds 5
+          }
+          Start-Sleep -Seconds 3
+          $final = Read-Shared $log
+
+          # Evidence bundle (§2 crash diagnostics + §7 per-experiment results).
+          $evDir = Join-Path $work 'evidence'
+          New-Item -ItemType Directory -Force -Path $evDir | Out-Null
+          $pocLines = ($final -split "`r?`n") | Where-Object { $_ -match '\[AleNativePoc\]' }
+          Set-Content -LiteralPath (Join-Path $evDir 'poc-lines.txt') -Value $pocLines -Encoding utf8
+          Add-Content -LiteralPath (Join-Path $evDir 'poc-lines.txt') -Value "`r`nverdict_observed=$verdict" -Encoding utf8
+          if (Test-Path $log) { Copy-Item -LiteralPath $log -Destination (Join-Path $evDir 'UE4SS.log') -Force }
+          # Game-side logs + any crash dumps (shipping build writes these on failure).
+          $gameLogs = Join-Path $env:LOCALAPPDATA 'GCMC\Saved\Logs'
+          if (Test-Path $gameLogs) { Get-ChildItem $gameLogs -Filter '*.log' -File -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName $evDir -Force } }
+          $crashes = Join-Path $env:LOCALAPPDATA 'GCMC\Saved\Crashes'
+          if (Test-Path $crashes) { Copy-Item $crashes (Join-Path $evDir 'Crashes') -Recurse -Force -ErrorAction SilentlyContinue }
+          Write-Host "Captured $($pocLines.Count) PoC evidence lines; verdict=$verdict"
+          if (-not $verdict) { Write-Host 'WARNING: no ACCEPTANCE VERDICT within the deadline (timeout or early exit) — recorded, not a silent pass' }
+
+      - name: Restore environment (always, including failure)
+        shell: pwsh
+        if: always()
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $work = Join-Path $env:RUNNER_TEMP 'poc-deploy'
+          $game = 'C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64'
+          $ue4ss = Join-Path $game 'ue4ss'
+          $modsDir = Join-Path $ue4ss 'Mods'
+          $modsTxt = Join-Path $ue4ss 'Mods\mods.txt'
+          # Kill any stray instance of the game we started (only ours — pre-check ensured none before).
+          if (Test-Path (Join-Path $work 'state.env')) {
+            $pidLine = Get-Content (Join-Path $work 'state.env') | Where-Object { $_ -like 'GAME_PID=*' }
+            if ($pidLine) {
+              $gid = [int]$pidLine.Substring(9)
+              if (Get-Process -Id $gid -ErrorAction SilentlyContinue) { Stop-Process -Id $gid -Force; Write-Host "Stopped stray game PID $gid" }
+            }
+          }
+          # Remove the temporary cppmod folder.
+          $pocDir = Join-Path $modsDir 'AleNativePoc'
+          if (Test-Path $pocDir) { Remove-Item -LiteralPath $pocDir -Recurse -Force; Write-Host "Removed temporary mod folder $pocDir" }
+          # Restore mods.txt byte-exact from the backup taken before any modification.
+          $backup = Join-Path $work 'mods.txt.bak'
+          if (Test-Path $backup) {
+            Copy-Item -LiteralPath $backup -Destination $modsTxt -Force
+            Write-Host 'Restored mods.txt from pre-run backup'
+          } else {
+            Write-Host 'No mods.txt backup found — manual verification required'
+          }
+          Write-Host 'Environment restore complete (mods.txt + Mods/AleNativePoc; saves/config untouched by design)'
+
+      - name: Upload evidence artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: poc-runtime-evidence
+          path: ${{ runner.temp }}/poc-deploy/evidence
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Summarize verdict
+        if: always()
+        shell: pwsh
+        run: |
+          $evDir = Join-Path $env:RUNNER_TEMP 'poc-deploy\evidence'
+          $lines = Join-Path $evDir 'poc-lines.txt'
+          if (Test-Path $lines) {
+            $tail = Get-Content $lines | Select-Object -Last 8
+            $out = @('### PoC runtime verdict', '', '```')
+            $out += $tail
+            $out += '```'
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ($out -join "`r`n")
+          } else {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "### PoC runtime`nNo evidence captured (see job log)."
+          }
