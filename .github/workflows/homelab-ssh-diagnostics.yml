@@ -95,7 +95,11 @@ jobs:
 
           Section 'HTTPS fallback (only matters if SSH failed; no credentials exposed)'
           if (-not $uepseudoSsh) {
-            gh auth status 2>&1 | ForEach-Object { Write-Host ("  " + $_) }
+            if (Get-Command gh -ErrorAction SilentlyContinue) {
+              gh auth status 2>&1 | ForEach-Object { Write-Host ("  " + $_) }
+            } else {
+              Write-Host '  gh CLI: not on PATH (fallback limited to GCM-stored credentials)'
+            }
             $httpsOut = & git ls-remote https://github.com/Re-UE4SS/UEPseudo.git HEAD 2>&1
             Write-Host ("  exit=" + $LASTEXITCODE)
             if ($LASTEXITCODE -eq 0) {
@@ -146,7 +150,12 @@ jobs:
           if (Test-Path $ue4ssDir) {
             $dll = Join-Path $ue4ssDir 'UE4SS.dll'
             if (Test-Path $dll) {
-              Write-Host ("  UE4SS.dll version: " + (Get-Item $dll).VersionInfo.FileVersion)
+              $vi = (Get-Item $dll).VersionInfo
+              Write-Host ("  UE4SS.dll FileVersion: [" + $vi.FileVersion + "] ProductVersion: [" + $vi.ProductVersion + "]")
+            }
+            $log = Join-Path $ue4ssDir 'UE4SS.log'
+            if (Test-Path $log) {
+              Get-Content $log -TotalCount 3 | ForEach-Object { Write-Host ("  log: " + $_) }
             }
             $modsTxt = Join-Path $ue4ssDir 'mods\mods.txt'
             if (Test-Path $modsTxt) { Write-Host '  mods.txt: present' }
@@ -158,3 +167,5 @@ jobs:
           Section 'summary'
           Write-Host ("  SSH_AUTH=" + $(if ($sshAuthOk) { 'OK' } else { 'FAILED' }))
           Write-Host ("  UEPSEUDO_SSH=" + $(if ($uepseudoSsh) { 'OK' } else { 'FAILED' }))
+          # Findings are evidence, not job failure: diagnostics completed = success.
+          exit 0
