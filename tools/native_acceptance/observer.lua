@@ -1228,9 +1228,29 @@ if ciOut and ciOut~='' then
                                 local mesh=StaticFindObject('/Engine/BasicShapes/Cube.Cube')
                                 rep.cubeClass=C.valid(cls) and 'valid' or 'unresolved'
                                 rep.cubeAsset=C.valid(mesh) and 'valid' or 'unresolved'
-                                local loc=C.try(function() return slot.captureActor:K2_GetActorLocation() end)
-                                local base={X=(loc and loc.X or 0),Y=(loc and loc.Y or 0),Z=(loc and loc.Z or 0)}
-                                local offsets={{64,0,0},{-64,0,0},{0,64,0},{0,-64,0},{0,0,64}}
+                                -- Anchor the cubes at the FRAMED specimen, not the camera:
+                                -- the preview camera sits ~4uu from the display actor, so
+                                -- cubes 64uu off-axis fell outside the frustum (run
+                                -- 50955194235: a 1.27% delta — noise, cubes never seen).
+                                -- Display-actor read-back first; capture-actor fallback
+                                -- recorded; neither means no spawn attempt.
+                                local function readLoc(a)
+                                    local v=a and C.try(function() return a:K2_GetActorLocation() end)
+                                    return (v and v.X~=nil and v.Y~=nil and v.Z~=nil) and v or nil
+                                end
+                                local disp=slot.displayActors and slot.displayActors[1]
+                                local loc=readLoc(disp and disp.actor)
+                                rep.anchor=(loc and 'display-actor') or 'none'
+                                if not loc then
+                                    loc=readLoc(slot.captureActor)
+                                    if loc then rep.anchor='capture-actor' end
+                                end
+                                if not loc then
+                                    rep.cubeError='no-anchor'
+                                    return rep
+                                end
+                                local base={X=loc.X,Y=loc.Y,Z=loc.Z}
+                                local offsets={{0,0,0},{8,0,0},{-8,0,0},{0,8,0},{0,-8,0}}
                                 for _,off in ipairs(offsets) do
                                     local at={X=base.X+off[1],Y=base.Y+off[2],Z=base.Z+off[3]}
                                     local sok,actor=pcall(function() return w:SpawnActor(cls,at,{Pitch=0,Yaw=0,Roll=0}) end)

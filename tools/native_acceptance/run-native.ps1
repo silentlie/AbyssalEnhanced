@@ -850,7 +850,13 @@ public static class ALEWin {
     function Measure-RtAlpha([string]$name) {
         $p=Join-Path $out $name
         if(!(Test-Path -LiteralPath $p)){return $null}
-        $bmp=[Drawing.Bitmap]::new($p)
+        # Game-written exports are untrusted bytes: an undecodable file is
+        # evidence (run 50955194235: the native RT_ShowItem export is not a
+        # PNG), never a crashed gate.
+        try { $bmp=[Drawing.Bitmap]::new($p) } catch {
+            Write-Warning "Export $name is not a decodable image: $($_.Exception.Message)"
+            return $null
+        }
         try {
             $alphas=[Collections.Generic.HashSet[int]]::new()
             $zero=0;$total=0
@@ -1053,9 +1059,10 @@ public static class ALEWin {
     $cubeAbsentPath=Join-Path $out 'cube-absent.png'
     $cubePresentPath=Join-Path $out 'cube-present.png'
     if((Test-Path -LiteralPath $cubeAbsentPath) -and (Test-Path -LiteralPath $cubePresentPath)){
-        $cubeAbsent=[Drawing.Bitmap]::new($cubeAbsentPath)
-        $cubePresent=[Drawing.Bitmap]::new($cubePresentPath)
+        $cubeAbsent=$null;$cubePresent=$null
         try{
+            $cubeAbsent=[Drawing.Bitmap]::new($cubeAbsentPath)
+            $cubePresent=[Drawing.Bitmap]::new($cubePresentPath)
             $cubeDiff=0;$cubeSampled=0
             for($x=0;$x -lt $cubeAbsent.Width;$x+=4){for($y=0;$y -lt $cubeAbsent.Height;$y+=4){
                 $cubeSampled++
@@ -1064,7 +1071,9 @@ public static class ALEWin {
             $cubeFraction=$cubeDiff/$cubeSampled
             Set-Verdict cubeVisibility $(if($cubeFraction -ge 0.02){'proven-delta'}else{'unproven'})
             Write-Host "Cube A/B: $cubeDiff/$cubeSampled pixels differ ($([Math]::Round($cubeFraction*100,2))%)"
-        } finally {$cubeAbsent.Dispose();$cubePresent.Dispose()}
+        } catch {
+            Write-Warning "Cube A/B exports not decodable ($($_.Exception.Message)); mesh visibility unproven"
+        } finally {if($cubeAbsent){$cubeAbsent.Dispose()};if($cubePresent){$cubePresent.Dispose()}}
     } else {
         Write-Warning 'Cube A/B exports missing; mesh visibility unproven'
     }
@@ -1079,16 +1088,19 @@ public static class ALEWin {
     $isoVisiblePath=Join-Path $out 'component-iso-visible.png'
     $isoHiddenPath=Join-Path $out 'component-iso-hidden.png'
     if((Test-Path -LiteralPath $isoVisiblePath) -and (Test-Path -LiteralPath $isoHiddenPath)){
-        $isoA=[Drawing.Bitmap]::new($isoVisiblePath)
-        $isoB=[Drawing.Bitmap]::new($isoHiddenPath)
+        $isoA=$null;$isoB=$null
         try{
+            $isoA=[Drawing.Bitmap]::new($isoVisiblePath)
+            $isoB=[Drawing.Bitmap]::new($isoHiddenPath)
             $isoDiff=0;$isoSampled=0
             for($x=0;$x -lt $isoA.Width;$x+=4){for($y=0;$y -lt $isoA.Height;$y+=4){
                 $isoSampled++
                 if($isoA.GetPixel($x,$y).ToArgb() -ne $isoB.GetPixel($x,$y).ToArgb()){$isoDiff++}
             }}
             Write-Host "Component isolation delta: $isoDiff/$isoSampled pixels differ ($([Math]::Round($isoDiff/$isoSampled*100,2))%)"
-        } finally {$isoA.Dispose();$isoB.Dispose()}
+        } catch {
+            Write-Warning "Component isolation exports not decodable ($($_.Exception.Message))"
+        } finally {if($isoA){$isoA.Dispose()};if($isoB){$isoB.Dispose()}}
     }
     $shotsClose=Invoke-PreviewCommand 732 'previewshots'
     if($shotsClose.phase -ne 'cleanup' -or $shotsClose.slots -ne 0){throw "Preview shot cleanup failed: $($shotsClose | ConvertTo-Json -Compress -Depth 6)"}
