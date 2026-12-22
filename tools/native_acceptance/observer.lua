@@ -109,6 +109,91 @@ if ciOut and ciOut~='' then
         assert(root:IsInViewport(),'Preview root not in viewport')
         return root,display,probe
     end
+    -- Diagnostic display panel state (verbs 770/780) and cube A/B actor handles
+    -- (verb 790: phase A spawns, phase B hides after the harness settle window).
+    local diagRoot=nil
+    local cubeHandles=nil
+    -- Probe recorder for diagnostic verbs: every surface records its own reason
+    -- (value, 'error:<native message>' or 'nil'), so an inert or missing surface
+    -- stays visible in the artifact instead of silently dropping a field.
+    local function diagProbe(tbl,key,fn)
+        local ok,v,e=pcall(fn)
+        if not ok then tbl[key]='error:'..tostring(e):gsub('%s+',' '):sub(1,200)
+        elseif v~=nil then tbl[key]=v
+        else tbl[key]='nil' end
+    end
+    local function teardownDiag()
+        if diagRoot then
+            pcall(function() diagRoot:RemoveFromParent() end)
+            diagRoot=nil
+        end
+    end
+    -- Diagnostic slot guard: claim returns true even when the native resources
+    -- degrade, so every verb that needs a host slot verifies it and records the
+    -- pipeline reason instead of indexing nil (run 50949984322: a host-side
+    -- release left the pipeline slot 'ready', the re-claim skipped recreation
+    -- and H.slots[id] was nil).
+    local function diagSlot(P,H,id)
+        local slot=H.slots and H.slots[id]
+        if slot then return slot,nil end
+        local st=P.render(id)
+        return nil,'host slot missing after claim: state='..tostring(st.state)..
+            ', detail='..tostring(st.detail or st.reason or 'none')
+    end
+    -- Diagnostic display panel: binds a render target or material to a fresh
+    -- UMG image through the production brush path. Never asserts — every probe
+    -- reason travels with the report — and tears the previous diagnostic panel
+    -- down first so only one is in the viewport at a time.
+    local function buildDiagPanel(resource,label,viaMaterial)
+        teardownDiag()
+        local V=require('ale_widgets')
+        local Theme=require('ale_theme')
+        local lib=V.find('Default__WidgetBlueprintLibrary')
+        local pc2=helper.GetPlayerController()
+        local root=lib:Create(pc2,V.find('UserWidget'),pc2)
+        if not C.valid(root) then return nil,'widget root unavailable' end
+        local s={root=root,tree=StaticConstructObject(V.find('WidgetTree'),root)}
+        if not C.valid(s.tree) then return nil,'preview tree unavailable' end
+        root.WidgetTree=s.tree
+        s.canvas=V.create(s,'CanvasPanel'); s.tree.RootWidget=s.canvas
+        V.panel(s,0.05,0.05,0.95,0.95,Theme.panel)
+        local img=V.create(s,'Image')
+        local probe={}
+        local ok,e
+        if viaMaterial then
+            ok,e=pcall(function() return img:SetBrushFromMaterial(resource) end)
+            probe.brush=ok and 'SetBrushFromMaterial:ok' or ('SetBrushFromMaterial:'..tostring(e):gsub('%s+',' '):sub(1,80))
+        else
+            ok,e=pcall(function()
+                local brush=img.Brush
+                brush.ResourceObject=resource
+                brush.DrawAs=3 -- ESlateBrushDrawType.Image
+                img:SetBrush(brush)
+            end)
+            probe.brush=ok and 'ok' or tostring(e):sub(1,80)
+        end
+        -- Read back what Slate actually received; the Material field raises on
+        -- this build's SlateBrush (audit run 50937070450), so record the raise
+        -- reason instead of losing it.
+        probe.readback=(function()
+            local function rd(field)
+                local okr,v=pcall(function()
+                    local r=img.Brush and img.Brush[field]
+                    return (C.valid(r) and r:GetFullName()) or 'nil'
+                end)
+                return okr and tostring(v) or ('error:'..tostring(v):gsub('%s+',' '):sub(1,80))
+            end
+            return {resourceObject=rd('ResourceObject'),material=rd('Material')}
+        end)()
+        V.place(s,img,0.32,0.19,0.68,0.62)
+        V.place(s,V.text(s,label,Theme.text,16),0.07,0.66,0.93,0.73)
+        root:SetVisibility(3)
+        root:AddToViewport(1200)
+        local inv=C.try(function() return root:IsInViewport() end)
+        probe.inViewport=(inv~=nil) and tostring(inv) or 'error'
+        diagRoot=root
+        return {root=root,img=img,probe=probe},nil
+    end
     local gate=specimen.new(function(value) frame=value end)
     -- Pixel evidence of what a capture actually saw: export the slot's render
     -- target to disk. This engine's ExportRenderTarget UFunction takes four
@@ -822,6 +907,609 @@ if ciOut and ciOut~='' then
                         end
                     end)
                     if not ok then report={error=tostring(report),diagnostic=diagnostic} end
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
+                elseif sequence and verb=='captureisolation' then
+                    assert(type(licence)=='number','Capture isolation requires workshop')
+                    lastCommand=line
+                    local name='ui-preview-'..sequence..'.json'
+                    local report
+                    local ok,rep=pcall(function()
+                        local P=require('ale_preview').default()
+                        assert(P.status().hostAttached,'isolation host not attached')
+                        local cat=R.catalogue()
+                        local minerals=(cat and cat.minerals) or {}
+                        local first=minerals[1]
+                        local gem=first and (first.MineralName or first.name or first.id)
+                        assert(P.claim('ci-isolate','ci://capture-isolation',{gem=gem})==true,'isolation claim failed')
+                        local c=P.render3d('ci-isolate')
+                        local H=P.host()
+                        local slot=H.slots['ci-isolate']
+                        rep={schema=1,gem=gem,rendered=c.hostRendered}
+                        -- 1. Known opaque test mesh at the cluster centre: an engine
+                        -- cube whose pixels are unambiguous if the capture sees them.
+                        -- Bright emissive surface probed first; opaque default with a
+                        -- recorded reason is the honest fallback.
+                        local w=nil
+                        do
+                            local pc0=C.try(function() return helper.GetPlayerController() end)
+                            if C.valid(pc0) then w=C.try(function() return pc0:GetWorld() end) end
+                            if not C.valid(w) then
+                                local helpers=UEHelpers
+                                if type(helpers)~='table' and type(require)=='function' then
+                                    local h2=pcall(require,'UEHelpers'); if h2 and type(h2)=='table' then helpers=h2 end
+                                end
+                                if type(helpers)=='table' and type(helpers.GetWorld)=='function' then
+                                    w=C.try(helpers.GetWorld)
+                                end
+                            end
+                        end
+                        rep.testMesh={}
+                        if C.valid(w) and C.valid(statics) then
+                            local cls=StaticFindObject('/Script/Engine.StaticMeshActor')
+                            local mesh=StaticFindObject('/Engine/BasicShapes/Cube.Cube')
+                            rep.testMesh.meshClass=C.valid(cls) and 'valid' or 'unresolved'
+                            rep.testMesh.meshAsset=C.valid(mesh) and 'valid' or 'unresolved'
+                            local loc=C.try(function() return slot.captureActor:K2_GetActorLocation() end)
+                            local at={X=(loc and loc.X or 0)+64,Y=loc and loc.Y or 0,Z=loc and loc.Z or 0}
+                            local sok,actor=pcall(function() return w:SpawnActor(cls,at,{Pitch=0,Yaw=0,Roll=0}) end)
+                            rep.testMesh.spawned=(sok and C.valid(actor)) and 'ok' or ('failed:'..tostring(actor))
+                            if sok and C.valid(actor) then
+                                local comp=actor.StaticMeshComponent
+                                rep.testMesh.comp=C.valid(comp) and 'valid' or 'nil'
+                                if C.valid(comp) then
+                                    local base=nil
+                                    local bind=H.bindings('ci-isolate')
+                                    local matName=bind and bind.material
+                                    if matName and type(StaticFindObject)=='function' then
+                                        base=C.try(function() return StaticFindObject(matName) end)
+                                    end
+                                    local bright=nil
+                                    if base and C.valid(base) then
+                                        bright=C.try(function()
+                                            local mid=UMaterialInstanceDynamic.CreateDynamicMaterialInstance(base)
+                                            if not mid then return nil end
+                                            pcall(function() mid:SetVectorParameterValue('EmissiveColor',{R=8,G=8,B=8,A=1}) end)
+                                            pcall(function() mid:SetVectorParameterValue('BaseColor',{R=1,G=1,B=1,A=1}) end)
+                                            return mid
+                                        end)
+                                    end
+                                    local applied=bright or nil
+                                    rep.testMesh.materialSurface=applied and 'emissive-mid' or 'default-opaque'
+                                    if applied then
+                                        local okm,err=pcall(function() comp:SetMaterial(0,applied) end)
+                                        rep.testMesh.setMaterial=okm and 'ok' or ('error:'..tostring(err))
+                                    end
+                                    local readback=C.try(function() return tostring(comp:GetMaterial(0)) end)
+                                    rep.testMesh.readback=readback or 'nil'
+                                end
+                            end
+                        else
+                            rep.testMesh={spawned='no-world'}
+                        end
+                        -- 2. Camera direction / positioning / clipping surfaces.
+                        rep.camera={
+                            loc=C.try(function() local v=slot.captureActor:K2_GetActorLocation(); return (v and string.format('%s,%s,%s',tostring(v.X),tostring(v.Y),tostring(v.Z))) or nil end),
+                            controlRotation=C.try(function() local v=slot.captureActor.ControlRotation; return (v and type(v)=='table') and 'table' or tostring(type(v)) end),
+                            k2GetRotation=C.try(function() local v=slot.captureActor:K2_GetActorRotation(); return v and 'valid' or 'nil' end),
+                            getRotation=C.try(function() local v=slot.captureActor:GetActorRotation(); return v and 'valid' or 'nil' end),
+                            fov=C.try(function() local v=slot.capture.ConeOfViewFOV or slot.capture.FOV; return v~=nil and tostring(v) or 'unexposed' end),
+                            compositePlane=C.try(function() local v=slot.capture.CompositePlaneDistance; return v~=nil and tostring(v) or 'unexposed' end)
+                        }
+                        -- 3. Show-only list: probe candidate property names, keep the
+                        -- first that accepts a write and reads back, isolate the test
+                        -- mesh + display components, re-capture and export.
+                        rep.showOnly={}
+                        local isolated=false
+                        for _,name in ipairs({'ShowOnlyActors','bUseShowOnlyList','ShowOnlyList'}) do
+                            local r={}
+                            r.read=C.try(function() local v=slot.capture[name]; return type(v)=='table' and ('table#'..#v) or tostring(type(v)) end)
+                            r.write=C.try(function()
+                                slot.capture[name]={slot.capture}
+                                local v=slot.capture[name]
+                                return (type(v)=='table' and #v==1) and 'wrote-readback' or 'write-not-reflected'
+                            end)
+                            rep.showOnly[name]=r
+                            if not isolated and r.write=='wrote-readback' then
+                                local cap=C.try(function() slot.capture:CaptureScene() end)
+                                rep.showOnly.captureAfterIsolation=cap and 'ok' or ('error:'..tostring(cap))
+                                rep.isolationExport=exportRenderTarget(slot.renderTarget,'isolation-a')
+                                isolated=true
+                            end
+                        end
+                        rep.isolated=isolated
+                        rep.evidence=envEvidence('ci-isolate')
+                        -- Release ONLY the isolation slot: a full reset() here would
+                        -- clear the live ci-shots slot the shot gates still read.
+                        pcall(function() H.release('ci-isolate') end)
+                        return rep
+                    end)
+                    report=ok and rep or {error=tostring(rep)}
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
+                elseif sequence and verb=='respawnbound' then
+                    assert(type(licence)=='number','Respawn-bound proof requires workshop')
+                    lastCommand=line
+                    local name='ui-preview-'..sequence..'.json'
+                    local report
+                    local ok,rep=pcall(function()
+                        -- Item 5: three claim/render/release cycles under pooling on;
+                        -- each cycle may respawn exactly one capture actor and nothing
+                        -- else, and every cycle must end with zero live slots.
+                        local minerals=(R.catalogue() or {}).minerals or {}
+                        local cycles={}
+                        local lastH=nil
+                        -- Pool state before the first claim: an empty pool makes the
+                        -- first claim a cold full-rig spawn; the harness gates that
+                        -- recorded exception instead of assuming a warm pool.
+                        local P0=require('ale_preview').default()
+                        local pool0=((P0.host() and P0.host().stats()) or {}).pooled or 0
+                        for i=1,3 do
+                            local P=require('ale_preview').default()
+                            assert(P.status().hostAttached,'respawn-bound host attach failed cycle '..i)
+                            local H=P.host()
+                            local sp0=H.stats().rigSpawns
+                            local t0=transientModActors()
+                            local row=minerals[((i-1)%math.max(#minerals,1))+1]
+                            local gem=row and (row.MineralName or row.name or row.id)
+                            assert(P.claim('ci-bound','ci://respawn-bound-'..i,{gem=gem})==true,'cycle '..i..' claim failed')
+                            local c=P.render3d('ci-bound')
+                            -- Stats come from the host instance captured before
+                            -- reset(): reset detaches the default() host, so a
+                            -- post-reset P.host() read would index nil.
+                            local rel=P.reset()
+                            local st=H.stats()
+                            lastH=H
+                            cycles[i]={spawnDelta=(st.rigSpawns or 0)-sp0,
+                                transientDelta=transientModActors()-t0,
+                                pooledFinal=st.pooled,liveFinal=st.live,
+                                rendered=c.hostRendered,releaseErrors=(rel and rel.errors) or {}}
+                        end
+                        return {schema=1,cycles=C.array(cycles),poolAtStart=pool0,
+                            liveFinal=(lastH and lastH.stats() or {}).live}
+                    end)
+                    report=ok and rep or {error=tostring(rep)}
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
+                elseif sequence and verb=='opaquealpha' then
+                    assert(type(licence)=='number','Opaque-alpha probe requires workshop')
+                    lastCommand=line
+                    local name='ui-preview-'..sequence..'.json'
+                    local report
+                    local ok,rep=pcall(function()
+                        -- P0: force opaque alpha on the capture target through every
+                        -- Lua-reachable surface, then verify UMG presentation of the
+                        -- result. Each candidate records its own reason; a capability
+                        -- gap travels as evidence, never as a guess. The harness
+                        -- measures the re-exported PNG's alpha channel to adjudicate.
+                        local P=require('ale_preview').default()
+                        assert(P.status().hostAttached,'opaque-alpha host not attached')
+                        local H=P.host()
+                        local minerals=(R.catalogue() or {}).minerals or {}
+                        local first=minerals[1]
+                        local gem=first and (first.MineralName or first.name or first.id)
+                        assert(P.claim('ci-diag','ci://opaque-alpha',{gem=gem})==true,'opaque-alpha claim failed')
+                        local c=P.render3d('ci-diag')
+                        rep={schema=1,gem=gem,rendered=c.hostRendered}
+                        local slot,derr=diagSlot(P,H,'ci-diag')
+                        if not slot then rep.degraded=derr; return rep end
+                        local rt=slot.renderTarget
+                        rep.target=C.try(function() return rt:GetFullName() end) or 'nil'
+                        -- RT-side forcing candidates. ClearColor write is a documented
+                        -- silent no-op and SetClearColor non-callable on this build;
+                        -- probe both anyway so the record shows their current state.
+                        rep.forcing={}
+                        diagProbe(rep.forcing,'clearColorWrite',function()
+                            rt.ClearColor={R=0,G=0,B=0,A=1}
+                            local v=rt.ClearColor
+                            return (v~=nil) and ('write-attempted:'..tostring(type(v))) or 'write-not-reflected'
+                        end)
+                        diagProbe(rep.forcing,'setClearColor',function()
+                            rt:SetClearColor({R=0,G=0,B=0,A=1})
+                            return 'callable'
+                        end)
+                        diagProbe(rep.forcing,'format',function()
+                            local v=rt.Format
+                            return (v~=nil) and tostring(type(v)) or 'unexposed'
+                        end)
+                        -- Widget-side opacity candidate, plus a presentation panel bound
+                        -- to this target through the production brush path.
+                        local panel,perr=buildDiagPanel(rt,'opaque-alpha probe | ci-diag target')
+                        rep.panel=perr and ('error:'..perr) or 'ok'
+                        if panel then
+                            diagProbe(rep,'widgetAlpha',function()
+                                panel.img.ColorAndOpacity={R=1,G=1,B=1,A=1}
+                                local v=panel.img.ColorAndOpacity
+                                return (v~=nil) and 'write-attempted' or 'write-not-reflected'
+                            end)
+                            rep.brushProbe=panel.probe
+                        end
+                        -- Re-render and re-export after the attempts: the harness reads
+                        -- this export's alpha channel to see whether any surface moved it.
+                        pcall(function() slot.capture:CaptureScene() end)
+                        rep.export=exportRenderTarget(rt,'preview-rt-alpha')
+                        -- Pipeline-level release: keeps the pipeline slot consistent so
+                        -- later verbs can re-claim (host-side release left it 'ready'
+                        -- and poisoned the next claim; run 50949984322).
+                        P.release('ci-diag')
+                        return rep
+                    end)
+                    report=ok and rep or {error=tostring(rep)}
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
+                elseif sequence and verb=='testpattern' then
+                    assert(type(licence)=='number','Test-pattern probe requires workshop')
+                    lastCommand=line
+                    local name='ui-preview-'..sequence..'.json'
+                    local report
+                    local ok,rep=pcall(function()
+                        -- P0: a known opaque RGB resource through the SAME brush path as
+                        -- the render-target probe. The game's item-show material samples
+                        -- the native item target and needs no parameter writes (the FName
+                        -- surface is absent); SetBrushFromMaterial carries it here. The
+                        -- harness screensamples the panel: content in the image region
+                        -- proves the brush path presents opaque resources, isolating the
+                        -- zero-alpha raw-RT result from "UMG draws nothing".
+                        rep={schema=1}
+                        local mat=StaticFindObject('/Game/AGCMC/UIMisc/Material/MI_ItemShow_CodexMineral.MI_ItemShow_CodexMineral')
+                        rep.materialResolves=C.valid(mat)
+                        if not C.valid(mat) then
+                            rep.reason='item-show material unresolved'
+                            return rep
+                        end
+                        local panel,perr=buildDiagPanel(mat,'opaque test pattern | MI_ItemShow material brush',true)
+                        rep.panel=perr and ('error:'..perr) or 'ok'
+                        if panel then
+                            rep.brushProbe=panel.probe
+                        end
+                        return rep
+                    end)
+                    report=ok and rep or {error=tostring(rep)}
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
+                elseif sequence and verb=='cubeab' then
+                    assert(type(licence)=='number','Cube A/B proof requires workshop')
+                    lastCommand=line
+                    local name='ui-preview-'..sequence..'.json'
+                    local report
+                    local phase=(tonumber(sequence)==790) and 'a' or 'b'
+                    local ok,rep=pcall(function()
+                        -- P1: prove cube visibility through controlled mesh-present vs
+                        -- mesh-absent captures. Phase A renders WITHOUT this verb's
+                        -- cubes and exports the baseline (verb 750's test mesh may
+                        -- already sit in the scene; it cancels in the A/B delta);
+                        -- phase B re-renders after the harness settle window with
+                        -- cubes spawned around the anchor (rotation is opaque on this
+                        -- build, so cardinal offsets cover every azimuth). The harness
+                        -- diffs cube-absent.png against cube-present.png: a real delta
+                        -- proves the cubes rendered; nothing here claims gemstone pixels.
+                        teardownDiag()
+                        local P=require('ale_preview').default()
+                        assert(P.status().hostAttached,'cube A/B host not attached')
+                        local H=P.host()
+                        rep={schema=1,phase=phase}
+                        if phase=='a' then
+                            local minerals=(R.catalogue() or {}).minerals or {}
+                            local first=minerals[1]
+                            local gem=first and (first.MineralName or first.name or first.id)
+                            assert(P.claim('ci-diag','ci://cube-ab',{gem=gem})==true,'cube A/B claim failed')
+                            local c=P.render3d('ci-diag')
+                            rep.rendered=c.hostRendered
+                            local slot,derr=diagSlot(P,H,'ci-diag')
+                            if not slot then rep.degraded=derr; return rep end
+                            rep.baselineExport=exportRenderTarget(slot.renderTarget,'cube-absent')
+                            -- Spawn the test cubes around the capture anchor. K2 placement
+                            -- with read-back: spawn transforms are only loosely honoured.
+                            rep.cubes=C.array()
+                            cubeHandles={}
+                            local w=nil
+                            do
+                                local pc0=C.try(function() return helper.GetPlayerController() end)
+                                if C.valid(pc0) then w=C.try(function() return pc0:GetWorld() end) end
+                                if not C.valid(w) then
+                                    local helpers=UEHelpers
+                                    if type(helpers)~='table' and type(require)=='function' then
+                                        local h2=pcall(require,'UEHelpers'); if h2 and type(h2)=='table' then helpers=h2 end
+                                    end
+                                    if type(helpers)=='table' and type(helpers.GetWorld)=='function' then
+                                        w=C.try(helpers.GetWorld)
+                                    end
+                                end
+                            end
+                            if not C.valid(w) then
+                                rep.cubeError='no-world'
+                            else
+                                local cls=StaticFindObject('/Script/Engine.StaticMeshActor')
+                                local mesh=StaticFindObject('/Game/AGCMC/OreAndGem/Meshes/Cuts/SM_Cut_RoundBrilliant.SM_Cut_RoundBrilliant')
+                                rep.cubeClass=C.valid(cls) and 'valid' or 'unresolved'
+                                rep.cubeAsset=C.valid(mesh) and 'valid' or 'unresolved'
+                                if not C.valid(mesh) then
+                                    rep.cubeError='mesh-unresolved'
+                                    return rep
+                                end
+                                -- Fair-geometry placement. Two anchored designs already
+                                -- failed on geometry, not on engine behaviour: cubes at
+                                -- camera+/-64uu sit ~86 degrees off-axis (run 50955194235,
+                                -- 1.27% delta = noise), and the display-actor read-back
+                                -- returned the origin while the capture camera reads
+                                -- ~(828,602,64) (run 50957916841, 1.2%), so the specimen
+                                -- was never inside the frustum either way. The ring keeps
+                                -- the camera OUTSIDE every test mesh (front faces render,
+                                -- no back-face culling) and its angular coverage
+                                -- guarantees one lands inside any forward-facing
+                                -- 60-degree frustum whatever the yaw (nearest centre
+                                -- <=15 degrees off-axis vs 30-degree half-FOV).
+                                -- Run 50961136203: the engine Cube asset killed the game
+                                -- on its first rendered frame in phase B (no engine log
+                                -- captured; cause unrecorded). The gem cut mesh is cooked
+                                -- game content proven resolvable+bindable by verb 730's
+                                -- displaySpawn probe; ring radius 12uu keeps even a small
+                                -- gem large enough in frame to clear the 2% floor.
+                                local disp=slot.displayActors and slot.displayActors[1]
+                                local dloc=disp and disp.actor and C.try(function() return disp.actor:K2_GetActorLocation() end)
+                                rep.displayActorLoc=(dloc and dloc.X~=nil and dloc.Y~=nil and dloc.Z~=nil) and
+                                    string.format('%.0f,%.0f,%.0f',dloc.X,dloc.Y,dloc.Z) or 'unreadable'
+                                local loc=C.try(function() return slot.captureActor:K2_GetActorLocation() end)
+                                if not (loc and loc.X~=nil and loc.Y~=nil and loc.Z~=nil) then
+                                    rep.cubeError='no-camera-anchor'
+                                    return rep
+                                end
+                                rep.anchor='capture-camera-ring'
+                                local base={X=loc.X,Y=loc.Y,Z=loc.Z}
+                                local offsets=C.array()
+                                for deg=0,330,30 do
+                                    local rad=math.rad(deg)
+                                    offsets[#offsets+1]={math.floor(12*math.cos(rad)+0.5),math.floor(12*math.sin(rad)+0.5),0}
+                                end
+                                for _,off in ipairs(offsets) do
+                                    local at={X=base.X+off[1],Y=base.Y+off[2],Z=base.Z+off[3]}
+                                    local sok,actor=pcall(function() return w:SpawnActor(cls,at,{Pitch=0,Yaw=0,Roll=0}) end)
+                                    local row={offset=off[1]..','..off[2]..','..off[3],
+                                        spawned=(sok and C.valid(actor)) and 'ok' or ('failed:'..tostring(actor))}
+                                    if sok and C.valid(actor) then
+                                        cubeHandles[#cubeHandles+1]=actor
+                                        local comp=actor.StaticMeshComponent
+                                        row.component=C.valid(comp) and 'valid' or 'nil'
+                                        if C.valid(comp) and C.valid(mesh) then
+                                            pcall(function() comp:SetStaticMesh(mesh) end)
+                                            if not C.try(function() return comp:GetStaticMesh() end) then
+                                                pcall(function() comp.StaticMesh=mesh end)
+                                            end
+                                            row.meshReadback=(function()
+                                                local m=C.try(function() return comp:GetStaticMesh() end)
+                                                    or C.try(function() return comp.StaticMesh end)
+                                                return (C.valid(m) and 'object') or 'nil'
+                                            end)()
+                                            pcall(function() actor:K2_SetActorLocation(at,false) end)
+                                            local rb=C.try(function() return actor:K2_GetActorLocation() end)
+                                            row.placement=(rb and math.abs((rb.X or 0)-at.X)<1) and 'k2-readback' or 'unplaced'
+                                            row.loc=(rb and string.format('%.0f,%.0f,%.0f',rb.X or 0,rb.Y or 0,rb.Z or 0)) or 'nil'
+                                        end
+                                    end
+                                    rep.cubes[#rep.cubes+1]=row
+                                end
+                            end
+                            return rep
+                        else
+                            local slot,derr=diagSlot(P,H,'ci-diag')
+                            if not slot then rep.degraded=derr; return rep end
+                            -- The settle window elapsed between the two commands: freshly
+                            -- spawned cube components have registered by now.
+                            local c=P.render3d('ci-diag')
+                            rep.rendered=c.hostRendered
+                            rep.presentExport=exportRenderTarget(slot.renderTarget,'cube-present')
+                            -- Hide the cubes again: they stay destroy-inert in the world,
+                            -- but must not pollute later verbs' captures. Best effort,
+                            -- recorded per actor with its read-back.
+                            rep.cubeHide=C.array()
+                            for _,actor in ipairs(cubeHandles or {}) do
+                                local row={}
+                                diagProbe(row,'setHidden',function()
+                                    actor:SetActorHiddenInGame(true)
+                                    return 'called'
+                                end)
+                                diagProbe(row,'readback',function()
+                                    local v=actor.bHidden
+                                    return (v~=nil) and tostring(v) or 'unexposed'
+                                end)
+                                rep.cubeHide[#rep.cubeHide+1]=row
+                            end
+                            P.release('ci-diag')
+                            return rep
+                        end
+                    end)
+                    report=ok and rep or {error=tostring(rep)}
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
+                elseif sequence and verb=='capturesource' then
+                    assert(type(licence)=='number','Capture-source probe requires workshop')
+                    lastCommand=line
+                    local name='ui-preview-'..sequence..'.json'
+                    local report
+                    local ok,rep=pcall(function()
+                        -- P0: alternative capture-source resolution routes on a fresh
+                        -- claim, plus alpha interpretation of the game's OWN native
+                        -- producer target (exported read-only; never bound into any
+                        -- display path). The harness measures both targets' alpha
+                        -- channels: if the native target also exports uniform zero
+                        -- alpha yet displays in-game through its material path, the
+                        -- zero-alpha RT alone cannot explain the flat brush region.
+                        teardownDiag()
+                        local P=require('ale_preview').default()
+                        assert(P.status().hostAttached,'capture-source host not attached')
+                        local H=P.host()
+                        local minerals=(R.catalogue() or {}).minerals or {}
+                        local first=minerals[1]
+                        local gem=first and (first.MineralName or first.name or first.id)
+                        assert(P.claim('ci-diag','ci://capture-source',{gem=gem})==true,'capture-source claim failed')
+                        local c=P.render3d('ci-diag')
+                        rep={schema=1,gem=gem,rendered=c.hostRendered}
+                        local slot,derr=diagSlot(P,H,'ci-diag')
+                        if not slot then rep.degraded=derr; return rep end
+                        rep.routes={}
+                        diagProbe(rep.routes,'ownedProperty',function()
+                            local v=slot.captureActor.SceneCaptureComponent2D
+                            return C.valid(v) and 'valid' or 'nil'
+                        end)
+                        diagProbe(rep.routes,'getComponentByClass',function()
+                            local cls=StaticFindObject('/Script/Engine.SceneCaptureComponent2D')
+                            local v=slot.captureActor:GetComponentByClass(cls)
+                            return C.valid(v) and 'valid' or 'nil'
+                        end)
+                        diagProbe(rep.routes,'staticFindObjectName',function()
+                            local nm=slot.capture and slot.capture:GetFullName()
+                            local v=nm and StaticFindObject(nm)
+                            return C.valid(v) and 'valid' or 'invalid'
+                        end)
+                        -- Proof that a resolved route actually captures: render through
+                        -- the owned component and export what it saw.
+                        diagProbe(rep,'proofExport',function()
+                            slot.capture:CaptureScene()
+                            return exportRenderTarget(slot.renderTarget,'capture-source-proof')
+                        end)
+                        -- The game's native producer target: identity + read-only export.
+                        local rt=StaticFindObject('/Game/AGCMC/UIMisc/Material/RT_ShowItem.RT_ShowItem')
+                        if C.valid(rt) then
+                            rep.nativeTarget={}
+                            diagProbe(rep.nativeTarget,'name',function() return rt:GetFullName() end)
+                            diagProbe(rep.nativeTarget,'size',function()
+                                return (rt:Blueprint_GetSizeX() or 0)..'x'..(rt:Blueprint_GetSizeY() or 0)
+                            end)
+                            diagProbe(rep.nativeTarget,'export',function()
+                                return exportRenderTarget(rt,'rt-showitem')
+                            end)
+                        else
+                            rep.nativeTarget='unresolved'
+                        end
+                        P.release('ci-diag')
+                        return rep
+                    end)
+                    report=ok and rep or {error=tostring(rep)}
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
+                elseif sequence and verb=='componentiso' then
+                    assert(type(licence)=='number','Component isolation probe requires workshop')
+                    lastCommand=line
+                    local name='ui-preview-'..sequence..'.json'
+                    local report
+                    local ok,rep=pcall(function()
+                        -- P1: component-level scene-isolation candidates. Hide every
+                        -- display actor of the rig, re-render and export (a delta vs the
+                        -- visible export proves the surface reaches the capture); probe
+                        -- the component visibility surfaces with read-backs; restore
+                        -- visibility. A world-wide hide sweep is deliberately not
+                        -- attempted: an interrupted sweep would leave level geometry
+                        -- hidden for every later gate.
+                        teardownDiag()
+                        local P=require('ale_preview').default()
+                        assert(P.status().hostAttached,'component-isolation host not attached')
+                        local H=P.host()
+                        local minerals=(R.catalogue() or {}).minerals or {}
+                        local first=minerals[1]
+                        local gem=first and (first.MineralName or first.name or first.id)
+                        assert(P.claim('ci-diag','ci://component-iso',{gem=gem})==true,'component-iso claim failed')
+                        local c=P.render3d('ci-diag')
+                        rep={schema=1,gem=gem,rendered=c.hostRendered}
+                        local slot,derr=diagSlot(P,H,'ci-diag')
+                        if not slot then rep.degraded=derr; return rep end
+                        rep.baselineExport=exportRenderTarget(slot.renderTarget,'component-iso-visible')
+                        local actors=slot.displayActors or {}
+                        rep.displayCount=#actors
+                        rep.surfaces=C.array()
+                        local hidden=0
+                        for _,entry in ipairs(actors) do
+                            local row={name=C.try(function() return entry.actor:GetFullName() end) or 'nil'}
+                            diagProbe(row,'setActorHiddenInGame',function()
+                                entry.actor:SetActorHiddenInGame(true)
+                                return 'called'
+                            end)
+                            diagProbe(row,'bHiddenReadback',function()
+                                local v=entry.actor.bHidden
+                                return (v~=nil) and tostring(v) or 'unexposed'
+                            end)
+                            if row.bHiddenReadback=='true' then hidden=hidden+1 end
+                            diagProbe(row,'componentSetVisibility',function()
+                                local comp=entry.component
+                                if not comp then return 'nil-component' end
+                                comp:SetVisibility(false)
+                                return 'called'
+                            end)
+                            diagProbe(row,'componentVisibleReadback',function()
+                                local comp=entry.component
+                                if not comp then return 'nil-component' end
+                                local fn=C.try(function() return comp:IsVisibleComponent() end)
+                                if fn~=nil then return 'IsVisibleComponent:'..tostring(fn) end
+                                local prop=C.try(function() return comp.bVisible end)
+                                return (prop~=nil) and ('bVisible:'..tostring(prop)) or 'unexposed'
+                            end)
+                            rep.surfaces[#rep.surfaces+1]=row
+                        end
+                        pcall(function() slot.capture:CaptureScene() end)
+                        rep.hiddenExport=exportRenderTarget(slot.renderTarget,'component-iso-hidden')
+                        -- Restore visibility so later verbs see the rig as shipped.
+                        for _,entry in ipairs(actors) do
+                            pcall(function() entry.actor:SetActorHiddenInGame(false) end)
+                            pcall(function() if entry.component then entry.component:SetVisibility(true) end end)
+                        end
+                        rep.hiddenCount=hidden
+                        P.release('ci-diag')
+                        return rep
+                    end)
+                    report=ok and rep or {error=tostring(rep)}
+                    local file=assert(io.open(ciOut..'/'..name,'wb'))
+                    file:write(C.json(report));file:close()
+                    note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)
+                elseif sequence and verb=='cyclebound' then
+                    assert(type(licence)=='number','Cycle-bound proof requires workshop')
+                    lastCommand=line
+                    local name='ui-preview-'..sequence..'.json'
+                    local report
+                    local ok,rep=pcall(function()
+                        -- P1: 100 consecutive claim/render/release cycles under pooling
+                        -- on. Per-cycle spawn cost and cumulative world growth are
+                        -- recorded SEPARATELY: engine destroy is inert on this build, so
+                        -- a bounded per-cycle spawn does not imply bounded cumulative
+                        -- actor usage; the transient delta curve is the evidence.
+                        teardownDiag()
+                        local minerals=(R.catalogue() or {}).minerals or {}
+                        local P0=require('ale_preview').default()
+                        local pool0=((P0.host() and P0.host().stats()) or {}).pooled or 0
+                        local transientAtStart=transientModActors()
+                        local cycles=C.array()
+                        local lastH=nil
+                        for i=1,100 do
+                            local P=require('ale_preview').default()
+                            assert(P.status().hostAttached,'cycle-bound host attach failed cycle '..i)
+                            local H=P.host()
+                            local sp0=H.stats().rigSpawns
+                            local t0=transientModActors()
+                            local row=minerals[((i-1)%math.max(#minerals,1))+1]
+                            local gem=row and (row.MineralName or row.name or row.id)
+                            assert(P.claim('ci-bound','ci://cycle-bound-'..i,{gem=gem})==true,'cycle '..i..' claim failed')
+                            local c=P.render3d('ci-bound')
+                            -- Stats come from the host instance captured before reset():
+                            -- reset detaches the default() host (same pattern as 760).
+                            local rel=P.reset()
+                            local st=H.stats()
+                            lastH=H
+                            cycles[i]={spawnDelta=(st.rigSpawns or 0)-sp0,
+                                transientDelta=transientModActors()-t0,
+                                pooledFinal=st.pooled,liveFinal=st.live,
+                                rendered=c.hostRendered,releaseErrors=(rel and rel.errors) or {}}
+                        end
+                        return {schema=1,cycles=cycles,poolAtStart=pool0,
+                            transientAtStart=transientAtStart,
+                            transientAfter=transientModActors(),
+                            liveFinal=(lastH and lastH.stats() or {}).live}
+                    end)
+                    report=ok and rep or {error=tostring(rep)}
                     local file=assert(io.open(ciOut..'/'..name,'wb'))
                     file:write(C.json(report));file:close()
                     note((ok and 'COMMAND_OK ' or 'COMMAND_ERROR ')..line)

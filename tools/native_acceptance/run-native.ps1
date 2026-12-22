@@ -809,10 +809,10 @@ public static class ALEWin {
         if($closed.closed -ne $true){throw "Temporary preview cleanup failed: $($closed.error)"}
         Pass 'Temporary item-preview UI removed'
     }
-    function Invoke-PreviewCommand([int]$number,[string]$verb) {
+    function Invoke-PreviewCommand([int]$number,[string]$verb,[int]$waitSeconds=150) {
         $line="$number $verb"
         Write-Command $line
-        Wait-State "Phase 1B $line" {param($s,$want) $s.command -eq $want} 150 @($line) | Out-Null
+        Wait-State "Phase 1B $line" {param($s,$want) $s.command -eq $want} $waitSeconds @($line) | Out-Null
         $data=Get-Content -LiteralPath (Join-Path $out "ui-preview-$number.json") -Raw | ConvertFrom-Json -Depth 100
         if($null -eq $data){throw "Preview report $number missing or empty"}
         if($data.error){throw $data.error}
@@ -842,6 +842,38 @@ public static class ALEWin {
         }}
         if($total -eq 0){return 0.0}
         return [Math]::Round($hit/$total,3)
+    }
+    # Alpha-channel measurement for render-target exports: distinct alpha values
+    # and the fraction of fully transparent pixels. The Phase 1D exports measured
+    # a uniform zero alpha across all pixels; this records whether any later
+    # probe moved it. Missing file yields $null (recorded, never thrown).
+    function Measure-RtAlpha([string]$name) {
+        $p=Join-Path $out $name
+        if(!(Test-Path -LiteralPath $p)){return $null}
+        # Game-written exports are untrusted bytes: an undecodable file is
+        # evidence (run 50955194235: the native RT_ShowItem export is not a
+        # PNG), never a crashed gate.
+        try { $bmp=[Drawing.Bitmap]::new($p) } catch {
+            Write-Warning "Export $name is not a decodable image: $($_.Exception.Message)"
+            return $null
+        }
+        try {
+            $alphas=[Collections.Generic.HashSet[int]]::new()
+            $zero=0;$total=0
+            for($x=0;$x -lt $bmp.Width;$x+=4){for($y=0;$y -lt $bmp.Height;$y+=4){
+                $total++
+                $a=$bmp.GetPixel($x,$y).A
+                [void]$alphas.Add($a)
+                if($a -eq 0){$zero++}
+            }}
+            if($total -eq 0){return $null}
+            [ordered]@{distinct=$alphas.Count;zeroFraction=[Math]::Round($zero/$total,4)}
+        } finally {$bmp.Dispose()}
+    }
+    # Diagnostic screen samples are evidence, not gates: a non-composited panel
+    # warns and returns null instead of killing the acceptance run.
+    function Try-CapturePreview([string]$name) {
+        try { return CapturePreview $name } catch { Write-Warning "Diagnostic capture $($name): $($_.Exception.Message)"; return $null }
     }
     # Screenshot synchronisation: retry until the render-target image region
     # actually shows content (>= 8 distinct sampled colors) AND the panel frame
@@ -987,11 +1019,89 @@ public static class ALEWin {
         throw "Phase B material read-back missing and no probe reason recorded"
     }
     Write-Host "Preview shot B: specimen=$($shotsB.specimen.gem) retained=$($shotsB.retained) geometry=$($gb.mesh)+$($gb.material) box=$($gb.displayBox) at=$($gb.ownerLoc) light=$($gb.light) rtExport=$($shotsB.rtExport)"
+    # Phase 1D items 1-3: capture isolation evidence (known opaque test mesh,
+    # camera surfaces, show-only list). Evidence only; recorded reasons travel
+    # in ui-preview-750.json and Invoke-PreviewCommand throws on its error field.
+    $iso=Invoke-PreviewCommand 750 'captureisolation'
+    Write-Host "Capture isolation: rendered=$($iso.rendered) isolated=$($iso.isolated) export=$($iso.isolationExport) testMesh=$($iso.testMesh.spawned)/$($iso.testMesh.materialSurface)/$($iso.testMesh.readback)"
     $rcA=CapturePreview 'preview-native-a'
     Write-Host "Preview shot A captured with $($rcA.region) region colors, panel=$($rcA.panel)"
     $rcB=CapturePreview 'preview-native-b'
     Write-Host "Preview shot B captured with $($rcB.region) region colors, panel=$($rcB.panel)"
     Set-Verdict umgPresentation $(if($rcA.panel -ge 0.9 -and $rcB.panel -ge 0.9){'panel-composited'}else{'not-composited'})
+    # Phase 1E diagnostics (P0/P1): opaque-alpha forcing + UMG presentation,
+    # known-opaque resource through the same brush, cube mesh-present vs
+    # mesh-absent captures, alternative capture sources + native-target alpha
+    # interpretation, component-level isolation; the 100-cycle accumulation
+    # bound (verb 820) runs after the gates below. Evidence steps: report errors
+    # throw via Invoke-PreviewCommand; screen samples warn instead of gating.
+    # Every diagnostic releases its own slot, so the cleanup gate still sees
+    # zero live slots.
+    $alpha=Invoke-PreviewCommand 770 'opaquealpha'
+    Write-Host "Opaque alpha: rendered=$($alpha.rendered) panel=$($alpha.panel) export=$($alpha.export) clearColorWrite=$($alpha.forcing.clearColorWrite) setClearColor=$($alpha.forcing.setClearColor) format=$($alpha.forcing.format) widgetAlpha=$($alpha.widgetAlpha)"
+    $rcAlpha=Try-CapturePreview 'preview-alpha-panel'
+    $alphaRt=Measure-RtAlpha 'preview-rt-alpha.png'
+    if($rcAlpha){Write-Host "Opaque alpha panel: region=$($rcAlpha.region) panel=$($rcAlpha.panel)"}
+    if($alphaRt){Write-Host "RT alpha after forcing: distinct=$($alphaRt.distinct) zeroFraction=$($alphaRt.zeroFraction)"}
+    Set-Verdict umgPresentationForced $(if(!$alphaRt){'no-export'}elseif($alphaRt.zeroFraction -lt 1.0){'alpha-changed'}else{'alpha-unmoved'})
+    $pattern=Invoke-PreviewCommand 780 'testpattern'
+    Write-Host "Test pattern: resolves=$($pattern.materialResolves) panel=$($pattern.panel) brush=$($pattern.brushProbe.brush) readback=$($pattern.brushProbe.readback.resourceObject)/$($pattern.brushProbe.readback.material)"
+    $rcPattern=Try-CapturePreview 'preview-testpattern'
+    if($rcPattern){Write-Host "Test pattern panel: region=$($rcPattern.region) panel=$($rcPattern.panel)"}
+    Set-Verdict testPatternPresentation $(if($rcPattern -and $rcPattern.region -ge 8){'presents-content'}elseif($rcPattern){'flat-region'}else{'not-captured'})
+    $cubeA=Invoke-PreviewCommand 790 'cubeab'
+    Write-Host "Cube A/B phase A: rendered=$($cubeA.rendered) baseline=$($cubeA.baselineExport) cubes=$(($cubeA.cubes | ForEach-Object {$_.spawned}) -join ',')"
+    # Settle window: freshly spawned cube components register a frame late; the
+    # re-render in phase B must see them.
+    Start-Sleep -Seconds 3
+    $cubeB=Invoke-PreviewCommand 791 'cubeab'
+    Write-Host "Cube A/B phase B: rendered=$($cubeB.rendered) present=$($cubeB.presentExport) hide=$(($cubeB.cubeHide | ForEach-Object {$_.readback}) -join ',')"
+    $cubeAbsentPath=Join-Path $out 'cube-absent.png'
+    $cubePresentPath=Join-Path $out 'cube-present.png'
+    if((Test-Path -LiteralPath $cubeAbsentPath) -and (Test-Path -LiteralPath $cubePresentPath)){
+        $cubeAbsent=$null;$cubePresent=$null
+        try{
+            $cubeAbsent=[Drawing.Bitmap]::new($cubeAbsentPath)
+            $cubePresent=[Drawing.Bitmap]::new($cubePresentPath)
+            $cubeDiff=0;$cubeSampled=0
+            for($x=0;$x -lt $cubeAbsent.Width;$x+=4){for($y=0;$y -lt $cubeAbsent.Height;$y+=4){
+                $cubeSampled++
+                if($cubeAbsent.GetPixel($x,$y).ToArgb() -ne $cubePresent.GetPixel($x,$y).ToArgb()){$cubeDiff++}
+            }}
+            $cubeFraction=$cubeDiff/$cubeSampled
+            Set-Verdict cubeVisibility $(if($cubeFraction -ge 0.02){'proven-delta'}else{'unproven'})
+            Write-Host "Cube A/B: $cubeDiff/$cubeSampled pixels differ ($([Math]::Round($cubeFraction*100,2))%)"
+        } catch {
+            Write-Warning "Cube A/B exports not decodable ($($_.Exception.Message)); mesh visibility unproven"
+        } finally {if($cubeAbsent){$cubeAbsent.Dispose()};if($cubePresent){$cubePresent.Dispose()}}
+    } else {
+        Write-Warning 'Cube A/B exports missing; mesh visibility unproven'
+    }
+    $src=Invoke-PreviewCommand 800 'capturesource'
+    Write-Host "Capture sources: ownedProperty=$($src.routes.ownedProperty) getComponentByClass=$($src.routes.getComponentByClass) staticFindObjectName=$($src.routes.staticFindObjectName) proof=$($src.proofExport)"
+    $nativeAlpha=Measure-RtAlpha 'rt-showitem.png'
+    if($nativeAlpha){Write-Host "Native target alpha: distinct=$($nativeAlpha.distinct) zeroFraction=$($nativeAlpha.zeroFraction)"}
+    if($src.nativeTarget.name){Write-Host "Native producer: $($src.nativeTarget.name) size=$($src.nativeTarget.size) export=$($src.nativeTarget.export)"}
+    $iso=Invoke-PreviewCommand 810 'componentiso'
+    Write-Host "Component isolation: displays=$($iso.displayCount) hiddenReadback=$($iso.hiddenCount) baseline=$($iso.baselineExport) hidden=$($iso.hiddenExport)"
+    foreach($srow in @($iso.surfaces)){Write-Host "  surface hide=$($srow.setActorHiddenInGame)/$($srow.bHiddenReadback) visibility=$($srow.componentSetVisibility)/$($srow.componentVisibleReadback)"}
+    $isoVisiblePath=Join-Path $out 'component-iso-visible.png'
+    $isoHiddenPath=Join-Path $out 'component-iso-hidden.png'
+    if((Test-Path -LiteralPath $isoVisiblePath) -and (Test-Path -LiteralPath $isoHiddenPath)){
+        $isoA=$null;$isoB=$null
+        try{
+            $isoA=[Drawing.Bitmap]::new($isoVisiblePath)
+            $isoB=[Drawing.Bitmap]::new($isoHiddenPath)
+            $isoDiff=0;$isoSampled=0
+            for($x=0;$x -lt $isoA.Width;$x+=4){for($y=0;$y -lt $isoA.Height;$y+=4){
+                $isoSampled++
+                if($isoA.GetPixel($x,$y).ToArgb() -ne $isoB.GetPixel($x,$y).ToArgb()){$isoDiff++}
+            }}
+            Write-Host "Component isolation delta: $isoDiff/$isoSampled pixels differ ($([Math]::Round($isoDiff/$isoSampled*100,2))%)"
+        } catch {
+            Write-Warning "Component isolation exports not decodable ($($_.Exception.Message))"
+        } finally {if($isoA){$isoA.Dispose()};if($isoB){$isoB.Dispose()}}
+    }
     $shotsClose=Invoke-PreviewCommand 732 'previewshots'
     if($shotsClose.phase -ne 'cleanup' -or $shotsClose.slots -ne 0){throw "Preview shot cleanup failed: $($shotsClose | ConvertTo-Json -Compress -Depth 6)"}
     # Native cleanup evidence: host slots freed and every owned actor destroy
@@ -1138,6 +1248,42 @@ public static class ALEWin {
             Write-Warning "Pooling disabled by config: cycle 2 spawned $($c2.rigSpawnsSpawned) rig actors (expected with pooling off); spawnLog=$($c2.spawnLog | ConvertTo-Json -Compress -Depth 3)"
         }
     }
+    # Phase 1D item 5: repeated capture respawns must stay bounded at exactly one
+    # capture actor per claim cycle, and every cycle must end with zero live slots.
+    $bound=Invoke-PreviewCommand 760 'respawnbound'
+    $i=0
+    foreach($cy in $bound.cycles){
+        $i++
+        # The pool adopts rigs by slot name, so this verb's first claim always
+        # pays the cold full-rig spawn (14 actors); every pooled claim after it
+        # respawns exactly one capture. poolAtStart travels as evidence only.
+        $maxSpawn=if($i -eq 1){14}else{1}
+        if($cy.spawnDelta -gt $maxSpawn){throw "Respawn bound violated: cycle $($i) spawned $($cy.spawnDelta) rig actors (bound $maxSpawn with pool-at-start $($bound.poolAtStart)); cycles=$(($bound.cycles | ConvertTo-Json -Compress -Depth 4))"}
+        if($cy.liveFinal -ne 0){throw "Respawn bound violated: cycle ended with $($cy.liveFinal) live slots"}
+    }
+    Write-Host "Respawn bound: pool-at-start=$($bound.poolAtStart); cycles $(($bound.cycles | ForEach-Object {$_.spawnDelta}) -join ',') spawns, live=0; transient deltas $(($bound.cycles | ForEach-Object {$_.transientDelta}) -join ',')"
+    # Phase 1E P1: 100 consecutive claim/render/release cycles under pooling on.
+    # Per-cycle spawn cost and cumulative world growth are reported SEPARATELY:
+    # engine destroy stays inert on this build, so a bounded per-cycle spawn does
+    # not imply bounded cumulative actor usage — the transient curve is the
+    # evidence for whichever conclusion the run supports. Wait budget: run
+    # 50937070450 measured ~9s/cycle (verb 760: 3 cycles < 28s incl. two full
+    # world scans each), so 100 cycles need ~15min; 1800s leaves headroom.
+    $cb=Invoke-PreviewCommand 820 'cyclebound' 1800
+    $cbCumulative=0;$cbMaxSpawn=0
+    $ci=0
+    foreach($cy in @($cb.cycles)){
+        $ci++
+        # Documented partial-adoption respawns: one capture per pooled claim, plus
+        # at most the specimen light when an adopted rig lacks one (+1 more). The
+        # first cycle may pay a cold full-rig spawn if no matching rig is pooled.
+        $maxSpawn=if($ci -eq 1){14}else{3}
+        if($cy.spawnDelta -gt $maxSpawn){throw "Cycle bound violated: cycle $($ci) spawned $($cy.spawnDelta) rig actors (bound $maxSpawn); see ui-preview-820.json"}
+        if($cy.liveFinal -ne 0){throw "Cycle bound violated: cycle ended with $($cy.liveFinal) live slots"}
+        $cbCumulative+=$cy.transientDelta
+        if($cy.spawnDelta -gt $cbMaxSpawn){$cbMaxSpawn=$cy.spawnDelta}
+    }
+    Write-Host "Cycle bound: pool-at-start=$($cb.poolAtStart); max per-cycle spawn=$cbMaxSpawn; cumulative transient growth=$cbCumulative over $(@($cb.cycles).Count) cycles (transient $($cb.transientAtStart)->$($cb.transientAfter)); live=$($cb.liveFinal)"
 } catch {
     Write-Warning $_.Exception.Message
     if ($script:gameProcess) { try { Shot 'failure' } catch { Write-Warning "Failure screenshot unavailable: $_" } }
