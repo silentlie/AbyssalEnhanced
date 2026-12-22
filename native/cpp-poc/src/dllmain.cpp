@@ -40,6 +40,9 @@
 
 #include <DynamicOutput/Output.hpp>
 #include <Mod/CppUserModBase.hpp>
+// Complete Lua type required for method calls (execute_string/register_function/get);
+// CppUserModBase.hpp only forward-declares it (C2027 build evidence).
+#include <LuaMadeSimple/LuaMadeSimple.hpp>
 #include <Unreal/UObjectGlobals.hpp>
 #include <Unreal/UObject.hpp>
 // Verified against the UEPseudo tree at the v4.0.0 pin (deps/first/Unreal @ 6f8683f,
@@ -95,8 +98,12 @@ namespace AleMods
     // non-authoritative secondary evidence. No ForEachUObject-style world scans:
     // harness evidence says they crash the F1 native viewport on this build.
     static int NetworkActorCountSecondary() {
-        if (!g_state.world) return -1;
-        return static_cast<int>(g_state.world->GetNetworkActorsBase().Num());
+        // C2248 build evidence: GetNetworkActorsBase is a PRIVATE member of the
+        // generated UWorld wrapper — inaccessible from mod code. Per directive
+        // section 4 this measurement is recorded as unavailable (-1), never
+        // fabricated; the mod-owned live counter carries the verdict.
+        (void)g_state.world;
+        return -1;
     }
 
     // Queue the next game-thread step. Re-entrant queuing from inside a tick callback
@@ -118,7 +125,7 @@ namespace AleMods
         bool begin = actor->HasAnyFlags(RF_BeginDestroyed);
         bool finish = actor->HasAnyFlags(RF_FinishDestroyed);
         Output::send<LogLevel::Warning>(STR("[AleNativePoc]: readback({}) — beginDestroyed={} finishDestroyed={} (isValid surface absent from pseudo headers)\n"),
-            FString(when), begin ? STR("true") : STR("false"), finish ? STR("true") : STR("false"));
+            when, begin ? STR("true") : STR("false"), finish ? STR("true") : STR("false"));
     }
 
     // World bootstrap via the production-proven UEHelpers route (UEHelpers.lua:96:
@@ -128,7 +135,15 @@ namespace AleMods
     // StaticFindObject so no stale proxy is held across steps. 'OK:'/'ERR:' payload
     // prefixes separate outcomes without heuristics.
     static int ReportWorld(const LuaMadeSimple::Lua& lua) {
-        auto payload = lua.get<std::string>(1);
+        // Canonical registered-callback argument read — evidence: UE4SS's own
+        // LuaLibrary.cpp LoadExport (stack-position based; the single argument sits
+        // at the top of the stack when the callback fires; no indexed get<T>).
+        if (!lua.is_string()) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world bootstrap FAILED — payload is not a string (reason recorded)\n"));
+            g_state.dormant = true;
+            return 0;
+        }
+        const std::string payload(lua.get_string()); // copy: the view borrows stack memory
         if (payload.rfind("OK:", 0) == 0) {
             std::wstring wname(payload.begin() + 3, payload.end()); // world paths are ASCII
             auto world = UObjectGlobals::StaticFindObject<UWorld*>(nullptr, nullptr, wname.c_str());
@@ -138,9 +153,12 @@ namespace AleMods
                 Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world bootstrapped via UEHelpers route: {}\n"), world->GetFullName());
                 return 0;
             }
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world bootstrap FAILED — StaticFindObject returned null for {} (reason recorded)\n"), FString(wname.c_str()));
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world bootstrap FAILED — StaticFindObject returned null for {} (reason recorded)\n"), wname);
         } else {
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world bootstrap FAILED — reason recorded: {}\n"), FString(payload.c_str()));
+            // Evidence: FString.hpp:35 takes const TCHAR* (wchar on Windows); payload is a
+            // narrow std::string — ASCII-only reason strings convert to wide first.
+            const std::wstring wreason(payload.begin(), payload.end());
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world bootstrap FAILED — reason recorded: {}\n"), wreason);
         }
         g_state.dormant = true;
         return 0;
