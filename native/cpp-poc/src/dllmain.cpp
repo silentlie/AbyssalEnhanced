@@ -20,9 +20,11 @@
 //       independently verify removal by name re-resolution.
 //   E3  Progressive lifecycle stress: cumulative 1 / 10 / 100 cycles with a
 //       never-destroyed CONTROL actor calibrating the name resolver at each gate.
-//   E4  Production-equivalent SceneCapture2D: gated on generic success (separate
-//       experiment; not exercised here because generic destruction is adjudicated
-//       first). Generic AActor success alone does not resolve issue #47.
+//   E4  Production-equivalent SceneCapture2D lifecycle (phases 10-12): runs only after
+//       E3's generic adjudication returns PASS-ZERO-ORPHAN (§5 gate). The rig mirrors
+//       ale_preview_host.lua's production call shapes (capture actor class, RT creation,
+//       component order, TextureTarget binding) so the destroyed configuration is the one
+//       issue #47 accumulates. Generic AActor success alone does not resolve issue #47.
 //
 // Game-thread architecture (VERIFIED from UE4SS source, not guessed):
 //   - on_update fires from UE4SS's event-loop thread (UE4SSProgram.cpp process_events,
@@ -102,6 +104,11 @@ namespace AleMods
     constexpr int kCycleCount = 100;
     // Cumulative stage boundaries for §5 E3 progressive stress (1, then 10, then 100).
     constexpr int kStageTargets[3] = { 1, 10, 100 };
+    // §5 E4 production-equivalent capture stress: same cumulative boundaries. Capture
+    // records use stage >= kCaptureStageBase, so TallyUpTo(target <= 100) never mixes
+    // them into the generic tallies and the two experiments adjudicate independently.
+    constexpr int kCaptureTargets[3] = { 1, 10, 100 };
+    constexpr int kCaptureStageBase = 1000;
 
     // File-scope state: LuaFunction is a raw function pointer (no captures allowed).
     struct PoCState {
@@ -122,6 +129,8 @@ namespace AleMods
         int pendingRecordIdx = -1;                   // record index spawned in the current cycle
         bool pendingStageVerify = false;             // settle elapsed; verify this stage next
         int cyclePhase = 0;                          // 0=spawn-wait, 1=destroy-wait
+        int captureDone = 0;                         // §5 E4 capture cycles spawned+requested so far
+        int captureStage = 0;                        // index into kCaptureTargets (E4 escalation)
     };
     static PoCState g_state;
 
@@ -433,6 +442,208 @@ namespace AleMods
         ArmNextStep(kCycleSettleFrames);
     }
 
+    // ---- §5 E4: production-equivalent SceneCapture2D lifecycle -------------------------
+    // Gate (§5): entered only from case 9 after E3's generic adjudication returned
+    // PASS-ZERO-ORPHAN. The rig mirrors ale_preview_host.lua's production call shapes
+    // verbatim (StaticFindObject class resolution with raw-path fallback,
+    // world:SpawnActor(cls, vantage, rotation), the seven-argument CreateRenderTarget2D,
+    // owned-property -> GetComponentByClass -> AddComponentByClass component order, and
+    // the TextureTarget binding) so what is destroyed is the configuration issue #47
+    // accumulates, not a generic stand-in. Every engine call inside the snippet is
+    // pcall-wrapped; reasons travel in the payload instead of guesses (§1 culture).
+
+    // Build the capture-rig snippet for cycle `cycleIdx`. ASCII-only (execute_string's
+    // narrow overload); all Lua strings use single quotes, so no C++ escapes are needed.
+    static std::string BuildCaptureSnippet(int cycleIdx) {
+        const int yaw = (cycleIdx * 37) % 360; // per-cycle facing variation (production uses per-slot angles)
+        std::string s;
+        s += "local ok, payload = pcall(function()\n";
+        s += "  local function try1(fn) local o, v, e = pcall(fn); if o then return v, e end return nil, tostring(v) end\n";
+        s += "  local function findObj(path)\n";
+        s += "    if type(StaticFindObject) ~= 'function' then return nil end\n";
+        s += "    return try1(function() return StaticFindObject(path) end)\n";
+        s += "  end\n";
+        s += "  local helpers = UEHelpers\n";
+        s += "  if type(helpers) ~= 'table' and type(require) == 'function' then helpers = require('UEHelpers') end\n";
+        s += "  if type(helpers) ~= 'table' or type(helpers.GetWorld) ~= 'function' then return 'ERR:UEHelpers.GetWorld unavailable' end\n";
+        s += "  local w = helpers.GetWorld()\n";
+        s += "  if not w then return 'ERR:GetWorld returned nil' end\n";
+        // capture actor class (production createCapture: resolve, fall back to raw path)
+        s += "  local cls = findObj('/Script/Engine.SceneCapture2D') or '/Script/Engine.SceneCapture2D'\n";
+        s += "  local vantage = { X = " + std::to_string(-512 + cycleIdx * 8) + ", Y = 0, Z = 64 }\n";
+        s += "  local actor, aerr = try1(function() return w:SpawnActor(cls, vantage, { Pitch = 0, Yaw = " + std::to_string(yaw) + ", Roll = 0 }) end)\n";
+        s += "  if not actor then return 'ERR:capture spawn failed: ' .. tostring(aerr) end\n";
+        // dedicated render target (production createTarget: seven arguments, RTF_RGBA8, mips on)
+        s += "  local lib = findObj('/Script/Engine.Default__KismetRenderingLibrary')\n";
+        s += "  if not lib and type(LoadAsset) == 'function' then lib = try1(function() return LoadAsset('/Script/Engine.Default__KismetRenderingLibrary') end) end\n";
+        s += "  local rt = nil\n";
+        s += "  if lib then rt = try1(function() return lib:CreateRenderTarget2D(w, 256, 256, 2, { R = 0, G = 0, B = 0, A = 1 }, true, false) end) end\n";
+        // component (production attachCapture order: owned property -> lookup -> add)
+        s += "  local scCls = findObj('/Script/Engine.SceneCaptureComponent2D') or '/Script/Engine.SceneCaptureComponent2D'\n";
+        s += "  local comp, source = nil, 'none'\n";
+        s += "  local owned = try1(function() return actor.SceneCaptureComponent2D end)\n";
+        s += "  if owned then comp, source = owned, 'owned' end\n";
+        s += "  if not comp then\n";
+        s += "    local looked = try1(function() return actor:GetComponentByClass(scCls) end)\n";
+        s += "    if looked then comp, source = looked, 'owned-lookup' end\n";
+        s += "  end\n";
+        s += "  if not comp then\n";
+        s += "    local added, addErr = try1(function() return actor:AddComponentByClass(scCls, false, { X = 0, Y = 0, Z = 0 }, true) end)\n";
+        s += "    if added then comp, source = added, 'added' else source = 'add-failed:' .. tostring(addErr) end\n";
+        s += "  end\n";
+        s += "  local rtStatus = 'rt-unavailable'\n";
+        s += "  if rt and comp then\n";
+        s += "    local bound = try1(function()\n";
+        s += "      comp.TextureTarget = rt\n";
+        s += "      return true\n";
+        s += "    end)\n";
+        s += "    rtStatus = bound and 'bound' or 'bind-failed'\n";
+        s += "  end\n";
+        s += "  local name = try1(function() return actor:GetFullName() end)\n";
+        s += "  if not name then return 'ERR:GetFullName failed' end\n";
+        s += "  return 'OK:' .. name .. ' comp=' .. source .. ' rt=' .. rtStatus\n";
+        s += "end)\n";
+        s += "__ale_native_poc_report_capture(ok and payload or ('ERR:snippet raised: ' .. tostring(payload)))\n";
+        return s;
+    }
+
+    // Capture report callback (synchronous, same shape as ReportWorld): parse the snippet
+    // payload, register the value record, log the proving routes. ERR => abort with the
+    // recorded reason (§1: capability gaps travel as artifacts, never silent passes).
+    static int ReportCapture(const LuaMadeSimple::Lua& lua) {
+        if (!lua.is_string()) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: capture report FAILED — payload is not a string (reason recorded)\n"));
+            AbortInconclusive(L"capture report payload is not a string");
+            return 0;
+        }
+        const std::string payload(lua.get_string()); // copy immediately: the view borrows stack memory
+        if (payload.rfind("OK:", 0) != 0) {
+            const std::wstring wreason(payload.begin(), payload.end()); // reasons are ASCII-only
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: capture rig creation FAILED — reason recorded: {}\n"), wreason);
+            AbortInconclusive(L"capture rig creation failed (reason recorded above)");
+            return 0;
+        }
+        // OK:<fullname> comp=<source> rt=<status> — Unreal full names contain no spaces.
+        const std::string body(payload.begin() + 3, payload.end());
+        const size_t sp = body.find(' ');
+        const std::string nameStr = (sp == std::string::npos) ? body : body.substr(0, sp);
+        const std::string meta = (sp == std::string::npos) ? std::string() : body.substr(sp + 1);
+        ActorRecord rec;
+        rec.fullName = std::wstring(nameStr.begin(), nameStr.end());
+        rec.stage = kCaptureStageBase + g_state.captureDone; // E4 stage encoding (>= 1000)
+        rec.spawnSucceeded = true;
+        g_state.records.push_back(rec);
+        const std::wstring wmeta(meta.begin(), meta.end());
+        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: spawned production-equivalent capture rig [cycle {}]: {} {}\n"),
+            g_state.captureDone, rec.fullName, wmeta);
+        return 0;
+    }
+
+    // Spawn one production-equivalent capture rig via the Lua route. execute_string from a
+    // game-thread step runs inline (proven by BootstrapWorld/ReportWorld), so the record is
+    // registered synchronously before this returns. Returns the record index, or -1 on a
+    // recorded failure (already logged + dormant).
+    static int SpawnCaptureRig(int cycleIdx) {
+        if (!g_state.world) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world unavailable at capture spawn — aborting (bootstrap evidence recorded above)\n"));
+            AbortInconclusive(L"world unavailable at capture spawn");
+            return -1;
+        }
+        const size_t before = g_state.records.size();
+        g_state.mainLua->execute_string(BuildCaptureSnippet(cycleIdx));
+        if (g_state.dormant) return -1; // snippet reported ERR — abort reason already logged
+        if (g_state.records.size() == before) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: capture rig snippet registered no record — surface failed (reason recorded above)\n"));
+            AbortInconclusive(L"capture rig snippet registered no record");
+            return -1;
+        }
+        return static_cast<int>(g_state.records.size()) - 1;
+    }
+
+    struct CaptureTally { int spawned = 0, requests = 0, destroyed = 0, pending = 0, surviving = 0, unobservable = 0; };
+    static CaptureTally TallyCaptures() {
+        CaptureTally t{};
+        for (const auto& r : g_state.records) {
+            if (r.isControl || r.stage < kCaptureStageBase) continue;
+            ++t.spawned;
+            if (r.destroyRequested && r.resolvedAtRequest) ++t.requests;
+            switch (Classify(r)) {
+            case LifecycleState::DestroyedVerified: ++t.destroyed; break;
+            case LifecycleState::PendingDestruction: ++t.pending; break;
+            case LifecycleState::Surviving: ++t.surviving; break;
+            default: ++t.unobservable; break;
+            }
+        }
+        return t;
+    }
+
+    // Verify one capture window: control (forced) + unverified capture records; log the gate.
+    static void VerifyCaptureGate(int target) {
+        for (auto& r : g_state.records)
+            if (r.isControl) VerifyRecordInPlace(r, true);
+        for (auto& r : g_state.records) {
+            if (r.isControl || r.stage < kCaptureStageBase || r.stage >= kCaptureStageBase + target) continue;
+            VerifyRecordInPlace(r, false);
+        }
+        const CaptureTally t = TallyCaptures();
+        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: CAPTURE STAGE GATE cumulative={} — spawned={} requested={} destroyed={} pending={} surviving={} unobservable={} modOwnedLive={} availMem={}MB\n"),
+            target, t.spawned, t.requests, t.destroyed, t.pending, t.surviving, t.unobservable, ModOwnedLive(), AvailableMemoryMB());
+    }
+
+    // E4 churn mirror: spawn rig -> settle -> request destruction via the validated native
+    // surface -> settle; gates at cumulative 1/10/100 with control calibration re-proved.
+    static void RunCaptureStep() {
+        if (!g_state.world) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world unavailable mid-capture — aborting (bootstrap evidence recorded above)\n"));
+            AbortInconclusive(L"world unavailable mid-capture");
+            return;
+        }
+        if (g_state.pendingStageVerify) {
+            g_state.pendingStageVerify = false;
+            const int target = kCaptureTargets[g_state.captureStage];
+            VerifyCaptureGate(target);
+            bool anyUnobservable = false;
+            for (const auto& r : g_state.records)
+                if (!r.isControl && r.stage >= kCaptureStageBase && Classify(r) == LifecycleState::Unobservable) anyUnobservable = true;
+            if (!g_state.controlCalibrated || anyUnobservable) {
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: capture escalation STOPPED at cumulative {} — invalid measurement (control calibrated={}, unobservable present={}); final verdict will be inconclusive\n"),
+                    target, g_state.controlCalibrated ? STR("true") : STR("false"), anyUnobservable ? STR("true") : STR("false"));
+                g_state.phase = 12;
+                ArmNextStep(kFinalSettleFrames);
+                return;
+            }
+            ++g_state.captureStage;
+            if (g_state.captureStage >= 3 || g_state.captureDone >= kCycleCount) {
+                g_state.phase = 12;
+                ArmNextStep(kFinalSettleFrames);
+                return;
+            }
+            g_state.cyclePhase = 0;
+            ArmNextStep(kCycleSettleFrames);
+            return;
+        }
+        if (g_state.cyclePhase == 0) {
+            const int idx = SpawnCaptureRig(g_state.captureDone);
+            if (idx < 0) return; // failure already logged + dormant
+            g_state.pendingRecordIdx = idx;
+            ++g_state.captureDone;
+            g_state.cyclePhase = 1;
+            ArmNextStep(kCycleSettleFrames);
+            return;
+        }
+        // cyclePhase == 1: request destruction of the rig spawned in the previous step.
+        RequestDestroy(g_state.pendingRecordIdx);
+        g_state.pendingRecordIdx = -1;
+        g_state.cyclePhase = 0;
+        const int target = kCaptureTargets[g_state.captureStage];
+        if (g_state.captureDone >= target) {
+            g_state.pendingStageVerify = true;
+            ArmNextStep(kSettleFrames);
+            return;
+        }
+        ArmNextStep(kCycleSettleFrames);
+    }
+
     static void RunPhase() {
         switch (g_state.phase) {
         case 0: { // E1: reflection probe (game-thread context) + world bootstrap.
@@ -539,7 +750,7 @@ namespace AleMods
             RunChurnStep();
             break;
         }
-        case 9: { // Authoritative final measurement + acceptance verdict (§6).
+        case 9: { // Authoritative generic final measurement (§6) + the §5 E4 gate.
             // Re-verify EVERY mod-owned record after the generous settle window: late GC may
             // purge more, and the control must still be alive for the verdict to be trusted.
             for (auto& r : g_state.records)
@@ -563,11 +774,58 @@ namespace AleMods
                 default: ++unobservable; break;
                 }
             }
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: FINAL after {} churn cycles — owned={} destroyed={} pending={} surviving={} unobservable={} controlCalibrated={}\n"),
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: E3 GENERIC FINAL after {} churn cycles — owned={} destroyed={} pending={} surviving={} unobservable={} controlCalibrated={}\n"),
                 g_state.churnDone, owned, destroyed, pending, surviving, unobservable, g_state.controlCalibrated ? STR("true") : STR("false"));
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: networkActors {} (secondary, non-authoritative; complete world-count surface absent from UEPseudo); availMem={}MB\n"),
                 NetworkActorCountSecondary(), AvailableMemoryMB());
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ACCEPTANCE VERDICT — {} (zero-orphan criterion requires every mod-owned actor verified destroyed with a calibrated control)\n"), vname);
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: E3 GENERIC VERDICT — {} (zero-orphan criterion requires every mod-owned actor verified destroyed with a calibrated control)\n"), vname);
+            // §5 E4 gate: the production-equivalent capture lifecycle runs only if generic
+            // destruction succeeded. Exactly ONE terminal ACCEPTANCE VERDICT line exists per
+            // run: here when E4 is gated off, in case 12 when it executes.
+            if (v == Verdict::PassZeroOrphan) {
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: E3 gate MET — beginning E4 production-equivalent SceneCapture2D lifecycle (cumulative 1/10/100)\n"));
+                g_state.phase = 10;
+                ArmNextStep(kSettleFrames);
+            } else {
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: E4 gated off (§5) — generic destruction did not succeed\n"));
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ACCEPTANCE VERDICT — {} (E4 gated off per §5; generic adjudication above)\n"), vname);
+                g_state.dormant = true; // experiment complete
+            }
+            break;
+        }
+        case 10: { // E4 entry: fresh capture baseline + clean cycle state (§5 gate met in case 9).
+            g_state.cyclePhase = 0;
+            g_state.pendingStageVerify = false;
+            const int secondary = NetworkActorCountSecondary();
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: capture baseline — modOwnedLive={} (authoritative live count, incl. any generic stragglers); networkActors={} (secondary); availMem={}MB\n"),
+                ModOwnedLive(), secondary, AvailableMemoryMB());
+            g_state.phase = 11;
+            ArmNextStep(kCycleSettleFrames);
+            break;
+        }
+        case 11: { // E4: production-equivalent capture rig lifecycle, cumulative 1/10/100.
+            RunCaptureStep();
+            break;
+        }
+        case 12: { // E4 authoritative final: re-verify EVERY capture record + the control.
+            for (auto& r : g_state.records)
+                if (!r.isControl && r.stage >= kCaptureStageBase) VerifyRecordInPlace(r, true);
+            ActorRecord& ctrl = g_state.records[0];
+            VerifyRecordInPlace(ctrl, true);
+            g_state.controlCalibrated = (ctrl.verify == ActorRecord::VerifyResult::ResolvedSurviving);
+            std::vector<ActorRecord> capRecords;
+            for (const auto& r : g_state.records)
+                if (!r.isControl && r.stage >= kCaptureStageBase) capRecords.push_back(r);
+            const CaptureTally t = TallyCaptures();
+            Verdict v = FinalVerdict(capRecords, g_state.controlCalibrated);
+            const wchar_t* vname = L"INCONCLUSIVE";
+            if (v == Verdict::PassZeroOrphan) vname = L"PASS-ZERO-ORPHAN";
+            else if (v == Verdict::FailOrphans) vname = L"FAIL-ORPHANS";
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: E4 FINAL after {} capture cycles — owned={} destroyed={} pending={} surviving={} unobservable={} controlCalibrated={}\n"),
+                g_state.captureDone, t.spawned, t.destroyed, t.pending, t.surviving, t.unobservable, g_state.controlCalibrated ? STR("true") : STR("false"));
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: networkActors {} (secondary, non-authoritative); availMem={}MB\n"),
+                NetworkActorCountSecondary(), AvailableMemoryMB());
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ACCEPTANCE VERDICT — {} (E4 production-equivalent SceneCapture2D lifecycle; zero-orphan criterion requires every capture rig verified destroyed with a calibrated control; E3 generic adjudication logged above)\n"), vname);
             g_state.dormant = true; // experiment complete
             break;
         }
@@ -586,10 +844,10 @@ namespace AleMods
     class AleNativePoc : public RC::CppUserModBase {
     public:
         AleNativePoc() {
-            ModVersion = STR("0.3");
+            ModVersion = STR("0.4");
             ModName = STR("AleNativePoc");
             ModAuthors = STR("AbyssalEnhanced");
-            ModDescription = STR("Native destruction PoC: value-record lifecycle accounting + staged 1/10/100 churn with control calibration");
+            ModDescription = STR("Native destruction PoC: value-record lifecycle accounting + staged 1/10/100 churn with control calibration + production-equivalent SceneCapture2D lifecycle (E4)");
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: Init.\n"));
         }
 
@@ -613,6 +871,7 @@ namespace AleMods
             g_state.mainLua = &main_lua;
             main_lua.register_function("__ale_native_poc_step", &NativeStep);
             main_lua.register_function("__ale_native_poc_report_world", &ReportWorld);
+            main_lua.register_function("__ale_native_poc_report_capture", &ReportCapture);
             g_state.luaReady = true;
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: attached to a Lua mod start event; step registered, machine armed\n"));
             ArmNextStep(kStartDelayFrames);

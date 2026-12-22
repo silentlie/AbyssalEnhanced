@@ -28,7 +28,7 @@ on:
       release_tag:
         description: 'Private release tag holding the AleNativePoc.dll asset'
         required: true
-        default: 'poc-runtime-binaries'
+        default: 'poc-runtime-binaries-e4'
       expected_sha256:
         description: 'Expected SHA-256 (hex) of AleNativePoc.dll, verified before load'
         required: true
@@ -37,8 +37,8 @@ on:
 # git history here — the integrity gate is auditable, and a rebuild updates the asset
 # and this constant together in one commit.
 env:
-  POC_RELEASE_TAG: poc-runtime-binaries
-  POC_EXPECTED_SHA256: 9b148dd1ac989ea7aac68c57bc977293e065a3ed1d5cbd41bd780ba4d658e35f
+  POC_RELEASE_TAG: poc-runtime-binaries-e4
+  POC_EXPECTED_SHA256: db886e7272ea102d02061df4c59ba91c5163383b4a04a8d0150ad286004883af
 
 # Never overlap: the experiment mutates shared game state at fixed paths.
 concurrency:
@@ -52,7 +52,7 @@ permissions:
 jobs:
   runtime-validation:
     runs-on: [self-hosted, Windows, X64, homelab, ue574, warp]
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - name: Download + verify DLL (abort on mismatch, before any install)
         env:
@@ -170,7 +170,7 @@ jobs:
             }
           }
 
-          $deadline = (Get-Date).AddMinutes(60)   # 1→10→100 escalation ≈ 35 min + margins
+          $deadline = (Get-Date).AddMinutes(100)   # E3 generic 1→10→100 ≈ 35 min + E4 capture 1→10→100 ≈ 45 min + margins
           $verdict = $false
           $sawAny = $false
           $everRead = $false
