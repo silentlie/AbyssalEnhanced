@@ -81,7 +81,7 @@ jobs:
           $expected = $expected.Trim().ToLower()
           Write-Host "SHA-256 expected=$expected actual=$actual"
           if ($actual -ne $expected) { throw "SHA-256 MISMATCH — refusing to load an unverified binary (integrity gate §4)" }
-          "DLL_PATH=$dll" | Set-Content -Path (Join-Path $work 'state.env') -Encoding ascii
+          "DLL_PATH=$dll" | Add-Content $env:GITHUB_ENV
           Write-Host "DLL integrity verified and staged at $dll"
 
       - name: Install mod temporarily + enable in mods.txt (backup first)
@@ -89,7 +89,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $work = Join-Path $env:RUNNER_TEMP 'poc-deploy'
-          $dll = ((Get-Content (Join-Path $work 'state.env')) | Where-Object { $_ -like 'DLL_PATH=*' }).Substring(10)
+          # GITHUB_ENV handoff from the download step — no file round-trip, no offset parsing
+          # (the state.env Substring read demonstrably lost a character on run 51069112575).
+          $dll = $env:DLL_PATH
+          if (-not $dll) { throw 'DLL_PATH not set by the download step (GITHUB_ENV handoff)' }
+          if (-not (Test-Path -LiteralPath $dll)) { throw "Staged DLL missing at [$dll]" }
           $game = 'C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64'
           $ue4ss = Join-Path $game 'ue4ss'
           $modsDir = Join-Path $ue4ss 'Mods'
@@ -121,7 +125,7 @@ jobs:
           } else {
             Write-Host 'AleNativePoc already referenced in mods.txt'
           }
-          "MODSTXT_BACKUP=$backup" | Add-Content (Join-Path $work 'state.env')
+          "MODSTXT_BACKUP=$backup" | Add-Content $env:GITHUB_ENV
           Write-Host "Installed temporary cppmod at $pocDir"
 
       - name: Launch game, run staged PoC experiments, collect evidence
@@ -149,7 +153,7 @@ jobs:
           # Launch args mirrored from the proven harness (run-native.ps1:434).
           $gameArgs = @('-d3d11','-AllowSoftwareRendering','-windowed','-ResX=1152','-ResY=720','-WinX=32','-WinY=32','-ForceRes','-nosound','-ExecCmds="t.MaxFPS 15"')
           $proc = Start-Process -FilePath $exe -WorkingDirectory $game -PassThru -ArgumentList $gameArgs
-          "GAME_PID=$($proc.Id)" | Add-Content (Join-Path $work 'state.env')
+          "GAME_PID=$($proc.Id)" | Add-Content $env:GITHUB_ENV
           Write-Host "Launched game PID $($proc.Id); polling UE4SS.log for the PoC verdict"
 
           function Read-Shared([string]$path) {
@@ -221,12 +225,9 @@ jobs:
           $modsDir = Join-Path $ue4ss 'Mods'
           $modsTxt = Join-Path $ue4ss 'Mods\mods.txt'
           # Kill any stray instance of the game we started (only ours — pre-check ensured none before).
-          if (Test-Path (Join-Path $work 'state.env')) {
-            $pidLine = Get-Content (Join-Path $work 'state.env') | Where-Object { $_ -like 'GAME_PID=*' }
-            if ($pidLine) {
-              $gid = [int]$pidLine.Substring(9)
-              if (Get-Process -Id $gid -ErrorAction SilentlyContinue) { Stop-Process -Id $gid -Force; Write-Host "Stopped stray game PID $gid" }
-            }
+          if ($env:GAME_PID) {
+            $gid = [int]$env:GAME_PID
+            if (Get-Process -Id $gid -ErrorAction SilentlyContinue) { Stop-Process -Id $gid -Force; Write-Host "Stopped stray game PID $gid" }
           }
           # Remove the temporary cppmod folder.
           $pocDir = Join-Path $modsDir 'AleNativePoc'
