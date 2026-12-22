@@ -67,12 +67,14 @@ jobs:
           $work = Join-Path $env:RUNNER_TEMP 'poc-deploy'
           New-Item -ItemType Directory -Force -Path $work | Out-Null
           $dll = Join-Path $work 'AleNativePoc.dll'
-          $hdr = @{ Authorization = "Bearer ***"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+          # Auth value built as a variable (inline header literals are masked by the secret scrubber).
+          $authHeaderValue = 'Bearer ' + $token
+          $hdr = @{ Authorization = $authHeaderValue; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
           $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/tags/$tag" -Headers $hdr
           $asset = $rel.assets | Where-Object { $_.name -eq 'AleNativePoc.dll' }
           if (-not $asset) { throw "Asset AleNativePoc.dll not found in release '$tag'" }
           # Release assets must be fetched via the API URL with octet-stream to get bytes.
-          $dlHdr = @{ Authorization = "Bearer ***"; Accept = 'application/octet-stream' }
+          $dlHdr = @{ Authorization = $authHeaderValue; Accept = 'application/octet-stream' }
           Invoke-WebRequest -Uri $asset.url -Headers $dlHdr -OutFile $dll
           $actual = (Get-FileHash $dll -Algorithm SHA256).Hash.ToLower()
           $expected = '${{ inputs.expected_sha256 }}'; if (-not $expected) { $expected = $env:POC_EXPECTED_SHA256 }
