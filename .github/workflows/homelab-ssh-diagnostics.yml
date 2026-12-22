@@ -7,6 +7,13 @@ name: Homelab SSH diagnostics (UEPseudo access)
 
 on:
   workflow_dispatch:
+  # Dispatch-only workflows are invisible to the Actions API until they exist on
+  # the default branch; this self-referential push trigger lets the experiment
+  # branch fire diagnostics without touching main. Editing this file re-runs them.
+  push:
+    branches: [experiment/homelab-runner-preflight]
+    paths:
+      - .github/workflows/homelab-ssh-diagnostics.yml
 
 permissions:
   contents: read
