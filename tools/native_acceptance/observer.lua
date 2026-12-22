@@ -956,6 +956,11 @@ if ciOut and ciOut~='' then
                         local minerals=(R.catalogue() or {}).minerals or {}
                         local cycles={}
                         local lastH=nil
+                        -- Pool state before the first claim: an empty pool makes the
+                        -- first claim a cold full-rig spawn; the harness gates that
+                        -- recorded exception instead of assuming a warm pool.
+                        local P0=require('ale_preview').default()
+                        local pool0=((P0.host() and P0.host().stats()) or {}).pooled or 0
                         for i=1,3 do
                             local P=require('ale_preview').default()
                             assert(P.status().hostAttached,'respawn-bound host attach failed cycle '..i)
@@ -977,7 +982,8 @@ if ciOut and ciOut~='' then
                                 pooledFinal=st.pooled,liveFinal=st.live,
                                 rendered=c.hostRendered,releaseErrors=(rel and rel.errors) or {}}
                         end
-                        return {schema=1,cycles=C.array(cycles),liveFinal=(lastH and lastH.stats() or {}).live}
+                        return {schema=1,cycles=C.array(cycles),poolAtStart=pool0,
+                            liveFinal=(lastH and lastH.stats() or {}).live}
                     end)
                     report=ok and rep or {error=tostring(rep)}
                     local file=assert(io.open(ciOut..'/'..name,'wb'))

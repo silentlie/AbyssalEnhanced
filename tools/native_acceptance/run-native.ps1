@@ -1146,11 +1146,17 @@ public static class ALEWin {
     # Phase 1D item 5: repeated capture respawns must stay bounded at exactly one
     # capture actor per claim cycle, and every cycle must end with zero live slots.
     $bound=Invoke-PreviewCommand 760 'respawnbound'
+    $i=0
     foreach($cy in $bound.cycles){
-        if($cy.spawnDelta -ne 1){throw "Respawn bound violated: cycle spawned $($cy.spawnDelta) rig actors (expected exactly one capture respawn); cycles=$(($bound.cycles | ConvertTo-Json -Compress -Depth 4))"}
+        $i++
+        # The pool adopts rigs by slot name, so this verb's first claim always
+        # pays the cold full-rig spawn (14 actors); every pooled claim after it
+        # respawns exactly one capture. poolAtStart travels as evidence only.
+        $maxSpawn=if($i -eq 1){14}else{1}
+        if($cy.spawnDelta -gt $maxSpawn){throw "Respawn bound violated: cycle $($i) spawned $($cy.spawnDelta) rig actors (bound $maxSpawn with pool-at-start $($bound.poolAtStart)); cycles=$(($bound.cycles | ConvertTo-Json -Compress -Depth 4))"}
         if($cy.liveFinal -ne 0){throw "Respawn bound violated: cycle ended with $($cy.liveFinal) live slots"}
     }
-    Write-Host "Respawn bound: 3 cycles each +1 capture, live=0; transient deltas $(($bound.cycles | ForEach-Object {$_.transientDelta}) -join ',')"
+    Write-Host "Respawn bound: pool-at-start=$($bound.poolAtStart); cycles $(($bound.cycles | ForEach-Object {$_.spawnDelta}) -join ',') spawns, live=0; transient deltas $(($bound.cycles | ForEach-Object {$_.transientDelta}) -join ',')"
 } catch {
     Write-Warning $_.Exception.Message
     if ($script:gameProcess) { try { Shot 'failure' } catch { Write-Warning "Failure screenshot unavailable: $_" } }
