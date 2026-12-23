@@ -1,0 +1,121 @@
+# Phase 1H — Ground-up Rust rebuild: consolidated status
+
+Last updated: 2026-12-23 (Phase 1H kickoff). This document is the single source of
+progress truth for the rebuild per directive §15.
+
+## Strategic context
+
+Transitioning from incremental Lua-mod development to a ground-up, Rust-first
+reimplementation of the Abyssal Lapidary workshop/catalogue mod. The existing mod is a
+research prototype and functional reference: exact parity (feature/implementation/visual/
+backward compatibility) is NOT mandatory; valuable discoveries, mechanics, workflows and
+technical knowledge are preserved and everything else is reconsidered on its merits.
+Priorities (§2): fast iteration, compile-time correctness, automated verification before
+expensive native execution, professional visual quality, seamless game integration,
+extensive game-resource reuse, maintainability, runtime reliability, minimal
+dependencies, Rust-first where technically practical.
+
+## Completed investigations
+
+| Deliverable | Status | Notes |
+|---|---|---|
+| 00-status.md | IN PROGRESS | this document |
+| 01-existing-product.md | DISPATCHED | repo + issues/PRs/workflows/simulators analysis; capability classification Retain/Redesign/Consolidate/Remove/Defer/Investigate |
+| 02-game-resource-inventory.md | DISPATCHED | resource discovery + machine-readable registry design; discovered vs experimentally-verified distinction |
+| 03-rust-interop-feasibility.md | DISPATCHED | architectures A–E against pinned UE4SS 4.0.0 / UE 5.7.4; primary sources required |
+| 04-gui-framework-evaluation.md | DISPATCHED | egui/Slint/UMG/Iced/custom/hybrid; DX11/DX12/WARP; game asset reuse; offline simulation support |
+| 05-visual-design-exploration.md | PENDING | needs GUI prototype (§12) first |
+| 06-verification-strategy.md | STARTING | cargo tooling availability + warm-build benchmarks locally |
+| 07-offline-simulation.md | PENDING | after interface design stabilises |
+| 08-gemstone-rendering.md | PENDING | independent rendering investigation |
+| 09-architecture-decision.md | PENDING | needs 03/04/08 + prototypes |
+| 10-product-roadmap.md | PENDING | needs 09 |
+
+## Legacy Phase 1G experiment (running — untouched per §3)
+
+- Run **51331124327** (matrix [Ac, E, B, D, C], commit `19378a0`, binary SHA-256
+  `cb0f298a21946c9190dfe3c7091a9257553a6a41297d72ca7d91dbfb0955b5fc`). Started
+  2026-12-23 ~12:22Z; expected ~8–9h. Do NOT cancel, restart, modify its environment,
+  or duplicate watchers. Artifacts to be retrieved after completion and recorded here.
+- Baseline for comparison: run 51276202063 (Experiment A, PASS-ZERO-ORPHAN in Map_Game).
+- PR #51 and issues #47/#50 stay OPEN pending explicit approval.
+- No additional legacy experiments will be launched; no legacy-specific remediation
+  unless directly relevant to the new architecture (§3).
+
+### Known experimental defects — code-level adjudication (directive §3)
+
+These defects are CONFIRMED against the shipped implementation (dllmain.cpp @ 19378a0)
+and MUST be accounted for when interpreting Phase 1G results:
+
+1. **Frame-based observation counts callbacks, not frames — CONFIRMED.** The OBSERVE
+   phase increments `obsFrameCount` once per `ExecuteInGameThreadAfterFrames` callback
+   (each callback ≈ `kExtendedPollFrames`=10 scheduled frames + polling overhead). The
+   "120-frame" milestone therefore waits ≈1,200 scheduled frames (~80 s at the 15 fps
+   cap), not 120 frames (~8 s). `FRAME-BASED-120` labels overstate precision; read them
+   as callback-count milestones.
+2. **Early timed observations blocked by initial frame waits — PARTIALLY MITIGATED.**
+   The new scheduler fires +60/+120/+300/+600 s windows independently from
+   `finalDestroyTime` (not serialized behind the frame milestone), but the first OBSERVE
+   callback arrives after phase-entry settle plus one polling interval, so early windows
+   can fire up to one polling interval late. Scheduled-vs-actual timestamps are logged,
+   so any lateness is visible in the evidence rather than hidden.
+3. **Experiment D retains references AFTER destruction, not before — CONFIRMED.**
+   `BuildRetainSnippet` executes in cyclePhase 2, after the destroy ladder (cyclePhase 1).
+   D therefore measures whether retaining proxies of already-destroy-requested actors
+   gates reclamation; it CANNOT show whether retention acquired before destruction would
+   prevent destruction or reclamation. Interpret D's verdicts within that limit.
+4. **Final-destruction timestamp is approximate — CONFIRMED.** `finalDestroyTime` is
+   stamped when the last cycle's destroy/release `execute_string` returns (for B/D also
+   after the retention step) and before stage verification — within one step-settle of
+   the true request instant, systematically slightly late. Window offsets inherit this
+   skew; treat window boundaries as ±one settling step.
+5. **Missed-window classification uses cumulative counts — CONFIRMED BUG.**
+   `late = (windowsDone > 1) || (elapsed > threshold + 30)` labels EVERY window after the
+   first MISSED-SCHEDULE even when it fires exactly on time. The four-way tally numbers
+   are unaffected; only the MISSED-SCHEDULE labels are unreliable (except the first
+   window's, which is trustworthy).
+
+### Results compromised by known defects (to fill after artifact retrieval)
+
+PENDING — when run 51331124327 artifacts land, each result gets a reliability tag:
+trustworthy / compromised-by-defect-N / inconclusive.
+
+## Decisions
+
+- Phase 1H branch `phase-1h/rust-rebuild` cut from `origin/main` (b647e53); main and the
+  existing Lua mod preserved untouched (§15). PR opened as DRAFT; flipped to ready when
+  deliverables land. No merges without explicit approval.
+- Parallel independent investigations dispatched for 01/02/03/04 (§15 permits parallel
+  work with consistent conclusions); architectural consistency enforced at 09.
+- Proprietary game assets: reference by path/name only; never commit extracted game
+  content or redistribute (§5, §15).
+
+## Open questions
+
+- Which Rust↔UE4SS integration architecture (A–E) survives the mandatory gates (§13)?
+- Can a Rust-owned UI reach professional visual quality inside/alongside UE 5.7.4 with
+  WARP rendering (§7, §8)?
+- Is SceneCapture2D avoidable entirely for gemstone presentation (§11)?
+- What is the minimal handwritten-C++ adapter surface for Architecture A (§6)?
+
+## Blockers
+
+None at kickoff. Runner access needed for in-game prototypes (§12) once the native CI
+window is free (Phase 1G run holds it until completion).
+
+## Next actions
+
+1. Retrieve Phase 1G artifacts after run 51331124327 completes; tag results against the
+   defect list above; record rebuild-relevant findings.
+2. Local verification tooling survey (cargo/clippy/nextest availability; warm-build
+   benchmarks for the <30 s quick / <120 s full targets — benchmarked, not claimed).
+3. Ingest dispatched research (01–04) as it lands; cross-check claims against primary
+   sources before accepting them into 09.
+4. Minimal feasibility prototypes (§12) once 03/04 narrow the architecture space.
+5. Visual design exploration (§8) needs GUI prototype screenshots first.
+
+## Relevant commits and CI runs
+
+- Phase 1H branch: `phase-1h/rust-rebuild` (from b647e53, origin/main).
+- Legacy: commit `19378a0` on `phase-1e/cpp-poc`; run 51331124327 (in progress);
+  baseline run 51276202063; PR #51, issues #47/#50 open.
