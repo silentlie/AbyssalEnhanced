@@ -324,6 +324,23 @@ namespace AleMods
         return 0;
     }
 
+    // Phase 1G §2: verify world identity matches expected map (Map_Game for experiments).
+    // Returns true if world name contains the expected substring, false otherwise.
+    static bool VerifyWorldIdentity(const wchar_t* expectedSubstring) {
+        if (!g_state.worldName || g_state.worldName.empty()) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world identity verification FAILED — world name unavailable\n"));
+            return false;
+        }
+        std::wstring wname = g_state.worldName;
+        std::wstring wexpected(expectedSubstring);
+        if (wname.find(wexpected) != std::wstring::npos) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world identity VERIFIED — {} contains '{}'\n"), wname, wexpected);
+            return true;
+        }
+        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world identity MISMATCH — {} does not contain '{}' (expected workshop/Map_Game for Phase 1G experiments)\n"), wname, wexpected);
+        return false;
+    }
+
     static void BootstrapWorld() {
         if (g_state.bootstrapTried || !g_state.mainLua) return;
         g_state.bootstrapTried = true;
@@ -705,6 +722,13 @@ namespace AleMods
             if (!g_state.world) {
                 Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world bootstrap did not yield a world — lifecycle cannot proceed (reason recorded above)\n"));
                 AbortInconclusive(L"world bootstrap did not yield a world");
+                return;
+            }
+            // Phase 1G §2: verify world identity for Map_Game experiments.
+            // If ExecCmds map-open failed and we're still in Map_Menu, abort honestly.
+            if (!VerifyWorldIdentity(L"Map_Game")) {
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: Phase 1G experiment aborted — world transition to Map_Game failed (ExecCmds map-open insufficient or click fallback required)\n"));
+                AbortInconclusive(L"world transition to Map_Game failed — Phase 1G experiments require workshop world");
                 return;
             }
             g_state.phase = 1;

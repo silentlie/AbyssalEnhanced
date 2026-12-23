@@ -151,7 +151,9 @@ jobs:
             Write-Host 'Moved pre-existing UE4SS.log aside — polling a fresh log (append-mode isolation)'
           }
           # Launch args mirrored from the proven harness (run-native.ps1:434).
-          $gameArgs = @('-d3d11','-AllowSoftwareRendering','-windowed','-ResX=1152','-ResY=720','-WinX=32','-WinY=32','-ForceRes','-nosound','-ExecCmds="t.MaxFPS 15"')
+          # Phase 1G §2: attempt direct map-open to reach Map_Game (workshop).
+          # ExecCmds separator verified against the proven "t.MaxFPS 15" shape.
+          $gameArgs = @('-d3d11','-AllowSoftwareRendering','-windowed','-ResX=1152','-ResY=720','-WinX=32','-WinY=32','-ForceRes','-nosound','-ExecCmds="t.MaxFPS 15 open /Game/AGCMC/Maps/Map_Game"')
           $proc = Start-Process -FilePath $exe -WorkingDirectory $game -PassThru -ArgumentList $gameArgs
           "GAME_PID=$($proc.Id)" | Add-Content $env:GITHUB_ENV
           Write-Host "Launched game PID $($proc.Id); polling UE4SS.log for the PoC verdict"
