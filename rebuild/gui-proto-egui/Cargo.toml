@@ -7,4 +7,6 @@ edition = "2024"
 egui = "0.38.1"
 egui-wgpu = "0.38.1"
 image = "0.25.10"
+rebuild-core = { path = "../core" }
+rebuild-sim = { path = "../sim" }
 wgpu = "30.0.2"

@@ -7,8 +7,37 @@
 
 use image::{ImageBuffer, Rgba};
 
+pub mod app;
+
 /// Render one frame of `ui` at the given size; returns RGBA pixels.
-pub fn render_frame(width: u32, height: u32, ui: impl Fn(&mut egui::Ui)) -> Vec<u8> {
+pub fn render_frame(width: u32, height: u32, ui: impl FnMut(&mut egui::Ui)) -> Vec<u8> {
+    render_frame_with_input(width, height, egui::RawInput::default(), ui)
+}
+
+/// Like `render_frame` but with injected input events (offline keyboard/mouse proofs).
+pub fn render_frame_events(
+    width: u32,
+    height: u32,
+    events: Vec<egui::Event>,
+    ui: impl FnMut(&mut egui::Ui),
+) -> Vec<u8> {
+    render_frame_with_input(
+        width,
+        height,
+        egui::RawInput {
+            events,
+            ..Default::default()
+        },
+        ui,
+    )
+}
+
+fn render_frame_with_input(
+    width: u32,
+    height: u32,
+    raw: egui::RawInput,
+    mut ui: impl FnMut(&mut egui::Ui),
+) -> Vec<u8> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::default(),
@@ -60,7 +89,7 @@ pub fn render_frame(width: u32, height: u32, ui: impl Fn(&mut egui::Ui)) -> Vec<
         egui_wgpu::Renderer::new(&device, rt_format, egui_wgpu::RendererOptions::default());
 
     // One egui pass → shapes + texture deltas (fonts).
-    let output = ctx.run_ui(egui::RawInput::default(), |root| ui(root));
+    let mut output = ctx.run_ui(raw, |root| ui(root));
     if std::env::var("GUI_PROTO_DEBUG").is_ok() {
         eprintln!(
             "delta: {} texture ids, deltas per id: {:?}",
@@ -81,6 +110,7 @@ pub fn render_frame(width: u32, height: u32, ui: impl Fn(&mut egui::Ui)) -> Vec<
             renderer.update_texture(&device, &queue, *id, delta);
         }
     }
+    output.textures_delta.clear(); // uploaded; epaint panics on drop otherwise
     let clipped = ctx.tessellate(output.shapes, output.pixels_per_point);
     let screen = egui_wgpu::ScreenDescriptor {
         size_in_pixels: [width, height],

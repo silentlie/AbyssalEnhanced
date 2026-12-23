@@ -37,9 +37,17 @@ int ale_rebuild_note_map(const char *path_ptr, uintptr_t len);
 
 /// Write the typed catalogue as JSON into `out` (capacity `cap`, NUL included).
 /// Returns bytes written, or -1 when the payload exceeds capacity — never truncated.
+///
+/// # Safety
+///
+/// `out` must point to at least `cap` writable bytes for the caller's lifetime.
 int ale_rebuild_catalog_json(char *out, uintptr_t cap);
 
 /// Write the typed status block. 0 on success, 1 on guarded failure or null pointer.
+///
+/// # Safety
+///
+/// `out` must point to a valid `AleRebuildStatus` the caller owns.
 int ale_rebuild_status(AleRebuildStatus *out);
 
 /// Request a registry resource by role. 1 = granted (role exists at L2+), 0 = refused

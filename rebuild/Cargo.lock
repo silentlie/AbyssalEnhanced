@@ -698,6 +698,8 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "image",
+ "rebuild-core",
+ "rebuild-sim",
  "wgpu",
 ]
 
