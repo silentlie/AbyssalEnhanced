@@ -20,13 +20,13 @@ dependencies, Rust-first where technically practical.
 | Deliverable | Status | Notes |
 |---|---|---|
 | 00-status.md | IN PROGRESS | this document |
-| 01-existing-product.md | RUNNING | child sa-0-b49e38f4; repo + issues/PRs/workflows/simulators analysis; capability classification Retain/Redesign/Consolidate/Remove/Defer/Investigate |
+| 01-existing-product.md | DONE (commit pending→pushed) | child sa-0-b49e38f4; 894 lines; 44 capabilities classified Retain(14)/Redesign(8)/Consolidate(4)/Remove(6)/Defer(4)/Investigate(5); evidence-cited; classifications flagged for cross-check against 02/03/04/06 before doc 09 treats them as final |
 | 02-game-resource-inventory.md | DONE (commit 3799c08) | evidence-grounded; verification ladder L0–L3; registry design `rebuild/resource-registry.json`; reuse hierarchy T1–T4; discovered vs runtime-resolved vs loaded-confirmed tagging |
-| 03-rust-interop-feasibility.md | QUEUED | dispatches when a delegation slot frees (pool capacity 1); key in-repo evidence: patternsleuth Rust lib already links into the UE4SS cppmod chain |
-| 04-gui-framework-evaluation.md | QUEUED | same; WARP compatibility is the critical constraint (CI renders on WARP) |
+| 03-rust-interop-feasibility.md | RUNNING | child sa-0-42351f99 (full context steered in); architectures A–E; key in-repo proof point: patternsleuth Rust lib already links into the UE4SS cppmod chain (phase-1e/cpp-poc branch) |
+| 04-gui-framework-evaluation.md | QUEUED | dispatches when a delegation slot frees (pool capacity 1); WARP compatibility is the critical constraint (CI renders on WARP) |
 | 05-visual-design-exploration.md | PENDING | needs GUI prototype (§12) first; visual references identified: docs/codex-sidebar-redesign.md (iterations 13–14), docs/native-visual-audit.md, docs/phase-1c/1d rendering isolation; no PNGs committed — screenshots live in CI artifacts; gui_simulator is a browser-based HTML mirror (server.py screenshot path) |
 | 06-verification-strategy.md | DONE skeleton (commit 3799c08) | measured warm-build baselines: check 100ms / build 438ms / test 2.2s / clippy 488ms (minimal crate); tool gaps: nextest, deny, llvm-cov, miri MISSING; semantic-type + unsafe policy + xtask command set specified; 9 defect-regression scenarios mapped from Phase 1G |
-| 07-offline-simulation.md | PENDING | after interface design stabilises |
+| 07-offline-simulation.md | DONE design | domain model + deterministic virtual clock + configurable GC schedules + same-UI-offline mandate + nine regression scenarios + interface contract tests; interface shape provisional pending 09 |
 | 08-gemstone-rendering.md | PENDING | independent rendering investigation |
 | 09-architecture-decision.md | PENDING | needs 03/04/08 + prototypes |
 | 10-product-roadmap.md | PENDING | needs 09 |
