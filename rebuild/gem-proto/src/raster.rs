@@ -70,8 +70,14 @@ pub fn render(gem: &Gem, cam: Camera, width: u32, height: u32, tint: [u8; 3]) ->
         // Fan-triangulate and fill.
         for t in 1..pts.len() - 1 {
             fill_triangle(
-                &mut buf, width, height, pts[0], pts[t], pts[t + 1],
-                tint, shade,
+                &mut buf,
+                width,
+                height,
+                pts[0],
+                pts[t],
+                pts[t + 1],
+                tint,
+                shade,
             );
         }
     }
@@ -96,7 +102,11 @@ fn normalize(v: [f32; 3]) -> [f32; 3] {
 
 fn reflect(l: [f32; 3], n: [f32; 3]) -> [f32; 3] {
     let d = dot(&l, &n);
-    [2.0 * d * n[0] - l[0], 2.0 * d * n[1] - l[1], 2.0 * d * n[2] - l[2]]
+    [
+        2.0 * d * n[0] - l[0],
+        2.0 * d * n[1] - l[1],
+        2.0 * d * n[2] - l[2],
+    ]
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -82,7 +82,10 @@ pub enum LifecycleState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransitionError {
-    Invalid { from: LifecycleState, to: LifecycleState },
+    Invalid {
+        from: LifecycleState,
+        to: LifecycleState,
+    },
 }
 
 impl LifecycleState {
@@ -95,12 +98,27 @@ impl LifecycleState {
                 | (LifecycleState::Created, LifecycleState::Unobservable)
                 | (LifecycleState::Active, LifecycleState::ReleaseRequested)
                 | (LifecycleState::Active, LifecycleState::Unobservable)
-                | (LifecycleState::ReleaseRequested, LifecycleState::PendingDestruction)
-                | (LifecycleState::ReleaseRequested, LifecycleState::Unobservable)
-                | (LifecycleState::PendingDestruction, LifecycleState::RemovedFromWorld)
-                | (LifecycleState::PendingDestruction, LifecycleState::Unobservable)
+                | (
+                    LifecycleState::ReleaseRequested,
+                    LifecycleState::PendingDestruction
+                )
+                | (
+                    LifecycleState::ReleaseRequested,
+                    LifecycleState::Unobservable
+                )
+                | (
+                    LifecycleState::PendingDestruction,
+                    LifecycleState::RemovedFromWorld
+                )
+                | (
+                    LifecycleState::PendingDestruction,
+                    LifecycleState::Unobservable
+                )
                 | (LifecycleState::RemovedFromWorld, LifecycleState::Reclaimed)
-                | (LifecycleState::RemovedFromWorld, LifecycleState::Unobservable)
+                | (
+                    LifecycleState::RemovedFromWorld,
+                    LifecycleState::Unobservable
+                )
         );
         if ok {
             Ok(to)
@@ -111,7 +129,10 @@ impl LifecycleState {
 
     /// Terminal states — no outgoing transitions.
     pub fn is_terminal(self) -> bool {
-        matches!(self, LifecycleState::Reclaimed | LifecycleState::Unobservable)
+        matches!(
+            self,
+            LifecycleState::Reclaimed | LifecycleState::Unobservable
+        )
     }
 }
 
@@ -202,6 +223,120 @@ pub fn check_payload_len(len: usize) -> Result<(), PayloadError> {
     Ok(())
 }
 
+// --- Machine-readable verdict schema (missing/contradictory verdicts class) ------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimVerdict {
+    pub id: String,
+    pub pass: bool,
+    pub detail: String,
+}
+
+/// The verdict ids the simulation harness must emit; missing any is a pipeline failure.
+pub const REQUIRED_SIM_VERDICT_IDS: [&str; 7] = [
+    "S1-bounded-10k",
+    "S2-delayed-gc",
+    "S3-stale-world",
+    "S4-capability-failure",
+    "S5-invalid-handle",
+    "S6-double-release",
+    "S7-determinism",
+];
+
+/// Parse `SIM-VERDICT <id> PASS|FAIL <detail>` lines; malformed lines are errors, never
+/// silently skipped (a missing verdict must fail the pipeline, not pass quietly).
+pub fn parse_sim_verdicts(text: &str) -> Result<Vec<SimVerdict>, String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let Some(rest) = line.strip_prefix("SIM-VERDICT ") else {
+            continue;
+        };
+        let mut it = rest.splitn(3, ' ');
+        let id = it
+            .next()
+            .ok_or_else(|| format!("malformed verdict line: {line}"))?;
+        let status = it
+            .next()
+            .ok_or_else(|| format!("malformed verdict line: {line}"))?;
+        let detail = it.next().unwrap_or_default().to_owned();
+        let pass = match status {
+            "PASS" => true,
+            "FAIL" => false,
+            other => return Err(format!("unknown verdict status {other:?} in: {line}")),
+        };
+        out.push(SimVerdict {
+            id: id.to_owned(),
+            pass,
+            detail,
+        });
+    }
+    Ok(out)
+}
+
+/// Enforce completeness + no contradictions: every required id present exactly once and
+/// passing. Contradiction = same id emitted twice with differing outcomes.
+pub fn validate_sim_verdicts(vs: &[SimVerdict]) -> Result<(), String> {
+    for id in REQUIRED_SIM_VERDICT_IDS {
+        let matches: Vec<&SimVerdict> = vs.iter().filter(|v| v.id == id).collect();
+        if matches.is_empty() {
+            return Err(format!("missing verdict: {id}"));
+        }
+        if matches.len() > 1 {
+            return Err(format!("contradictory duplicate verdict: {id}"));
+        }
+        if !matches[0].pass {
+            return Err(format!("verdict failed: {id} — {}", matches[0].detail));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod verdict_tests {
+    use super::*;
+
+    #[test]
+    fn well_formed_verdicts_validate() {
+        let text = REQUIRED_SIM_VERDICT_IDS
+            .iter()
+            .map(|id| format!("SIM-VERDICT {id} PASS detail"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let vs = parse_sim_verdicts(&text).unwrap();
+        validate_sim_verdicts(&vs).unwrap();
+    }
+
+    #[test]
+    fn missing_verdict_fails_pipeline() {
+        let text = "SIM-VERDICT S1-bounded-10k PASS d";
+        let vs = parse_sim_verdicts(text).unwrap();
+        assert!(validate_sim_verdicts(&vs).is_err());
+    }
+
+    #[test]
+    fn failing_verdict_fails_pipeline() {
+        let text = REQUIRED_SIM_VERDICT_IDS
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                if i == 0 {
+                    format!("SIM-VERDICT {id} FAIL leak")
+                } else {
+                    format!("SIM-VERDICT {id} PASS d")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let vs = parse_sim_verdicts(&text).unwrap();
+        assert!(validate_sim_verdicts(&vs).is_err());
+    }
+
+    #[test]
+    fn malformed_line_is_an_error_not_silence() {
+        assert!(parse_sim_verdicts("SIM-VERDICT S1 MAYBE d").is_err());
+    }
+}
+
 // --- Representative fixtures (no proprietary assets; doc 02 §5) ------------------
 
 pub mod fixtures {
@@ -210,18 +345,53 @@ pub mod fixtures {
     /// Representative catalogue shared by sim, UI and tests (doc 07 §4).
     pub fn representative_catalogue() -> Vec<CatalogRecord> {
         vec![
-            rec("MI_Amethyst", "Amethyst", "Quartz", (154, 86, 188), 3, 125_000),
-            rec("MI_Diamond", "Diamond", "Carbon", (226, 240, 255), 5, 980_000),
+            rec(
+                "MI_Amethyst",
+                "Amethyst",
+                "Quartz",
+                (154, 86, 188),
+                3,
+                125_000,
+            ),
+            rec(
+                "MI_Diamond",
+                "Diamond",
+                "Carbon",
+                (226, 240, 255),
+                5,
+                980_000,
+            ),
             rec("MI_Emerald", "Emerald", "Beryl", (22, 163, 74), 4, 640_000),
             rec("MI_Ruby", "Ruby", "Corundum", (220, 38, 38), 4, 710_000),
-            rec("MI_Sapphire", "Sapphire", "Corundum", (37, 99, 235), 4, 590_000),
+            rec(
+                "MI_Sapphire",
+                "Sapphire",
+                "Corundum",
+                (37, 99, 235),
+                4,
+                590_000,
+            ),
             rec("MI_Garnet", "Garnet", "Silicate", (185, 28, 28), 2, 95_000),
-            rec("MI_Aquamarine", "Aquamarine", "Beryl", (103, 232, 249), 3, 210_000),
+            rec(
+                "MI_Aquamarine",
+                "Aquamarine",
+                "Beryl",
+                (103, 232, 249),
+                3,
+                210_000,
+            ),
             rec("MI_Citrine", "Citrine", "Quartz", (250, 204, 21), 2, 88_000),
         ]
     }
 
-    fn rec(id: &str, name: &str, fam: &str, rgb: (u8, u8, u8), rank: u32, value: i64) -> CatalogRecord {
+    fn rec(
+        id: &str,
+        name: &str,
+        fam: &str,
+        rgb: (u8, u8, u8),
+        rank: u32,
+        value: i64,
+    ) -> CatalogRecord {
         CatalogRecord {
             id: MineralId(id.into()),
             display_name: name.into(),
@@ -243,15 +413,29 @@ mod payload_tests {
         // generated string. Our encoder escapes every backslash, so round-trip is exact.
         let path = r"C:\Users\The-Silent-Lie\dev\AbyssalEnhanced\mods\ale.lua";
         let enc = encode_payload(path).unwrap();
-        assert!(enc.contains("\\\\Users"), "backslash must be escaped: {enc}");
+        assert!(
+            enc.contains("\\\\Users"),
+            "backslash must be escaped: {enc}"
+        );
         assert_eq!(decode_payload(&enc).unwrap(), path);
     }
 
     #[test]
     fn adversarial_strings_round_trip() {
-        for s in ["", "\\", "\"", "\\n literal", r#"quote" and \ back"#, "C:\\x\\y"] {
+        for s in [
+            "",
+            "\\",
+            "\"",
+            "\\n literal",
+            r#"quote" and \ back"#,
+            "C:\\x\\y",
+        ] {
             let enc = encode_payload(s).unwrap();
-            assert_eq!(decode_payload(&enc).unwrap(), s, "round-trip failed for {s:?}");
+            assert_eq!(
+                decode_payload(&enc).unwrap(),
+                s,
+                "round-trip failed for {s:?}"
+            );
         }
     }
 

@@ -50,18 +50,32 @@ pub fn round_brilliant() -> Gem {
         .collect();
     // Ring C: upper girdle (16, twice the angular density).
     let c: Vec<usize> = (0..2 * N)
-        .map(|j| idx(1.0, std::f32::consts::TAU * j as f32 / (2 * N) as f32, HG / 2.0))
+        .map(|j| {
+            idx(
+                1.0,
+                std::f32::consts::TAU * j as f32 / (2 * N) as f32,
+                HG / 2.0,
+            )
+        })
         .collect();
     // Ring D: lower girdle.
     let d: Vec<usize> = (0..2 * N)
-        .map(|j| idx(1.0, std::f32::consts::TAU * j as f32 / (2 * N) as f32, -HG / 2.0))
+        .map(|j| {
+            idx(
+                1.0,
+                std::f32::consts::TAU * j as f32 / (2 * N) as f32,
+                -HG / 2.0,
+            )
+        })
         .collect();
     // Culet.
     let e = idx(0.0, 0.0, -HP);
 
     let mut facets: Vec<Facet> = Vec::with_capacity(57);
     // 1 table octagon.
-    facets.push(Facet { verts: a.iter().map(|&v| verts[v]).collect() });
+    facets.push(Facet {
+        verts: a.iter().map(|&v| verts[v]).collect(),
+    });
     // 8 crown quads A→B.
     for i in 0..N {
         let j = (i + 1) % N;
@@ -74,11 +88,20 @@ pub fn round_brilliant() -> Gem {
         let j = (i + 1) % N;
         // quad over sector i: B_i B_{i+1} C_{2i} C_{2i+1}
         facets.push(Facet {
-            verts: vec![verts[b[i]], verts[b[j]], verts[c[2 * i + 1]], verts[c[2 * i]]],
+            verts: vec![
+                verts[b[i]],
+                verts[b[j]],
+                verts[c[2 * i + 1]],
+                verts[c[2 * i]],
+            ],
         });
         // triangle filling the odd gap: C_{2i+1} B_{i+1} C_{2i+2}
         facets.push(Facet {
-            verts: vec![verts[c[2 * i + 1]], verts[b[j]], verts[c[(2 * i + 2) % (2 * N)]]],
+            verts: vec![
+                verts[c[2 * i + 1]],
+                verts[b[j]],
+                verts[c[(2 * i + 2) % (2 * N)]],
+            ],
         });
     }
     // 16 girdle band quads C→D.
@@ -165,7 +188,11 @@ impl Gem {
                         (v[2] * 1e4).round() as i64,
                     )
                 };
-                let e = if key(a) <= key(b) { (key(a), key(b)) } else { (key(b), key(a)) };
+                let e = if key(a) <= key(b) {
+                    (key(a), key(b))
+                } else {
+                    (key(b), key(a))
+                };
                 *edges.entry(e).or_insert(0) += 1;
             }
             // Non-degenerate area (Newell length > eps).

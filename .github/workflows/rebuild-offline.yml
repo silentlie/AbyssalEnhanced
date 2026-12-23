@@ -1,0 +1,52 @@
+name: rebuild-offline-checks
+
+# Game-free verification pipeline (directive §3). Runs on every push/PR touching the
+# rebuild workspace. The expensive native stages (preview with real GPU, homelab runner)
+# stay local/explicit; Miri and coverage are deferred to M5 per docs/rebuild/10 (tooling
+# gaps: nightly-only components, llvm-cov absent) — recorded here so the skip is a
+# decision, not an omission.
+
+on:
+  push:
+    branches: [phase-1h/rust-rebuild]
+    paths:
+      - "rebuild/**"
+      - ".github/workflows/rebuild-offline.yml"
+  pull_request:
+    branches: [phase-1h/rust-rebuild]
+    paths:
+      - "rebuild/**"
+      - ".github/workflows/rebuild-offline.yml"
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rebuild
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rebuild
+      - name: Formatting
+        run: cargo fmt --check
+      - name: Cargo check
+        run: cargo check --workspace --all-targets
+      - name: Clippy (warnings denied)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests (nextest, parallel)
+        run: |
+          cargo install cargo-nextest --locked -q
+          cargo nextest run --workspace
+      - name: Deterministic simulation (10k cycles, bounded accounting)
+        run: cargo run -p rebuild-sim --release --bin simharness
+      - name: Asset + configuration validation
+        run: cargo run -p xtask -- validate
+      - name: Dependency validation (cargo-deny)
+        run: |
+          cargo install cargo-deny --locked -q
+          cargo deny check licenses advisories

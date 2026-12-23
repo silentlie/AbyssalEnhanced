@@ -3,8 +3,8 @@
 //! a given input sequence produces identical state and identical verdict lines.
 
 use rebuild_core::{
-    CallbackCount, CatalogRecord, EngineAdapter, FrameCount, LifecycleState, Money, MineralId,
-    ResourceHandle, WorldId, fixtures,
+    fixtures, CallbackCount, CatalogRecord, EngineAdapter, FrameCount, LifecycleState, MineralId,
+    Money, ResourceHandle, WorldId,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -18,7 +18,11 @@ pub struct VirtualClock {
 
 impl VirtualClock {
     pub fn new() -> Self {
-        Self { now_ms: 0, frame: FrameCount(0), callbacks: CallbackCount(0) }
+        Self {
+            now_ms: 0,
+            frame: FrameCount(0),
+            callbacks: CallbackCount(0),
+        }
     }
     /// Advance `n` frames at `fps`; one engine tick callback per frame (deliberately
     /// equal here so tests can prove the two counters stay separate types).
@@ -111,8 +115,16 @@ impl SimEngine {
             .map(|i| CatalogRecord {
                 id: MineralId(format!("MI_STRESS_{i:05}")),
                 display_name: format!("Stress Mineral {i:05}"),
-                family: if i % 2 == 0 { "Quartz".into() } else { "Beryl".into() },
-                colour_rgb: ((i % 256) as u8, ((i * 7) % 256) as u8, ((i * 13) % 256) as u8),
+                family: if i % 2 == 0 {
+                    "Quartz".into()
+                } else {
+                    "Beryl".into()
+                },
+                colour_rgb: (
+                    (i % 256) as u8,
+                    ((i * 7) % 256) as u8,
+                    ((i * 13) % 256) as u8,
+                ),
                 rank: (i % 5) as u32,
                 value_minor: Money((i as i64) * 1000),
             })
@@ -264,7 +276,11 @@ mod tests {
         assert_eq!(sim.pending_count(), 0, "pending destruction queue leaked");
         assert_eq!(sim.accounting.total_alloc, sim.accounting.total_free);
         // Constant bound independent of cycle count (delayed-GC overlap + switch bursts).
-        assert!(sim.accounting.peak_live <= 16, "peak live bounded, got {}", sim.accounting.peak_live);
+        assert!(
+            sim.accounting.peak_live <= 16,
+            "peak live bounded, got {}",
+            sim.accounting.peak_live
+        );
         // Callbacks and frames stayed distinct counters throughout (defect #1 class).
         assert_eq!(sim.clock.frame, FrameCount(50_120));
         assert_eq!(sim.clock.callbacks, CallbackCount(50_120));
@@ -298,7 +314,10 @@ mod tests {
         let mut sim = SimEngine::new();
         sim.set_missing_capability("resource_io");
         let h = ResourceHandle("font_arial".into());
-        assert!(!sim.request_resource(&h), "missing capability must refuse, not fabricate");
+        assert!(
+            !sim.request_resource(&h),
+            "missing capability must refuse, not fabricate"
+        );
         assert_eq!(sim.accounting.refused_requests, 1);
     }
 
@@ -314,7 +333,10 @@ mod tests {
         let mut sim = SimEngine::new();
         let h = sim.open_session();
         sim.switch_world(WorldId(2));
-        assert!(!sim.request_resource(&h), "handle from old world must be refused");
+        assert!(
+            !sim.request_resource(&h),
+            "handle from old world must be refused"
+        );
     }
 
     #[test]

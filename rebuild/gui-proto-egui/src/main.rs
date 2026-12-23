@@ -3,7 +3,10 @@
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let out = args.get(1).cloned().unwrap_or_else(|| "screenshot.png".into());
+    let out = args
+        .get(1)
+        .cloned()
+        .unwrap_or_else(|| "screenshot.png".into());
     let width: u32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1280);
     let height: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(720);
 
