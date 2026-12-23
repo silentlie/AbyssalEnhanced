@@ -399,7 +399,6 @@ fn fields(ui: &mut Ui, rec: &CatalogRecord, theme: Theme) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render_frame_events;
 
     fn key(k: egui::Key) -> egui::Event {
         egui::Event::Key {
