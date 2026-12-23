@@ -20,12 +20,12 @@ dependencies, Rust-first where technically practical.
 | Deliverable | Status | Notes |
 |---|---|---|
 | 00-status.md | IN PROGRESS | this document |
-| 01-existing-product.md | DISPATCHED | repo + issues/PRs/workflows/simulators analysis; capability classification Retain/Redesign/Consolidate/Remove/Defer/Investigate |
-| 02-game-resource-inventory.md | DISPATCHED | resource discovery + machine-readable registry design; discovered vs experimentally-verified distinction |
-| 03-rust-interop-feasibility.md | DISPATCHED | architectures A–E against pinned UE4SS 4.0.0 / UE 5.7.4; primary sources required |
-| 04-gui-framework-evaluation.md | DISPATCHED | egui/Slint/UMG/Iced/custom/hybrid; DX11/DX12/WARP; game asset reuse; offline simulation support |
-| 05-visual-design-exploration.md | PENDING | needs GUI prototype (§12) first |
-| 06-verification-strategy.md | STARTING | cargo tooling availability + warm-build benchmarks locally |
+| 01-existing-product.md | RUNNING | child sa-0-b49e38f4; repo + issues/PRs/workflows/simulators analysis; capability classification Retain/Redesign/Consolidate/Remove/Defer/Investigate |
+| 02-game-resource-inventory.md | DONE (commit 3799c08) | evidence-grounded; verification ladder L0–L3; registry design `rebuild/resource-registry.json`; reuse hierarchy T1–T4; discovered vs runtime-resolved vs loaded-confirmed tagging |
+| 03-rust-interop-feasibility.md | QUEUED | dispatches when a delegation slot frees (pool capacity 1); key in-repo evidence: patternsleuth Rust lib already links into the UE4SS cppmod chain |
+| 04-gui-framework-evaluation.md | QUEUED | same; WARP compatibility is the critical constraint (CI renders on WARP) |
+| 05-visual-design-exploration.md | PENDING | needs GUI prototype (§12) first; visual references identified: docs/codex-sidebar-redesign.md (iterations 13–14), docs/native-visual-audit.md, docs/phase-1c/1d rendering isolation; no PNGs committed — screenshots live in CI artifacts; gui_simulator is a browser-based HTML mirror (server.py screenshot path) |
+| 06-verification-strategy.md | DONE skeleton (commit 3799c08) | measured warm-build baselines: check 100ms / build 438ms / test 2.2s / clippy 488ms (minimal crate); tool gaps: nextest, deny, llvm-cov, miri MISSING; semantic-type + unsafe policy + xtask command set specified; 9 defect-regression scenarios mapped from Phase 1G |
 | 07-offline-simulation.md | PENDING | after interface design stabilises |
 | 08-gemstone-rendering.md | PENDING | independent rendering investigation |
 | 09-architecture-decision.md | PENDING | needs 03/04/08 + prototypes |
