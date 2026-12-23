@@ -419,7 +419,7 @@ mod tests {
         let first = app.filtered()[0].id.clone();
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(1.0);
-        let press = |k: egui::Key| {
+        let press = |k: egui::Key, app: &mut App| {
             let out = ctx.run_ui(
                 egui::RawInput {
                     events: vec![key(k)],
@@ -429,15 +429,15 @@ mod tests {
             );
             out.textures_delta.clear();
         };
-        press(egui::Key::ArrowDown);
+        press(egui::Key::ArrowDown, &mut app);
         assert_eq!(app.selected, Some(first.clone()));
-        press(egui::Key::ArrowUp);
+        press(egui::Key::ArrowUp, &mut app);
         assert_ne!(
             app.selected,
             Some(first.clone()),
             "wrap-around moves selection"
         );
-        press(egui::Key::Escape);
+        press(egui::Key::Escape, &mut app);
         assert!(!app.opened && app.session.is_none());
     }
 
