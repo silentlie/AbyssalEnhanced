@@ -327,18 +327,16 @@ namespace AleMods
     // Phase 1G §2: verify world identity matches expected map (Map_Game for experiments).
     // Returns true if world name contains the expected substring, false otherwise.
     static bool VerifyWorldIdentity(const wchar_t* expectedSubstring) {
-        if (g_state.worldName.Len() == 0) {
+        if (g_state.worldName.IsEmpty()) {
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world identity verification FAILED — world name unavailable\n"));
             return false;
         }
-        // Convert FString to std::wstring for comparison.
-        std::wstring wname(g_state.worldName.GetData(), g_state.worldName.Len());
-        std::wstring wexpected(expectedSubstring);
-        if (wname.find(wexpected) != std::wstring::npos) {
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world identity VERIFIED — {} contains '{}'\n"), wname, wexpected);
+        // Use FString's native Contains() method instead of converting to std::wstring.
+        if (g_state.worldName.Contains(expectedSubstring)) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world identity VERIFIED — {} contains '{}'\n"), g_state.worldName, expectedSubstring);
             return true;
         }
-        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world identity MISMATCH — {} does not contain '{}' (expected workshop/Map_Game for Phase 1G experiments)\n"), wname, wexpected);
+        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world identity MISMATCH — {} does not contain '{}' (expected workshop/Map_Game for Phase 1G experiments)\n"), g_state.worldName, expectedSubstring);
         return false;
     }
 
