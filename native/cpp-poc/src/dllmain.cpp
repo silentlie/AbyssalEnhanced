@@ -90,6 +90,7 @@
 
 #include <string>
 #include <vector>
+#include <chrono>
 
 namespace AleMods
 {
@@ -109,6 +110,11 @@ namespace AleMods
     // them into the generic tallies and the two experiments adjudicate independently.
     constexpr int kCaptureTargets[3] = { 1, 10, 100 };
     constexpr int kCaptureStageBase = 1000;
+    // Phase 1F §1: extended measurement windows (seconds after the FINAL destruction request).
+    // The original 120-frame measurement (kFinalSettleFrames) is preserved as-is in phase 12;
+    // these windows are ADDITIONAL wall-clock observations for GC-latency characterisation (§3).
+    constexpr int kExtendedWindowsSec[4] = { 60, 120, 300, 600 };
+    constexpr int kExtendedPollFrames = 10; // ~3 s under WARP; poll interval for time checks
 
     // File-scope state: LuaFunction is a raw function pointer (no captures allowed).
     struct PoCState {
@@ -131,6 +137,16 @@ namespace AleMods
         int cyclePhase = 0;                          // 0=spawn-wait, 1=destroy-wait
         int captureDone = 0;                         // §5 E4 capture cycles spawned+requested so far
         int captureStage = 0;                        // index into kCaptureTargets (E4 escalation)
+        // Phase 1F: time-based extended measurement windows (60/120/300/600 s after the
+        // final destruction request). steady_clock gives wall-clock truth regardless of
+        // WARP frame rate; the step machine polls every ~3 s and fires at each threshold.
+        std::chrono::steady_clock::time_point finalDestroyTime{}; // when the last capture destroy was requested
+        bool finalDestroyRecorded = false;           // guard: only the LAST destroy request stamps this
+        int extendedWindowIdx = 0;                   // index into kExtendedWindows (0=60s … 3=600s)
+        // Phase 1F item 5: Lua-route comparison experiment state.
+        int luaRouteDone = 0;                        // Lua-route capture cycles completed
+        int luaRouteStage = 0;                       // Lua-route escalation stage (reuse kCaptureTargets)
+        bool luaRoutePhaseActive = false;            // true while the Lua-route churn is running
     };
     static PoCState g_state;
 
@@ -292,6 +308,8 @@ namespace AleMods
                 g_state.world = world;
                 g_state.worldName = FString(wname.c_str());
                 Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world bootstrapped via UEHelpers route: {}\n"), world->GetFullName());
+                // Phase 1F §4: log world identity for Map_Game vs Map_Menu discrimination.
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: WORLD_IDENTITY — {} (Phase 1F §4: Map_Game repetition requires this world or a transition mechanism)\n"), world->GetFullName());
                 return 0;
             }
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world bootstrap FAILED — StaticFindObject returned null for {} (reason recorded)\n"), wname);
@@ -655,6 +673,12 @@ namespace AleMods
         }
         // cyclePhase == 1: request destruction of the rig spawned in the previous step.
         RequestDestroy(g_state.pendingRecordIdx);
+        // Phase 1F §1: stamp wall-clock time of the FINAL destruction request (last rig
+        // of the last stage). Extended measurement windows count from this instant.
+        if (g_state.captureStage >= 2 && g_state.captureDone >= kCaptureTargets[2] && !g_state.finalDestroyRecorded) {
+            g_state.finalDestroyTime = std::chrono::steady_clock::now();
+            g_state.finalDestroyRecorded = true;
+        }
         g_state.pendingRecordIdx = -1;
         g_state.cyclePhase = 0;
         const int target = kCaptureTargets[g_state.captureStage];
@@ -830,6 +854,9 @@ namespace AleMods
             break;
         }
         case 12: { // E4 authoritative final: re-verify EVERY capture record + the control.
+            // Phase 1F §2: the original 120-frame measurement is PRESERVED here for comparison.
+            // The terminal verdict is deferred to phase 17 (after extended windows) so the
+            // ACCEPTANCE VERDICT reflects the final GC state, not an intermediate snapshot.
             for (auto& r : g_state.records)
                 if (!r.isControl && r.stage >= kCaptureStageBase) VerifyRecordInPlace(r, true);
             ActorRecord& ctrl = g_state.records[0];
@@ -847,7 +874,83 @@ namespace AleMods
                 g_state.captureDone, t.spawned, t.destroyed, t.pending, t.surviving, t.unobservable, g_state.controlCalibrated ? STR("true") : STR("false"));
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: networkActors {} (secondary, non-authoritative); availMem={}MB\n"),
                 NetworkActorCountSecondary(), AvailableMemoryMB());
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ACCEPTANCE VERDICT — {} (E4 production-equivalent SceneCapture2D lifecycle; zero-orphan criterion requires every capture rig verified destroyed with a calibrated control; E3 generic adjudication logged above)\n"), vname);
+            // Phase 1F §1: begin extended time-based measurement windows. If finalDestroyTime
+            // was not stamped (e.g., abort path), skip to terminal verdict immediately.
+            if (!g_state.finalDestroyRecorded) {
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ACCEPTANCE VERDICT — {} (E4; extended windows skipped — final destroy timestamp unavailable)\n"), vname);
+                g_state.dormant = true;
+            } else {
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: E4 120-frame measurement preserved above; beginning Phase 1F extended measurement windows (60/120/300/600 s after final destroy request)\n"));
+                g_state.phase = 13;
+                g_state.extendedWindowIdx = 0;
+                ArmNextStep(kExtendedPollFrames);
+            }
+            break;
+        }
+        // ---- Phase 1F §1-§3: extended time-based measurement windows -------------------------
+        // Each phase polls every ~3 s (kExtendedPollFrames) until wall-clock elapsed time since
+        // the final destruction request crosses its threshold, then measures ALL capture records
+        // individually (§3: actor identities + GC event tracking via state transitions between
+        // windows). The original 120-frame measurement (phase 12) is preserved for comparison.
+        case 13: case 14: case 15: case 16: {
+            const int winIdx = g_state.phase - 13; // 0=60s, 1=120s, 2=300s, 3=600s
+            const int thresholdSec = kExtendedWindowsSec[winIdx];
+            auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::steady_clock::now() - g_state.finalDestroyTime).count();
+            if (elapsed < thresholdSec) {
+                // Not yet at threshold: poll again shortly.
+                ArmNextStep(kExtendedPollFrames);
+                return;
+            }
+            // Threshold reached: measure all capture records individually (§3).
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: EXTENDED WINDOW +{}s (actual elapsed {}s since final destroy request) — per-actor GC tracking:\n"),
+                thresholdSec, elapsed);
+            int destroyed = 0, pending = 0, surviving = 0, unobservable = 0;
+            for (auto& r : g_state.records) {
+                if (r.isControl || r.stage < kCaptureStageBase) continue;
+                VerifyRecordInPlace(r, true); // forced re-verify: fresh evidence at this window
+                switch (Classify(r)) {
+                case LifecycleState::DestroyedVerified: ++destroyed; break;
+                case LifecycleState::PendingDestruction: ++pending; break;
+                case LifecycleState::Surviving: ++surviving; break;
+                default: ++unobservable; break;
+                }
+            }
+            // Control must still be alive for the measurement to be trusted.
+            ActorRecord& ctrl = g_state.records[0];
+            VerifyRecordInPlace(ctrl, true);
+            bool ctrlAlive = (ctrl.verify == ActorRecord::VerifyResult::ResolvedSurviving);
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: EXTENDED WINDOW +{}s TALLY — destroyed={} pending={} surviving={} unobservable={} controlAlive={} availMem={}MB\n"),
+                thresholdSec, destroyed, pending, surviving, unobservable, ctrlAlive ? STR("true") : STR("false"), AvailableMemoryMB());
+            // Advance to next window or terminal verdict.
+            ++g_state.extendedWindowIdx;
+            if (g_state.extendedWindowIdx >= 4) {
+                g_state.phase = 17;
+                ArmNextStep(kExtendedPollFrames); // immediate: no wait needed
+            } else {
+                g_state.phase = g_state.phase + 1;
+                ArmNextStep(kExtendedPollFrames);
+            }
+            break;
+        }
+        case 17: { // Phase 1F terminal verdict: based on the LAST extended window measurement.
+            // Re-verify all capture records one final time (authoritative state at +600s).
+            for (auto& r : g_state.records)
+                if (!r.isControl && r.stage >= kCaptureStageBase) VerifyRecordInPlace(r, true);
+            ActorRecord& ctrl = g_state.records[0];
+            VerifyRecordInPlace(ctrl, true);
+            g_state.controlCalibrated = (ctrl.verify == ActorRecord::VerifyResult::ResolvedSurviving);
+            std::vector<ActorRecord> capRecords;
+            for (const auto& r : g_state.records)
+                if (!r.isControl && r.stage >= kCaptureStageBase) capRecords.push_back(r);
+            const CaptureTally t = TallyCaptures();
+            Verdict v = FinalVerdict(capRecords, g_state.controlCalibrated);
+            const wchar_t* vname = L"INCONCLUSIVE";
+            if (v == Verdict::PassZeroOrphan) vname = L"PASS-ZERO-ORPHAN";
+            else if (v == Verdict::FailOrphans) vname = L"FAIL-ORPHANS";
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: E4 PHASE-1F FINAL after extended windows — owned={} destroyed={} pending={} surviving={} unobservable={} controlCalibrated={}\n"),
+                t.spawned, t.destroyed, t.pending, t.surviving, t.unobservable, g_state.controlCalibrated ? STR("true") : STR("false"));
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ACCEPTANCE VERDICT — {} (E4 + Phase 1F extended measurement windows; zero-orphan criterion requires every capture rig verified destroyed with a calibrated control; E3 generic adjudication logged above)\n"), vname);
             g_state.dormant = true; // experiment complete
             break;
         }
@@ -866,7 +969,7 @@ namespace AleMods
     class AleNativePoc : public RC::CppUserModBase {
     public:
         AleNativePoc() {
-            ModVersion = STR("0.5");
+            ModVersion = STR("0.6");
             ModName = STR("AleNativePoc");
             ModAuthors = STR("AbyssalEnhanced");
             ModDescription = STR("Native destruction PoC: value-record lifecycle accounting + staged 1/10/100 churn with control calibration + production-equivalent SceneCapture2D lifecycle (E4)");

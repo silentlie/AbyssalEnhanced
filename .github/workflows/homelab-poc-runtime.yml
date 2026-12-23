@@ -28,7 +28,7 @@ on:
       release_tag:
         description: 'Private release tag holding the AleNativePoc.dll asset'
         required: true
-        default: 'poc-runtime-binaries-e4-v2'
+        default: 'poc-runtime-binaries-phase-1f'
       expected_sha256:
         description: 'Expected SHA-256 (hex) of AleNativePoc.dll, verified before load'
         required: true
@@ -37,8 +37,8 @@ on:
 # git history here — the integrity gate is auditable, and a rebuild updates the asset
 # and this constant together in one commit.
 env:
-  POC_RELEASE_TAG: poc-runtime-binaries-e4-v2
-  POC_EXPECTED_SHA256: 43cbfc4f5897576e418a5ddbe418cb615e0193310077ecfff43fa86e638ca98f
+  POC_RELEASE_TAG: poc-runtime-binaries-phase-1f
+  POC_EXPECTED_SHA256: 6202b70e8f9a802275e0f9b79774aa9d453489f82c3174ebc4786663bad0abc2
 
 # Never overlap: the experiment mutates shared game state at fixed paths.
 concurrency:
@@ -170,8 +170,9 @@ jobs:
             }
           }
 
-          $deadline = (Get-Date).AddMinutes(100)   # E3 generic 1→10→100 ≈ 35 min + E4 capture 1→10→100 ≈ 45 min + margins
+          $deadline = (Get-Date).AddMinutes(130)   # Phase 1F: E3 ~35min + E4 ~45min + extended windows ~15min + margins
           $verdict = $false
+          $verdictValue = ''
           $sawAny = $false
           $everRead = $false
           $unreadableNoted = $false
@@ -181,7 +182,13 @@ jobs:
             $polls++
             $c = Read-Shared $log
             if ($c) { $everRead = $true }
-            if ($c -match 'ACCEPTANCE VERDICT') { $verdict = $true; Write-Host 'PoC ACCEPTANCE VERDICT observed in log'; break }
+            if ($c -match 'ACCEPTANCE VERDICT') {
+              $verdict = $true
+              # Phase 1F §7: parse the actual verdict value for CI conclusion.
+              if ($c -match 'ACCEPTANCE VERDICT\s*[—–-]\s*(\S+)') { $verdictValue = $Matches[1] }
+              Write-Host "PoC ACCEPTANCE VERDICT observed in log; value='$verdictValue'"
+              break
+            }
             if ($c -match '\[AleNativePoc\]') { $sawAny = $true }
             # Fast-fail (§2 safe rollback): ONLY when the log was actually readable and still
             # shows zero [AleNativePoc] lines after ~4 min — a denied read proves nothing about
@@ -210,7 +217,15 @@ jobs:
           # been denied the whole window — run 51071012137).
           if (-not $verdict -and $final -match 'ACCEPTANCE VERDICT') {
             $verdict = $true
-            Write-Host 'ACCEPTANCE VERDICT found in the post-kill log read (live polling could not read the held log)'
+            if ($final -match 'ACCEPTANCE VERDICT\s*[—–-]\s*(\S+)') { $verdictValue = $Matches[1] }
+            Write-Host "ACCEPTANCE VERDICT found in the post-kill log read; value='$verdictValue'"
+          }
+
+          # Phase 1F §7: verdict-aware CI conclusion. The job FAILS when the verdict is not
+          # PASS-ZERO-ORPHAN so the CI badge reflects the true acceptance outcome. Evidence
+          # is still captured below (the artifact upload step has if:always()).
+          if ($verdict -and $verdictValue -ne 'PASS-ZERO-ORPHAN') {
+            Write-Host "::warning::PoC verdict is '$verdictValue' (expected PASS-ZERO-ORPHAN) — job will fail per Phase 1F §7"
           }
 
           # Evidence bundle (§2 crash diagnostics + §7 per-experiment results).
@@ -225,8 +240,15 @@ jobs:
           if (Test-Path $gameLogs) { Get-ChildItem $gameLogs -Filter '*.log' -File -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName $evDir -Force } }
           $crashes = Join-Path $env:LOCALAPPDATA 'GCMC\Saved\Crashes'
           if (Test-Path $crashes) { Copy-Item $crashes (Join-Path $evDir 'Crashes') -Recurse -Force -ErrorAction SilentlyContinue }
-          Write-Host "Captured $($pocLines.Count) PoC evidence lines; verdict=$verdict"
-          if (-not $verdict) { Write-Host 'WARNING: no ACCEPTANCE VERDICT within the deadline (timeout or early exit) — recorded, not a silent pass' }
+          Write-Host "Captured $($pocLines.Count) PoC evidence lines; verdict=$verdict value='$verdictValue'"
+          if (-not $verdict) {
+            Write-Host 'WARNING: no ACCEPTANCE VERDICT within the deadline (timeout or early exit) — recorded, not a silent pass'
+            throw 'No ACCEPTANCE VERDICT observed — job fails per Phase 1F §7 (verdict-aware CI conclusion)'
+          }
+          # Phase 1F §7: fail the job when the verdict is not PASS-ZERO-ORPHAN.
+          if ($verdictValue -ne 'PASS-ZERO-ORPHAN') {
+            throw "PoC verdict is '$verdictValue' (expected PASS-ZERO-ORPHAN) — job fails per Phase 1F §7"
+          }
 
       - name: Restore environment (always, including failure)
         shell: pwsh
