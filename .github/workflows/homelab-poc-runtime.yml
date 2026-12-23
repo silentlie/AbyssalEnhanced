@@ -54,6 +54,43 @@ jobs:
     runs-on: [self-hosted, Windows, X64, homelab, ue574, warp]
     timeout-minutes: 150
     steps:
+      - name: Pre-run cleanup (remove stale AleNativePoc from failed runs)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $game = 'C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64'
+          $modsDir = Join-Path $game 'ue4ss\Mods'
+          $pocDir = Join-Path $modsDir 'AleNativePoc'
+          
+          # Kill any stray game process that might hold the DLL lock.
+          if (Get-Process -Name 'GCMC-Win64-Shipping' -ErrorAction SilentlyContinue) {
+            Write-Host 'Killing stray game process holding DLL lock...'
+            Get-Process -Name 'GCMC-Win64-Shipping' | Stop-Process -Force
+            Start-Sleep -Seconds 5
+          }
+          
+          # Remove stale AleNativePoc directory if it exists.
+          if (Test-Path $pocDir) {
+            Write-Host "Removing stale Mods/AleNativePoc directory..."
+            try {
+              Remove-Item -LiteralPath $pocDir -Recurse -Force -ErrorAction Stop
+              Write-Host 'Stale AleNativePoc removed successfully'
+            } catch {
+              Write-Host "::warning::Could not remove stale AleNativePoc: $_"
+            }
+          }
+          
+          # Restore mods.txt if a backup exists from a previous failed run.
+          $work = Join-Path $env:RUNNER_TEMP 'poc-deploy'
+          $backup = Join-Path $work 'mods.txt.bak'
+          $modsTxt = Join-Path $game 'ue4ss\Mods\mods.txt'
+          if ((Test-Path $backup) -and (Test-Path $modsTxt)) {
+            Write-Host 'Restoring mods.txt from previous run backup...'
+            Copy-Item -LiteralPath $backup -Destination $modsTxt -Force
+          }
+          
+          Write-Host 'Pre-run cleanup complete'
+
       - name: Download + verify DLL (abort on mismatch, before any install)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
