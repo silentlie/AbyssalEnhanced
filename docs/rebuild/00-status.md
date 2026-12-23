@@ -23,11 +23,11 @@ dependencies, Rust-first where technically practical.
 | 01-existing-product.md | DONE (commit pending→pushed) | child sa-0-b49e38f4; 894 lines; 44 capabilities classified Retain(14)/Redesign(8)/Consolidate(4)/Remove(6)/Defer(4)/Investigate(5); evidence-cited; classifications flagged for cross-check against 02/03/04/06 before doc 09 treats them as final |
 | 02-game-resource-inventory.md | DONE (commit 3799c08) | evidence-grounded; verification ladder L0–L3; registry design `rebuild/resource-registry.json`; reuse hierarchy T1–T4; discovered vs runtime-resolved vs loaded-confirmed tagging |
 | 03-rust-interop-feasibility.md | DONE (committed) | child sa-0-42351f99; 49 KB; **Architecture A recommended** (Rust staticlib core + minimal handwritten C++ cppmod adapter, cbindgen-hardened) — only option with the boundary shape production-proven inside UE4SS 4.0.0 itself (patternsleuth_bind via Corrosion, UnrealInitializer.cpp:581/622) and full delivery chain proven on this game build; C fails SEI/RO/MI; D fails in-world visual quality; E passes gates but forfeits Rust-first; B rests on archived autocxx upstream; 8 open questions recorded |
-| 04-gui-framework-evaluation.md | RUNNING | child sa-0-f0c6e667 (full context steered in); WARP compatibility critical; consistent with Architecture A direction |
+| 04-gui-framework-evaluation.md | DONE (committed) | child sa-0-f0c6e667; 39 KB; no premature commitment — two-track prototype (egui + Slint software renderer) sharing one blit-into-render-target harness; native UMG fallback contingent on a §10 ruling; WARP section critical (wgpu-on-WARP works but pixel-proportional-slow; glow fails GPU-less; egui_kittest open WARP crash #8918); asset-reuse runtime readback UNVERIFIED = strongest UMG argument; 8 open questions for 09 |
 | 05-visual-design-exploration.md | PENDING | needs GUI prototype (§12) first; visual references identified: docs/codex-sidebar-redesign.md (iterations 13–14), docs/native-visual-audit.md, docs/phase-1c/1d rendering isolation; no PNGs committed — screenshots live in CI artifacts; gui_simulator is a browser-based HTML mirror (server.py screenshot path) |
 | 06-verification-strategy.md | DONE skeleton (commit 3799c08) | measured warm-build baselines: check 100ms / build 438ms / test 2.2s / clippy 488ms (minimal crate); tool gaps: nextest, deny, llvm-cov, miri MISSING; semantic-type + unsafe policy + xtask command set specified; 9 defect-regression scenarios mapped from Phase 1G |
 | 07-offline-simulation.md | DONE design | domain model + deterministic virtual clock + configurable GC schedules + same-UI-offline mandate + nine regression scenarios + interface contract tests; interface shape provisional pending 09 |
-| 08-gemstone-rendering.md | PENDING | independent rendering investigation |
+| 08-gemstone-rendering.md | RUNNING | child sa-0-ef0c9de1 (full context steered in); seven options incl. independent Rust rendering, procedural geometry, static game-icon fallback; legacy capture-rig cost analysis from Phase 1C/1D history |
 | 09-architecture-decision.md | PENDING | needs 03/04/08 + prototypes |
 | 10-product-roadmap.md | PENDING | needs 09 |
 
@@ -37,12 +37,12 @@ dependencies, Rust-first where technically practical.
   `cb0f298a21946c9190dfe3c7091a9257553a6a41297d72ca7d91dbfb0955b5fc`). Started
   2026-12-23 ~12:22Z; expected ~8–9h. Do NOT cancel, restart, modify its environment,
   or duplicate watchers. Artifacts to be retrieved after completion and recorded here.
-- **2026-12-24 ~01:30Z check: still in_progress at ~13.2 h elapsed** — past the
-  8–9 h estimate and past the 560-min job timeout (self-hosted timeout enforcement
-  appears delayed). Runner `homelab-windows-ci` is ONLINE and BUSY (job genuinely
-  executing, attempt=1, no annotations). Per §3 the run is NOT touched; the single
-  watcher remains attached. If it exceeds ~24 h total, treat as infrastructure
-  failure and report (do not cancel without user direction).
+- **2026-12-23 ~16:30Z check: in_progress at ~4.1 h elapsed** — squarely inside the
+  expected 8–9 h window (earlier "13.2 h" note in this doc was a timezone misread:
+  delegation timestamps are local EAS = UTC+10; runner online+busy is normal mid-job
+  behaviour). Per §3 the run is NOT touched; the single watcher remains attached.
+  Escalation threshold corrected: investigate only if it exceeds ~10.5 h total
+  (560-min job timeout + enforcement margin); do not cancel without user direction.
 - Baseline for comparison: run 51276202063 (Experiment A, PASS-ZERO-ORPHAN in Map_Game).
 - PR #51 and issues #47/#50 stay OPEN pending explicit approval.
 - No additional legacy experiments will be launched; no legacy-specific remediation
