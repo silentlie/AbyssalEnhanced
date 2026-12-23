@@ -49,12 +49,14 @@ dependencies, Rust-first where technically practical.
 - Next: doc 05 visual direction (child sa-0-c45769f1, seeded with prototype
   screenshots); GUI track 2 (Slint software renderer); doc 09 architecture decision.
 
-## Legacy Phase 1G experiment (running — untouched per §3)
+## Legacy Phase 1G experiment (COMPLETED 2026-12-23 20:09Z — gates failed, adjudicated below)
 
 - Run **51331124327** (matrix [Ac, E, B, D, C], commit `19378a0`, binary SHA-256
-  `cb0f298a21946c9190dfe3c7091a9257553a6a41297d72ca7d91dbfb0955b5fc`). Started
-  2026-12-23 ~12:22Z; expected ~8–9h. Do NOT cancel, restart, modify its environment,
-  or duplicate watchers. Artifacts to be retrieved after completion and recorded here.
+  `cb0f298a21946c9190dfe3c7091a9257553a6a41297d72ca7d91dbfb0955b5fc`) completed at
+  2026-12-23T20:09:56Z with conclusion=FAILURE: E/B/D NO-VERDICT (impl defects D6/D7,
+  adjudicated in the table below). Artifacts retrieved and preserved locally
+  (`$TMPDIR/poc51331.zip` + extracted tree); single watcher exited on completion; no
+  duplicate watchers created; run environment untouched throughout per §3.
 - **2026-12-23 ~16:30Z check: in_progress at ~4.1 h elapsed** — squarely inside the
   expected 8–9 h window (earlier "13.2 h" note in this doc was a timezone misread:
   delegation timestamps are local EAS = UTC+10; runner online+busy is normal mid-job
@@ -99,10 +101,32 @@ and MUST be accounted for when interpreting Phase 1G results:
    are unaffected; only the MISSED-SCHEDULE labels are unreliable (except the first
    window's, which is trustworthy).
 
-### Results compromised by known defects (to fill after artifact retrieval)
+### Results compromised by known defects (run 51331124327 — adjudicated 2026-12-24)
 
-PENDING — when run 51331124327 artifacts land, each result gets a reliability tag:
-trustworthy / compromised-by-defect-N / inconclusive.
+Artifacts retrieved (evidence zip 3.0 MB: matrix-summary, per-entry poc-lines + UE4SS logs,
+11 crash dirs). Gate outcome: Ac PASS-ZERO-ORPHAN; C UNSUPPORTED (as designed); E/B/D
+NO-VERDICT → job failure. Per-entry reliability tags:
+
+| Entry | Verdict | Cycles | Reliability tag | Why |
+|---|---|---|---|---|
+| Ac | PASS-ZERO-ORPHAN | 100 | **TRUSTWORTHY** | Verdict rests on orphan counts, not frame timing; defect-1 callback-counting does not compromise it. Native destroy path zero-orphan in Map_Game re-confirmed. |
+| E | NO-VERDICT | 0 | **COMPROMISED — new impl defect D6** | Generated driver snippet embeds a Windows path with unescaped backslashes → `LUA_ERRSYNTAX invalid escape near 'C:\U'` at init (UE4SS.log.E, 00:07:01 local). Driver never ran a cycle; NO evidence on the production `H.release` question either way. |
+| B | NO-VERDICT | 1 | **COMPROMISED — new impl defect D7** | Cycle 0 completed (destroy report `responded=none`, consistent with the known Lua-inert destroy ladder), then `lua_pcall returned string too long` (UE4SS.log.B, 02:08:28) killed the step chain → deadline without verdict. Only cycle-0 data exists. |
+| D | NO-VERDICT | 1 | **COMPROMISED — new impl defect D7** | Same as B (UE4SS.log.D, 04:09:45); cycle 0 incl. RETAIN OK is the only data. |
+| C | UNSUPPORTED | n/a | **AS DESIGNED** (§7 capability evidence recorded) | — |
+
+11 game crashes (ACCESS_VIOLATION at 0x70 / 0xffffffffffffffff / 0x10000020f) are present in
+the evidence but **attribution is UNVERIFIED**: zip did not preserve crash timestamps and no
+time field was found in CrashContext.runtime-xml; they cannot be attributed to entries from
+available evidence.
+
+Rebuild-relevant findings (directive §3): both fatal classes (D6 unescaped escapes, D7
+oversized generated payloads) are runtime-generated-string-payload defects that the Rust
+rebuild's architecture removes by construction — static cbindgen-hardened boundary, no
+engine-facing Lua string generation, and build-time artifact validation (xtask lint:
+loadstring/size-cap check of any generated engine payload before CI). Added to doc 06
+regression-scenario backlog. Legacy remediation NOT performed and no re-run launched
+(§3: no automatic legacy experiments; PR #51 / issues #47/#50 stay open pending approval).
 
 ## Decisions
 
