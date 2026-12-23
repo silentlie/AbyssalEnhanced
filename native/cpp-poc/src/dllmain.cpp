@@ -91,6 +91,8 @@
 #include <string>
 #include <vector>
 #include <chrono>
+#include <fstream>
+#include <cstdlib>
 
 namespace AleMods
 {
@@ -115,6 +117,12 @@ namespace AleMods
     // these windows are ADDITIONAL wall-clock observations for GC-latency characterisation (§3).
     constexpr int kExtendedWindowsSec[4] = { 60, 120, 300, 600 };
     constexpr int kExtendedPollFrames = 10; // ~3 s under WARP; poll interval for time checks
+
+    // Phase 1G §4 matrix: ONE binary supports every selectable experiment profile (§10).
+    // The CI workflow writes Mods/AleNativePoc/experiment.txt before each fresh game process;
+    // the mod parses it at init (LoadExperimentConfig). Absent/unknown file => full
+    // regression (profile A), the validated baseline shape — existing behaviour unchanged.
+    enum class ExperimentProfile { FullRegression, CaptureOnly, Production, LuaReleased, LuaRetained, NativeRetention };
 
     // File-scope state: LuaFunction is a raw function pointer (no captures allowed).
     struct PoCState {
@@ -142,11 +150,27 @@ namespace AleMods
         // WARP frame rate; the step machine polls every ~3 s and fires at each threshold.
         std::chrono::steady_clock::time_point finalDestroyTime{}; // when the last capture destroy was requested
         bool finalDestroyRecorded = false;           // guard: only the LAST destroy request stamps this
-        int extendedWindowIdx = 0;                   // index into kExtendedWindows (0=60s … 3=600s)
-        // Phase 1F item 5: Lua-route comparison experiment state.
-        int luaRouteDone = 0;                        // Lua-route capture cycles completed
-        int luaRouteStage = 0;                       // Lua-route escalation stage (reuse kCaptureTargets)
-        bool luaRoutePhaseActive = false;            // true while the Lua-route churn is running
+        // Phase 1F item 5: Lua-route comparison experiment state — SUPERSEDED by the
+        // Phase 1G §4 profiles below (one binary, selectable entries; the old unused
+        // luaRoute* placeholders are gone rather than carried as dead weight).
+        // Phase 1G §4: parsed experiment configuration (experiment.txt at init).
+        ExperimentProfile profile = ExperimentProfile::FullRegression;
+        int cycleCount = kCycleCount;              // per-entry cycle budget (§4 progressive workloads)
+        std::wstring scriptsDir;                   // AbyssalEnhanced Scripts dir (E-driver require fallback)
+        std::wstring retainCategories = L"all";    // D: reference categories to retain (all|actor,comp,rt)
+        // Phase 1G §2: independent observation scheduler (replaces sequential phases 13-16).
+        // Frame-based and monotonic-time observations are scheduled INDEPENDENTLY from the
+        // final destruction request; neither blocks the other (§2).
+        int obsFrameCount = 0;                     // game-thread steps since OBSERVE entry
+        bool frame120Done = false;                 // the preserved 120-frame measurement has run
+        bool windowMeasured[4] = { false, false, false, false };
+        int windowsDone = 0;                       // count of measured time windows
+        // Phase 1G §5 E driver: production host cached in _G; working gem once a candidate
+        // specimen resolves (empty => render degrades honestly, lifecycle still measured).
+        bool prodHostReady = false;
+        std::wstring prodGem;
+        // Phase 1G §6 D: pre-recovery snapshot for the reclamation comparison.
+        std::vector<std::pair<std::wstring, LifecycleState>> preRecoveryStates;
     };
     static PoCState g_state;
 
@@ -279,10 +303,133 @@ namespace AleMods
     // inconclusive verdict when evidence is unavailable"). Every abort path logs the
     // ACCEPTANCE VERDICT line so the evidence collector gets a definitive result
     // instead of waiting out the poll timeout.
+    // Phase 1G §4: matrix entry identifier for log/verdict lines (one per fresh process).
+    static const wchar_t* ProfileId(ExperimentProfile p) {
+        switch (p) {
+        case ExperimentProfile::FullRegression: return L"A";
+        case ExperimentProfile::CaptureOnly:    return L"Ac";
+        case ExperimentProfile::Production:     return L"E";
+        case ExperimentProfile::LuaReleased:    return L"B";
+        case ExperimentProfile::LuaRetained:    return L"D";
+        case ExperimentProfile::NativeRetention:return L"C";
+        }
+        return L"?";
+    }
+
     static void AbortInconclusive(const wchar_t* reason) {
         Output::send<LogLevel::Warning>(STR("[AleNativePoc]: aborting — {}\n"), reason);
         Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ACCEPTANCE VERDICT — INCONCLUSIVE (evidence unavailable; reason recorded above)\n"));
+        // Phase 1G §13: every terminal path emits the per-entry verdict line so CI detects
+        // honest early exits quickly instead of polling until its deadline.
+        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ENTRY-VERDICT {} — INCONCLUSIVE\n"), ProfileId(g_state.profile));
         g_state.dormant = true;
+    }
+
+    // Phase 1G §4: parse Mods/AleNativePoc/experiment.txt (workflow-written, one per entry).
+    // The mod locates itself via GetModuleHandleEx FROM_ADDRESS on a function inside this
+    // DLL — cwd-independent — then walks dlls\main.dll -> AleNativePoc -> Mods. Keys are
+    // key=value lines; unknown keys and an absent file fall back to the validated default
+    // (full regression), logged rather than guessed (§1 evidence culture).
+    static void LoadExperimentConfig() {
+        HMODULE self = nullptr;
+        if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                reinterpret_cast<LPCSTR>(&LoadExperimentConfig), &self)) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: PROFILE — module handle unavailable; defaulting to full regression (A)\n"));
+            return;
+        }
+        char buf[MAX_PATH]{};
+        if (!GetModuleFileNameA(self, buf, MAX_PATH)) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: PROFILE — module path unavailable; defaulting to full regression (A)\n"));
+            return;
+        }
+        const std::string path(buf);
+        const std::string marker = "\\dlls\\main.dll";
+        const size_t pos = path.find(marker);
+        if (pos == std::string::npos) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: PROFILE — unexpected module path {}; defaulting to full regression (A)\n"),
+                std::wstring(path.begin(), path.end()));
+            return;
+        }
+        // ...\ue4ss\Mods\AleNativePoc\dlls\main.dll -> mod dir + mods root. experiment.txt
+        // lives INSIDE the mod dir (workflow writes it there); scripts_dir defaults to the
+        // sibling AbyssalEnhanced\Scripts (overridable by an explicit key).
+        const std::string modDir = path.substr(0, pos);
+        const std::string suffix = "\\AleNativePoc";
+        if (modDir.size() <= suffix.size() || modDir.compare(modDir.size() - suffix.size(), suffix.size(), suffix) != 0) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: PROFILE — unexpected module path {}; defaulting to full regression (A)\n"),
+                std::wstring(path.begin(), path.end()));
+            return;
+        }
+        const std::string modsRoot = modDir.substr(0, modDir.size() - suffix.size());
+        g_state.scriptsDir = std::wstring(modsRoot.begin(), modsRoot.end()) + L"\\AbyssalEnhanced\\Scripts";
+        const std::string expPath = modDir + "\\experiment.txt";
+        std::ifstream f(expPath);
+        if (!f.is_open()) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: PROFILE — no experiment.txt at {}; full regression (A), cycles={}\n"),
+                std::wstring(expPath.begin(), expPath.end()), kCycleCount);
+            return;
+        }
+        std::string line;
+        while (std::getline(f, line)) {
+            const size_t eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            const std::string key = line.substr(0, eq);
+            std::string val = line.substr(eq + 1);
+            // trim trailing CR/whitespace (workflow may write CRLF)
+            while (!val.empty() && (val.back() == '\r' || val.back() == ' ' || val.back() == '\t')) val.pop_back();
+            if (key == "profile") {
+                if (val == "A" || val == "FULL") g_state.profile = ExperimentProfile::FullRegression;
+                else if (val == "Ac") g_state.profile = ExperimentProfile::CaptureOnly;
+                else if (val == "E")  g_state.profile = ExperimentProfile::Production;
+                else if (val == "B")  g_state.profile = ExperimentProfile::LuaReleased;
+                else if (val == "D")  g_state.profile = ExperimentProfile::LuaRetained;
+                else if (val == "C")  g_state.profile = ExperimentProfile::NativeRetention;
+                else Output::send<LogLevel::Warning>(STR("[AleNativePoc]: PROFILE — unknown profile '{}'; defaulting to full regression (A)\n"),
+                    std::wstring(val.begin(), val.end()));
+            } else if (key == "retain") {
+                g_state.retainCategories = std::wstring(val.begin(), val.end());
+            } else if (key == "scripts_dir") {
+                g_state.scriptsDir = std::wstring(val.begin(), val.end());
+            } else if (key == "cycles") {
+                const int n = atoi(val.c_str());
+                if (n > 0 && n <= kCycleCount) g_state.cycleCount = n;
+                else Output::send<LogLevel::Warning>(STR("[AleNativePoc]: PROFILE — cycles '{}' out of range (1..{}); keeping {}\n"),
+                    std::wstring(val.begin(), val.end()), kCycleCount, kCycleCount);
+            }
+        }
+        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: PROFILE — entry={} cycles={} retain={} scripts_dir={}\n"),
+            ProfileId(g_state.profile), g_state.cycleCount,
+            std::wstring(g_state.retainCategories.begin(), g_state.retainCategories.end()),
+            std::wstring(g_state.scriptsDir.begin(), g_state.scriptsDir.end()));
+    }
+
+    // Phase 1G §2: one observation point — forced re-verification of every capture record
+    // plus the control, with the tally. scheduledSec < 0 marks the preserved frame-based
+    // measurement; >= 0 a monotonic-time window (scheduled vs actual logged per §2).
+    static void MeasureObservation(const wchar_t* label, long long scheduledSec, long long actualSec) {
+        if (scheduledSec >= 0) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: OBSERVATION {} — scheduled=+{}s actual={}s since final destroy request\n"),
+                label, scheduledSec, actualSec);
+        } else {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: OBSERVATION {} — frames=120 actual={}s since final destroy request (original measurement preserved)\n"),
+                label, actualSec);
+        }
+        int destroyed = 0, pending = 0, surviving = 0, unobservable = 0;
+        for (auto& r : g_state.records) {
+            if (r.isControl || r.stage < kCaptureStageBase) continue;
+            VerifyRecordInPlace(r, true); // forced: fresh evidence at this observation point
+            switch (Classify(r)) {
+            case LifecycleState::DestroyedVerified: ++destroyed; break;
+            case LifecycleState::PendingDestruction: ++pending; break;
+            case LifecycleState::Surviving: ++surviving; break;
+            default: ++unobservable; break;
+            }
+        }
+        ActorRecord& ctrl = g_state.records[0];
+        VerifyRecordInPlace(ctrl, true);
+        const bool ctrlAlive = (ctrl.verify == ActorRecord::VerifyResult::ResolvedSurviving);
+        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: OBSERVATION {} TALLY — destroyed={} pending={} surviving={} unobservable={} controlAlive={} modOwnedLive={} availMem={}MB\n"),
+            label, destroyed, pending, surviving, unobservable, ctrlAlive ? STR("true") : STR("false"), ModOwnedLive(), AvailableMemoryMB());
     }
 
     // World bootstrap via the production-proven UEHelpers route (UEHelpers.lua:96:
@@ -707,6 +854,509 @@ namespace AleMods
         ArmNextStep(kCycleSettleFrames);
     }
 
+    // ---- Phase 1G §4-§6: matrix-entry drivers (E production path, B/D Lua isolation) ----
+    // All snippets are ASCII-only (execute_string's narrow overload), pcall-wrapped per
+    // engine call, and report marker-delimited payloads through __ale_native_poc_report_prod.
+    // Reasons travel in payloads instead of guesses (§1 evidence culture).
+
+    static std::string Narrow(const std::wstring& w) { return std::string(w.begin(), w.end()); }
+    // fmt mixes character types only within one context; Output::send formats wide, so
+    // narrow payload fields convert before formatting (C2338 evidence, existing convention).
+    static std::wstring W(const std::string& s) { return std::wstring(s.begin(), s.end()); }
+
+    // E entry init: resolve the REAL ale_preview_host module (require ladder), instantiate
+    // a host, probe catalog mineral specimens for a resolvable MI_ material. The ladder is
+    // recorded: plain require (attached state IS AbyssalEnhanced's) -> package.path
+    // augmentation with the mod's Scripts dir -> loadfile of the absolute path. Whichever
+    // route works is logged; none working aborts with the recorded reason.
+    static std::string BuildProductionInitSnippet() {
+        const std::string sd = Narrow(g_state.scriptsDir);
+        std::string s;
+        s += "local ok, payload = pcall(function()\n";
+        s += "  local M, route = nil, 'none'\n";
+        s += "  local function usable(v) return type(v) == 'table' and type(v.new) == 'function' end\n";
+        s += "  local o, v = pcall(require, 'ale_preview_host')\n";
+        s += "  if o and usable(v) then M = v; route = 'require' end\n";
+        s += "  if not M then\n";
+        s += "    route = 'path-augment'\n";
+        s += "    package.path = package.path .. ';" + sd + "/?.lua'\n";
+        s += "    o, v = pcall(require, 'ale_preview_host')\n";
+        s += "    if o and usable(v) then M = v end\n";
+        s += "  end\n";
+        s += "  if not M then\n";
+        s += "    route = 'loadfile'\n";
+        s += "    local f = loadfile('" + sd + "/ale_preview_host.lua')\n";
+        s += "    if f then o, v = pcall(f); if o and usable(v) then M = v end end\n";
+        s += "  end\n";
+        s += "  if not M then return 'ERR:host module unresolvable (routes tried: require, path-augment, loadfile)' end\n";
+        s += "  local H = M.new()\n";
+        s += "  if type(H.create_preview) ~= 'function' or type(H.release) ~= 'function' or type(H.render3d) ~= 'function' then\n";
+        s += "    return 'ERR:host API incomplete (create_preview/render3d/release missing)'\n";
+        s += "  end\n";
+        s += "  _G.__ale_poc_ehost = H\n";
+        // Specimen probe: first catalog mineral whose MI_ material resolves through the
+        // SAME surfaces production uses (findObject -> loadAsset). No candidate => empty
+        // gem => render degrades honestly; the capture lifecycle is still measured.
+        s += "  local function findObj(p)\n";
+        s += "    if type(StaticFindObject) ~= 'function' then return nil end\n";
+        s += "    local o2, v2 = pcall(function() return StaticFindObject(p) end)\n";
+        s += "    if o2 and v2 then return v2 end\n";
+        s += "    if type(LoadAsset) == 'function' then\n";
+        s += "      local o3, v3 = pcall(function() return LoadAsset(p) end)\n";
+        s += "      if o3 and v3 then return v3 end\n";
+        s += "    end\n";
+        s += "    return nil\n";
+        s += "  end\n";
+        s += "  local candidates = { 'Amethyst', 'Diamond', 'Emerald', 'Ruby', 'Sapphire', 'Garnet', 'Aquamarine', 'Citrine', 'Agate', 'Spinel' }\n";
+        s += "  local gem = ''\n";
+        s += "  for _, g in ipairs(candidates) do\n";
+        s += "    local base = 'MI_' .. g\n";
+        s += "    local path = '/Game/AGCMC/OreAndGem/Material/' .. base .. '.' .. base\n";
+        s += "    if findObj(path) then gem = g break end\n";
+        s += "  end\n";
+        s += "  local st = H.stats()\n";
+        s += "  return 'OK|route=' .. route .. '|gem=' .. gem .. '|created=' .. tostring(st.created) .. '|poolingEnabled=' .. tostring(st.poolingEnabled)\n";
+        s += "end)\n";
+        s += "__ale_native_poc_report_prod(ok and ('EINIT|' .. payload) or ('ERR:snippet raised: ' .. tostring(payload)))\n";
+        return s;
+    }
+
+    // E cycle claim: the REAL production create_preview + render3d on one diagnostic slot
+    // id. Production live previews stay disabled — this is a diagnostic-only entry point
+    // driving the actual release implementation (§5), not an approximation of it. Reports
+    // stable capture actor / component / render-target identities plus host counters.
+    static std::string BuildProductionClaimSnippet(const std::wstring& gemW) {
+        const std::string gem = Narrow(gemW);
+        std::string s;
+        s += "local ok, payload = pcall(function()\n";
+        s += "  local H = _G.__ale_poc_ehost\n";
+        s += "  if not H then return 'ERR:host not initialised' end\n";
+        s += "  local id = 'poc-slot'\n";
+        s += "  if H.slots[id] then return 'ERR:slot already live before claim (release step failed?)' end\n";
+        s += "  local stBefore = H.stats()\n";
+        s += "  local okc, errc = H:create_preview(id)\n";
+        s += "  if not okc then return 'ERR:create_preview failed: ' .. tostring(errc) end\n";
+        s += "  local slot = H.slots[id]\n";
+        s += "  if not slot then return 'ERR:slot missing after create_preview' end\n";
+        s += "  local function fullName(o) local o2, v = pcall(function() return o:GetFullName() end); return o2 and tostring(v) or 'unresolved' end\n";
+        s += "  local function pureName(n) local pure = n for tok in string.gmatch(pure, '%S+') do if string.sub(tok, 1, 1) == '/' then pure = tok break end end return pure end\n";
+        s += "  local an = pureName(fullName(slot.captureActor))\n";
+        s += "  local renderStatus\n";
+        s += "  if '" + gem + "' ~= '' then\n";
+        s += "    local okr, errr = H:render3d({ slot = id, specimen = { gem = '" + gem + "' } })\n";
+        s += "    renderStatus = okr and 'ok' or ('degraded:' .. tostring(errr))\n";
+        s += "  else\n";
+        s += "    renderStatus = 'degraded:no-specimen-resolved'\n";
+        s += "  end\n";
+        s += "  local stAfter = H.stats()\n";
+        s += "  local adopt = stAfter.adoptLog[#stAfter.adoptLog]\n";
+        s += "  return 'OK|actor=' .. an .. '|comp=' .. pureName(fullName(slot.capture)) .. '|rt=' .. pureName(fullName(slot.renderTarget))\n";
+        s += "    .. '|render=' .. renderStatus .. '|created=' .. stAfter.created .. '|pooledBefore=' .. stBefore.pooled\n";
+        s += "    .. '|pooledAfter=' .. stAfter.pooled .. '|rigSpawns=' .. stAfter.rigSpawns .. '|live=' .. stAfter.live\n";
+        s += "    .. '|adoptSource=' .. tostring(adopt and adopt.source or 'none') .. '|respawned=' .. tostring(adopt and adopt.respawned)\n";
+        s += "end)\n";
+        s += "__ale_native_poc_report_prod(ok and ('ECLAIM|' .. payload) or ('ERR:snippet raised: ' .. tostring(payload)))\n";
+        return s;
+    }
+
+    // E cycle release: the REAL H.release — the production release implementation under
+    // investigation (§3/§5). Reports the host's own lastReleaseDiag snapshot (validity,
+    // destruction flags, pending-kill, world/level membership, surfaces used), pool
+    // membership before/after, and spawn-counter deltas. The native side re-resolves the
+    // actor independently right after — the request evidence is Lua's, verification is not.
+    static std::string BuildProductionReleaseSnippet() {
+        std::string s;
+        s += "local ok, payload = pcall(function()\n";
+        s += "  local H = _G.__ale_poc_ehost\n";
+        s += "  if not H then return 'ERR:host not initialised' end\n";
+        s += "  local id = 'poc-slot'\n";
+        s += "  local slot = H.slots[id]\n";
+        s += "  local actorName = ''\n";
+        s += "  if slot then\n";
+        s += "    local function fullName(o) local o2, v = pcall(function() return o:GetFullName() end); return o2 and tostring(v) or '' end\n";
+        s += "    local n = fullName(slot.captureActor)\n";
+        s += "    for tok in string.gmatch(n, '%S+') do if string.sub(tok, 1, 1) == '/' then actorName = tok break end end\n";
+        s += "    if actorName == '' then actorName = n end\n";
+        s += "  end\n";
+        s += "  local stBefore = H.stats()\n";
+        s += "  local rerr = H:release(id)\n";
+        s += "  local stAfter = H.stats()\n";
+        s += "  local diag = H.lastReleaseDiag or {}\n";
+        s += "  local function dget(k) local v = diag[k]; return v == nil and 'nil' or tostring(v) end\n";
+        s += "  return 'OK|actor=' .. actorName .. '|releaseResult=' .. tostring(rerr)\n";
+        s += "    .. '|validAfterDestroy=' .. dget('validAfterDestroy') .. '|isValid=' .. dget('isValid')\n";
+        s += "    .. '|beginDestroyed=' .. dget('beginDestroyed') .. '|finishDestroyed=' .. dget('finishDestroyed')\n";
+        s += "    .. '|pendingKillInternal=' .. dget('pendingKillInternal') .. '|hasWorld=' .. dget('hasWorld') .. '|hasLevel=' .. dget('hasLevel')\n";
+        s += "    .. '|surfaceUsed=' .. dget('surfaceUsed') .. '|hiddenReadback=' .. dget('hiddenReadback')\n";
+        s += "    .. '|pooledBefore=' .. stBefore.pooled .. '|pooledAfter=' .. stAfter.pooled\n";
+        s += "    .. '|rigSpawnsBefore=' .. stBefore.rigSpawns .. '|rigSpawnsAfter=' .. stAfter.rigSpawns\n";
+        s += "    .. '|created=' .. stAfter.created .. '|degraded=' .. stAfter.degraded .. '|live=' .. stAfter.live\n";
+        s += "end)\n";
+        s += "__ale_native_poc_report_prod(ok and ('ERELSE|' .. payload) or ('ERR:snippet raised: ' .. tostring(payload)))\n";
+        return s;
+    }
+
+    // B/D destroy ladder: IDENTICAL Lua destruction calls in both experiments (§6). The
+    // production DESTROY_SURFACES order (K2_DestroyActor -> DestroyActor -> Destroy, plus
+    // the SetLifeSpan(0.05) deferred-arming fallback) with a per-surface read-back so the
+    // evidence names which surface actually answered (§6) instead of assuming it.
+    static std::string BuildLuaDestroySnippet(const std::wstring& nameW) {
+        const std::string name = Narrow(nameW);
+        std::string s;
+        s += "local ok, payload = pcall(function()\n";
+        s += "  local name = '" + name + "'\n";
+        s += "  if type(StaticFindObject) ~= 'function' then return 'ERR:StaticFindObject unavailable' end\n";
+        s += "  local o, actor = pcall(function() return StaticFindObject(name) end)\n";
+        s += "  if not o or not actor then return 'ERR:actor does not resolve before destroy request: ' .. name end\n";
+        s += "  local function flag(f) local o2, v2 = pcall(function() return actor:HasAnyFlags(f) end); return (o2 and v2) and 'true' or 'false' end\n";
+        s += "  local surfaces = { 'K2_DestroyActor', 'DestroyActor', 'Destroy' }\n";
+        s += "  local tried, firstErr, responded = {}, nil, 'none'\n";
+        s += "  for _, surf in ipairs(surfaces) do\n";
+        s += "    local mok, m = pcall(function() return actor[surf] end)\n";
+        s += "    tried[#tried + 1] = surf .. '=' .. (mok and type(m) or 'err')\n";
+        s += "    if mok and type(m) == 'function' then\n";
+        s += "      local cok, cerr = pcall(function() actor[surf](actor) end)\n";
+        s += "      if not cok and firstErr == nil then firstErr = tostring(cerr) end\n";
+        s += "      local beginD = flag(0x8000); local finishD = flag(0x10000)\n";
+        s += "      local pok, pv = pcall(function() return actor:HasAnyInternalFlags(0x20000000) end)\n";
+        s += "      local pend = pok and tostring(pv) or 'err'\n";
+        s += "      local validNow = 'true'\n";
+        s += "      local vok, vv = pcall(function() return actor:IsValid() end)\n";
+        s += "      if vok then validNow = tostring(vv) end\n";
+        s += "      local signal = (beginD == 'true') or (finishD == 'true') or (pend == 'true') or (validNow == 'false')\n";
+        s += "      tried[#tried + 1] = surf .. ':after[begin=' .. beginD .. ',finish=' .. finishD .. ',pendingKill=' .. pend .. ',valid=' .. validNow .. ']'\n";
+        s += "      if signal and responded == 'none' then responded = surf end\n";
+        s += "      if signal then break end\n";
+        s += "    end\n";
+        s += "  end\n";
+        s += "  local lsState = 'not-tried'\n";
+        s += "  if responded == 'none' then\n";
+        s += "    local lok, lv = pcall(function() return actor.SetLifeSpan end)\n";
+        s += "    if lok and type(lv) == 'function' then\n";
+        s += "      local cok, cerr = pcall(function() return actor:SetLifeSpan(0.05) end)\n";
+        s += "      tried[#tried + 1] = 'SetLifeSpan=' .. (cok and 'called' or ('err:' .. tostring(cerr)))\n";
+        s += "      lsState = cok and 'scheduled' or 'schedule-failed'\n";
+        s += "    else\n";
+        s += "      tried[#tried + 1] = 'SetLifeSpan=unavailable'\n";
+        s += "      lsState = 'no-method'\n";
+        s += "    end\n";
+        s += "  end\n";
+        s += "  return 'OK|name=' .. name .. '|responded=' .. responded .. '|surfaces=' .. table.concat(tried, ',') .. '|firstError=' .. tostring(firstErr or 'none') .. '|lifespan=' .. lsState\n";
+        s += "end)\n";
+        s += "__ale_native_poc_report_prod(ok and ('LDESTROY|' .. payload) or ('ERR:snippet raised: ' .. tostring(payload)))\n";
+        return s;
+    }
+
+    // D retention policy: deliberately stash the documented reference categories (actor /
+    // component / render-target proxies + recorded names — the slot-structure analogue) in
+    // a module-scope table. Categories are filterable (retain=actor,comp,rt) so a differing
+    // D-vs-B outcome can be isolated per category with independent runs (§6). Instrumentation
+    // otherwise stays name-only: nothing else in this mod holds a strong reference.
+    static std::string BuildRetainSnippet(const std::wstring& nameW, const std::wstring& catsW) {
+        const std::string name = Narrow(nameW);
+        const std::string cats = Narrow(catsW);
+        std::string s;
+        s += "local ok, payload = pcall(function()\n";
+        s += "  local name = '" + name + "'\n";
+        s += "  local cats = '" + cats + "'\n";
+        s += "  if type(StaticFindObject) ~= 'function' then return 'ERR:StaticFindObject unavailable' end\n";
+        s += "  local function want(c) return cats == 'all' or string.find(',' .. cats .. ',', ',' .. c .. ',', 1, true) ~= nil end\n";
+        s += "  local function resolve(p) local o, v = pcall(function() return StaticFindObject(p) end); return (o and v) or nil end\n";
+        s += "  local actor = resolve(name)\n";
+        s += "  if not actor then return 'ERR:actor does not resolve for retention: ' .. name end\n";
+        s += "  _G.__ale_poc_retained = _G.__ale_poc_retained or {}\n";
+        s += "  local entry = { names = { name } }\n";
+        s += "  local held = {}\n";
+        s += "  if want('actor') then entry.actor = actor; held[#held + 1] = 'actor' end\n";
+        // component via the production attachCapture order: owned property -> class lookup.
+        s += "  local comp = nil\n";
+        s += "  local o1, v1 = pcall(function() return actor.SceneCaptureComponent2D end)\n";
+        s += "  if o1 and v1 then comp = v1 end\n";
+        s += "  if not comp then\n";
+        s += "    local scCls = resolve('/Script/Engine.SceneCaptureComponent2D')\n";
+        s += "    if scCls then local o2, v2 = pcall(function() return actor:GetComponentByClass(scCls) end); if o2 and v2 then comp = v2 end end\n";
+        s += "  end\n";
+        s += "  if comp and want('comp') then entry.comp = comp; held[#held + 1] = 'comp' end\n";
+        s += "  local rt = nil\n";
+        s += "  if comp then local o3, v3 = pcall(function() return comp.TextureTarget end); if o3 and v3 then rt = v3 end end\n";
+        s += "  if rt and want('rt') then entry.rt = rt; held[#held + 1] = 'rt' end\n";
+        s += "  _G.__ale_poc_retained[name] = entry\n";
+        s += "  return 'OK|name=' .. name .. '|held=' .. table.concat(held, ',')\n";
+        s += "end)\n";
+        s += "__ale_native_poc_report_prod(ok and ('RETAIN|' .. payload) or ('ERR:snippet raised: ' .. tostring(payload)))\n";
+        return s;
+    }
+
+    // D recovery phase (§6): release the deliberately retained references category by
+    // category (operations recorded), drop the holding table, then let the settle window
+    // measure whether the surviving objects become reclaimable. Lua GC and UE GC are not
+    // assumed equivalent — the re-measurement is the evidence (§6).
+    static std::string BuildRecoverySnippet() {
+        std::string s;
+        s += "local ok, payload = pcall(function()\n";
+        s += "  local retained = _G.__ale_poc_retained\n";
+        s += "  if type(retained) ~= 'table' then return 'ERR:no retained table present (nothing was retained?)' end\n";
+        s += "  local released, n = {}, 0\n";
+        s += "  for name, entry in pairs(retained) do\n";
+        s += "    for _, cat in ipairs({ 'actor', 'comp', 'rt' }) do\n";
+        s += "      if entry[cat] ~= nil then entry[cat] = nil; released[#released + 1] = name .. ':' .. cat end\n";
+        s += "    end\n";
+        s += "    entry.names = nil\n";
+        s += "    n = n + 1\n";
+        s += "  end\n";
+        s += "  _G.__ale_poc_retained = nil\n";
+        s += "  return 'OK|released=' .. table.concat(released, ',') .. '|entries=' .. n\n";
+        s += "end)\n";
+        s += "__ale_native_poc_report_prod(ok and ('RECOVERY|' .. payload) or ('ERR:snippet raised: ' .. tostring(payload)))\n";
+        return s;
+    }
+
+    // Production-driver report router (E/B/D payloads). Prefixes route each shape; any ERR
+    // aborts with the recorded reason (§1: capability gaps travel as artifacts). Request
+    // evidence is stamped from the Lua-side read-backs; native re-resolution snapshots run
+    // independently so a Lua-side claim is never mistaken for verified destruction.
+    static int ReportProd(const LuaMadeSimple::Lua& lua) {
+        if (!lua.is_string()) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: prod report FAILED — payload is not a string (reason recorded)\n"));
+            AbortInconclusive(L"prod report payload is not a string");
+            return 0;
+        }
+        const std::string payload(lua.get_string());
+        const std::wstring wraw(payload.begin(), payload.end());
+        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: prod report raw payload: {}\n"), wraw);
+        auto field = [&payload](const char* key) -> std::string {
+            const std::string needle(std::string(key) + "=");
+            const size_t p = payload.find(needle);
+            if (p == std::string::npos) return std::string();
+            const size_t s = p + needle.size();
+            const size_t e = payload.find('|', s);
+            return payload.substr(s, (e == std::string::npos) ? std::string::npos : e - s);
+        };
+        const size_t errPos = payload.find("ERR:");
+        if (errPos != std::string::npos) {
+            const std::wstring wreason(payload.begin(), payload.end());
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: production driver FAILED — reason recorded: {}\n"), wreason);
+            AbortInconclusive(L"production driver reported an error (reason recorded above)");
+            return 0;
+        }
+        if (payload.rfind("EINIT|OK|", 0) == 0) {
+            g_state.prodGem = std::wstring(field("gem").begin(), field("gem").end());
+            g_state.prodHostReady = true;
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: E-driver host ready — route={} gem='{}' (empty gem => render degrades honestly; capture lifecycle still measured)\n"),
+                std::wstring(field("route").begin(), field("route").end()), g_state.prodGem);
+            return 0;
+        }
+        if (payload.rfind("ECLAIM|OK|", 0) == 0) {
+            ActorRecord rec;
+            rec.fullName = std::wstring(field("actor").begin(), field("actor").end());
+            rec.stage = kCaptureStageBase + g_state.captureDone; // same capture-stage encoding as A/Ac
+            rec.spawnSucceeded = true;
+            g_state.records.push_back(rec);
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: PRODUCTION claim cycle {} — actor={} comp={} rt={} render={} created={} pooledBefore={} pooledAfter={} rigSpawns={} live={} adoptSource={} respawned={}\n"),
+                g_state.captureDone, rec.fullName,
+                W(field("comp")), W(field("rt")), W(field("render")),
+                W(field("created")), W(field("pooledBefore")), W(field("pooledAfter")), W(field("rigSpawns")), W(field("live")),
+                W(field("adoptSource")), W(field("respawned")));
+            return 0;
+        }
+        if (payload.rfind("ERELSE|OK|", 0) == 0) {
+            const std::wstring name(field("actor").begin(), field("actor").end());
+            // Independent native snapshot right after the production release: does the
+            // released capture still resolve? Stamped separately from Lua's read-backs.
+            AActor* fresh = ResolveByName(name);
+            const bool luaAliveAtRequest = (field("validAfterDestroy") == "true");
+            for (auto& r : g_state.records) {
+                if (r.fullName != name || r.destroyRequested) continue;
+                r.destroyRequested = true;               // H.release delivered the request (Lua evidence)
+                r.resolvedAtRequest = luaAliveAtRequest || (fresh != nullptr);
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: PRODUCTION release — name={} releaseResult='{}' validAfterDestroy={} isValid={} beginDestroyed={} finishDestroyed={} pendingKill={} hasWorld={} hasLevel={} pooledBefore={} pooledAfter={} rigSpawnsDelta={} nativeResolveNow={}\n"),
+                    name, W(field("releaseResult")),
+                    W(field("validAfterDestroy")), W(field("isValid")),
+                    W(field("beginDestroyed")), W(field("finishDestroyed")),
+                    W(field("pendingKillInternal")), W(field("hasWorld")), W(field("hasLevel")),
+                    W(field("pooledBefore")), W(field("pooledAfter")),
+                    W(std::to_string(atoi(field("rigSpawnsAfter").c_str()) - atoi(field("rigSpawnsBefore").c_str()))),
+                    fresh ? STR("resolves") : STR("does-not-resolve"));
+                break;
+            }
+            return 0;
+        }
+        if (payload.rfind("LDESTROY|OK|", 0) == 0) {
+            const std::wstring name(field("name").begin(), field("name").end());
+            for (auto& r : g_state.records) {
+                if (r.fullName != name || r.destroyRequested) continue;
+                r.destroyRequested = true;   // the ladder ran on a resolved actor: request delivered
+                r.resolvedAtRequest = true;
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: LUA-DESTROY — name={} responded={} firstError={} lifespan={} surfaces={}\n"),
+                    name, std::wstring(field("responded").begin(), field("responded").end()),
+                    std::wstring(field("firstError").begin(), field("firstError").end()),
+                    std::wstring(field("lifespan").begin(), field("lifespan").end()),
+                    std::wstring(field("surfaces").begin(), field("surfaces").end()));
+                break;
+            }
+            return 0;
+        }
+        if (payload.rfind("RETAIN|OK|", 0) == 0) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: RETENTION — name={} held categories={} (deliberate; the recovery phase releases them)\n"),
+                std::wstring(field("name").begin(), field("name").end()),
+                std::wstring(field("held").begin(), field("held").end()));
+            return 0;
+        }
+        if (payload.rfind("RECOVERY|OK|", 0) == 0) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: RECOVERY — released references: {} (entries={})\n"),
+                W(field("released")), W(field("entries")));
+            return 0;
+        }
+        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: prod report FAILED — unknown payload shape (reason recorded)\n"));
+        AbortInconclusive(L"unknown production-driver payload shape");
+        return 0;
+    }
+
+    // E cycle loop: claim+render -> settle -> REAL H.release -> settle, cumulative 1/10/100
+    // gates with control re-calibration and the escalation guard (invalid measurement stops
+    // accumulation rather than fabricating a verdict). Mirrors RunCaptureStep's shape.
+    static void RunProductionStep() {
+        if (!g_state.world) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world unavailable mid-production-cycle — aborting (bootstrap evidence recorded above)\n"));
+            AbortInconclusive(L"world unavailable mid-production-cycle");
+            return;
+        }
+        if (g_state.pendingStageVerify) {
+            g_state.pendingStageVerify = false;
+            const int target = kCaptureTargets[g_state.captureStage];
+            VerifyCaptureGate(target);
+            bool anyUnobservable = false;
+            for (const auto& r : g_state.records)
+                if (!r.isControl && r.stage >= kCaptureStageBase && Classify(r) == LifecycleState::Unobservable) anyUnobservable = true;
+            if (!g_state.controlCalibrated || anyUnobservable) {
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: capture escalation STOPPED at cumulative {} — invalid measurement (control calibrated={}, unobservable present={}); final verdict will be inconclusive\n"),
+                    target, g_state.controlCalibrated ? STR("true") : STR("false"), anyUnobservable ? STR("true") : STR("false"));
+                g_state.phase = 12;
+                ArmNextStep(kFinalSettleFrames);
+                return;
+            }
+            ++g_state.captureStage;
+            if (g_state.captureStage >= 3 || g_state.captureDone >= g_state.cycleCount) {
+                g_state.phase = 12;
+                ArmNextStep(kFinalSettleFrames);
+                return;
+            }
+            g_state.cyclePhase = 0;
+            ArmNextStep(kCycleSettleFrames);
+            return;
+        }
+        if (g_state.cyclePhase == 0) {
+            if (!g_state.prodHostReady) {
+                AbortInconclusive(L"production host not initialised before claim step");
+                return;
+            }
+            const size_t before = g_state.records.size();
+            g_state.mainLua->execute_string(BuildProductionClaimSnippet(g_state.prodGem));
+            if (g_state.dormant) return; // failure already logged with reason
+            if (g_state.records.size() == before) {
+                AbortInconclusive(L"production claim snippet registered no record");
+                return;
+            }
+            ++g_state.captureDone;
+            g_state.pendingRecordIdx = static_cast<int>(g_state.records.size()) - 1;
+            g_state.cyclePhase = 1;
+            ArmNextStep(kCycleSettleFrames);
+            return;
+        }
+        // cyclePhase == 1: the REAL production release. Native bookkeeping happens in
+        // ReportProd (ERELSE): request evidence + independent re-resolution snapshot.
+        g_state.mainLua->execute_string(BuildProductionReleaseSnippet());
+        if (g_state.dormant) return;
+        if (g_state.captureStage >= 2 && g_state.captureDone >= kCaptureTargets[2] && !g_state.finalDestroyRecorded) {
+            g_state.finalDestroyTime = std::chrono::steady_clock::now();
+            g_state.finalDestroyRecorded = true;
+        }
+        g_state.pendingRecordIdx = -1;
+        g_state.cyclePhase = 0;
+        const int target = kCaptureTargets[g_state.captureStage];
+        if (g_state.captureDone >= target) {
+            g_state.pendingStageVerify = true;
+            ArmNextStep(kSettleFrames);
+            return;
+        }
+        ArmNextStep(kCycleSettleFrames);
+    }
+
+    // B/D cycle loop: raw production-shaped rig spawn -> settle -> IDENTICAL Lua destroy
+    // ladder -> (D only) deliberate retention -> stage gates. The ONLY difference between
+    // B and D is the reference policy after the destroy request (§6).
+    static void RunLuaDestroyStep() {
+        if (!g_state.world) {
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world unavailable mid-lua-destroy — aborting (bootstrap evidence recorded above)\n"));
+            AbortInconclusive(L"world unavailable mid-lua-destroy");
+            return;
+        }
+        if (g_state.pendingStageVerify) {
+            g_state.pendingStageVerify = false;
+            const int target = kCaptureTargets[g_state.captureStage];
+            VerifyCaptureGate(target);
+            bool anyUnobservable = false;
+            for (const auto& r : g_state.records)
+                if (!r.isControl && r.stage >= kCaptureStageBase && Classify(r) == LifecycleState::Unobservable) anyUnobservable = true;
+            if (!g_state.controlCalibrated || anyUnobservable) {
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: capture escalation STOPPED at cumulative {} — invalid measurement (control calibrated={}, unobservable present={}); final verdict will be inconclusive\n"),
+                    target, g_state.controlCalibrated ? STR("true") : STR("false"), anyUnobservable ? STR("true") : STR("false"));
+                g_state.phase = 12;
+                ArmNextStep(kFinalSettleFrames);
+                return;
+            }
+            ++g_state.captureStage;
+            if (g_state.captureStage >= 3 || g_state.captureDone >= g_state.cycleCount) {
+                g_state.phase = 12;
+                ArmNextStep(kFinalSettleFrames);
+                return;
+            }
+            g_state.cyclePhase = 0;
+            ArmNextStep(kCycleSettleFrames);
+            return;
+        }
+        if (g_state.cyclePhase == 0) {
+            const int idx = SpawnCaptureRig(g_state.captureDone);
+            if (idx < 0) return; // failure already logged + dormant
+            g_state.pendingRecordIdx = idx;
+            ++g_state.captureDone;
+            g_state.cyclePhase = 1;
+            ArmNextStep(kCycleSettleFrames);
+            return;
+        }
+        if (g_state.cyclePhase == 1) {
+            // IDENTICAL Lua destruction calls in B and D (§6): ladder + read-backs.
+            ActorRecord& rec = g_state.records[g_state.pendingRecordIdx];
+            g_state.mainLua->execute_string(BuildLuaDestroySnippet(rec.fullName));
+            if (g_state.dormant) return;
+            if (g_state.profile == ExperimentProfile::LuaRetained) {
+                g_state.cyclePhase = 2; // D: deliberate retention follows the destroy request
+                ArmNextStep(kCycleSettleFrames);
+                return;
+            }
+            g_state.pendingRecordIdx = -1;
+            g_state.cyclePhase = 0;
+        } else {
+            // cyclePhase == 2 (D only): stash the documented reference categories.
+            ActorRecord& rec = g_state.records[g_state.pendingRecordIdx];
+            g_state.mainLua->execute_string(BuildRetainSnippet(rec.fullName, g_state.retainCategories));
+            if (g_state.dormant) return;
+            g_state.pendingRecordIdx = -1;
+            g_state.cyclePhase = 0;
+        }
+        if (g_state.captureStage >= 2 && g_state.captureDone >= kCaptureTargets[2] && !g_state.finalDestroyRecorded) {
+            g_state.finalDestroyTime = std::chrono::steady_clock::now();
+            g_state.finalDestroyRecorded = true;
+        }
+        const int target = kCaptureTargets[g_state.captureStage];
+        if (g_state.captureDone >= target) {
+            g_state.pendingStageVerify = true;
+            ArmNextStep(kSettleFrames);
+            return;
+        }
+        ArmNextStep(kCycleSettleFrames);
+    }
+
     static void RunPhase() {
         switch (g_state.phase) {
         case 0: { // E1: reflection probe (game-thread context) + world bootstrap.
@@ -763,8 +1413,41 @@ namespace AleMods
                 return;
             }
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: control calibrated — resolver resolves live mod-owned actors\n"));
-            g_state.phase = 3;
-            ArmNextStep(kCycleSettleFrames);
+            // Phase 1G §4: dispatch by profile. Each matrix entry is a fresh process with its
+            // own experiment.txt; unrelated validated stages are skipped (§10), never silently.
+            switch (g_state.profile) {
+            case ExperimentProfile::NativeRetention: {
+                // Entry C (§7): capability investigation recorded at init — no supported
+                // strong-reference mechanism exists in the pinned UE4SS/UEPseudo. Raw-pointer
+                // retention must NOT be misrepresented as a strong GC reference (§7).
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ENTRY C capability findings — FField.hpp FReferenceCollector is a void* stub explicitly marked uncallable; UObject exposes no AddReferencedObject/AddToRoot/ref-counter surface; AActor exposes only K2_DestroyActor; a held raw pointer is not traced by engine GC and is not equivalent to a strong reference\n"));
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ENTRY-VERDICT C — UNSUPPORTED (no supported native strong-reference mechanism in pinned UE4SS 30afe5ff / UEPseudo 6f8683f; §7 requires recording this rather than misrepresenting raw-pointer retention)\n"));
+                g_state.dormant = true;
+                break;
+            }
+            case ExperimentProfile::CaptureOnly:
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: PROFILE Ac — generic E3 skipped per §10 (validated in baseline run 51276202063; generic destruction path unchanged since); capture lifecycle runs under the §2 independent scheduler\n"));
+                g_state.phase = 10;
+                ArmNextStep(kSettleFrames);
+                break;
+            case ExperimentProfile::Production:
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: PROFILE E — actual production release path (ale_preview_host create_preview/render3d/release) via a diagnostic-only entry point; production live previews remain disabled (§5)\n"));
+                g_state.phase = 20;
+                ArmNextStep(kSettleFrames);
+                break;
+            case ExperimentProfile::LuaReleased:
+            case ExperimentProfile::LuaRetained:
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: PROFILE {} — IDENTICAL Lua destroy ladder with {} reference policy (§6)\n"),
+                    ProfileId(g_state.profile),
+                    g_state.profile == ExperimentProfile::LuaReleased ? STR("released") : STR("retained"));
+                g_state.phase = 30;
+                ArmNextStep(kSettleFrames);
+                break;
+            default: // FullRegression — validated baseline flow, unchanged.
+                g_state.phase = 3;
+                ArmNextStep(kCycleSettleFrames);
+                break;
+            }
             break;
         }
         case 3: { // E2: spawn the single identifiable mod-owned test actor (stage -1).
@@ -877,10 +1560,65 @@ namespace AleMods
             RunCaptureStep();
             break;
         }
-        case 12: { // E4 authoritative final: re-verify EVERY capture record + the control.
-            // Phase 1F §2: the original 120-frame measurement is PRESERVED here for comparison.
-            // The terminal verdict is deferred to phase 17 (after extended windows) so the
-            // ACCEPTANCE VERDICT reflects the final GC state, not an intermediate snapshot.
+        case 12: { // Capture churn complete or escalation stopped: enter the independent observer.
+            // Phase 1G §2: the old sequential phases 13-16 are REPLACED by one observation
+            // scheduler — frame-based and monotonic-time observations are scheduled
+            // independently from the final destruction request; neither blocks the other.
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: capture lifecycle complete ({} cycles) — entering §2 independent observation scheduler (frame-based 120-frame measurement + monotonic +60/+120/+300/+600s windows, scheduled independently from the final destroy request)\n"),
+                g_state.captureDone);
+            g_state.obsFrameCount = 0;
+            g_state.frame120Done = false;
+            g_state.windowsDone = 0;
+            for (int w = 0; w < 4; ++w) g_state.windowMeasured[w] = false;
+            if (!g_state.finalDestroyRecorded) {
+                // Abort path: no timestamp => windows impossible; verdict proceeds from current state.
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: no final-destroy timestamp recorded — observation windows impossible; proceeding to verdict from current state\n"));
+                g_state.phase = (g_state.profile == ExperimentProfile::LuaRetained) ? 40 : 17;
+                ArmNextStep(kExtendedPollFrames);
+                break;
+            }
+            g_state.phase = 13;
+            ArmNextStep(kExtendedPollFrames);
+            break;
+        }
+        case 13: { // Phase 1G §2: independent observation scheduler. Every step checks BOTH
+            // the frame-based milestone and all time windows; each fires on its own schedule.
+            // Elapsed time counts from the FINAL destruction request (§2). Missed windows are
+            // reported explicitly, never silently absorbed.
+            ++g_state.obsFrameCount;
+            const long long elapsedSec = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::steady_clock::now() - g_state.finalDestroyTime).count();
+            // (a) preserved original 120-frame measurement (step-counted from OBSERVE entry).
+            if (!g_state.frame120Done && g_state.obsFrameCount >= kFinalSettleFrames) {
+                g_state.frame120Done = true;
+                MeasureObservation(L"FRAME-BASED-120", -1, elapsedSec);
+            }
+            // (b) monotonic-time windows, fired independently at their thresholds.
+            for (int w = 0; w < 4; ++w) {
+                if (g_state.windowMeasured[w] || elapsedSec < kExtendedWindowsSec[w]) continue;
+                g_state.windowMeasured[w] = true;
+                ++g_state.windowsDone;
+                // Missed-schedule reporting (§2): several thresholds crossed within one poll
+                // (catch-up), or the first observation of this window arriving far past its
+                // threshold (frame stalls / late OBSERVE entry) means the scheduled instant
+                // was missed — recorded as MISSED-SCHEDULE, not hidden.
+                const bool late = (g_state.windowsDone > 1) || (elapsedSec > kExtendedWindowsSec[w] + 30);
+                wchar_t label[40];
+                swprintf(label, 40, L"+%ds%s", kExtendedWindowsSec[w], late ? L"-MISSED-SCHEDULE" : L"");
+                MeasureObservation(label, kExtendedWindowsSec[w], elapsedSec);
+            }
+            if (g_state.frame120Done && g_state.windowsDone >= 4) {
+                // D runs the controlled reference-release recovery before its verdict (§6);
+                // every other entry terminates at the shared verdict phase.
+                g_state.phase = (g_state.profile == ExperimentProfile::LuaRetained) ? 40 : 17;
+                ArmNextStep(kExtendedPollFrames);
+                break;
+            }
+            ArmNextStep(kExtendedPollFrames);
+            break;
+        }
+        case 17: { // Phase 1G §13 terminal verdict — per-profile semantics.
+            // Re-verify all capture records one final time (authoritative state).
             for (auto& r : g_state.records)
                 if (!r.isControl && r.stage >= kCaptureStageBase) VerifyRecordInPlace(r, true);
             ActorRecord& ctrl = g_state.records[0];
@@ -894,88 +1632,109 @@ namespace AleMods
             const wchar_t* vname = L"INCONCLUSIVE";
             if (v == Verdict::PassZeroOrphan) vname = L"PASS-ZERO-ORPHAN";
             else if (v == Verdict::FailOrphans) vname = L"FAIL-ORPHANS";
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: E4 FINAL after {} capture cycles — owned={} destroyed={} pending={} surviving={} unobservable={} controlCalibrated={}\n"),
-                g_state.captureDone, t.spawned, t.destroyed, t.pending, t.surviving, t.unobservable, g_state.controlCalibrated ? STR("true") : STR("false"));
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: FINAL after observation windows — entry {} cycles={} owned={} destroyed={} pending={} surviving={} unobservable={} controlCalibrated={}\n"),
+                ProfileId(g_state.profile), g_state.captureDone, t.spawned, t.destroyed, t.pending, t.surviving, t.unobservable, g_state.controlCalibrated ? STR("true") : STR("false"));
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: networkActors {} (secondary, non-authoritative); availMem={}MB\n"),
                 NetworkActorCountSecondary(), AvailableMemoryMB());
-            // Phase 1F §1: begin extended time-based measurement windows. If finalDestroyTime
-            // was not stamped (e.g., abort path), skip to terminal verdict immediately.
-            if (!g_state.finalDestroyRecorded) {
-                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ACCEPTANCE VERDICT — {} (E4; extended windows skipped — final destroy timestamp unavailable)\n"), vname);
-                g_state.dormant = true;
+            // §13 distinct outcomes: acceptance entries carry the ACCEPTANCE VERDICT line;
+            // diagnostic entries (B/D) are explicitly NOT production acceptance. Every entry
+            // terminates with exactly one ENTRY-VERDICT line for the CI contract.
+            const wchar_t* pid = ProfileId(g_state.profile);
+            const bool acceptance = (g_state.profile == ExperimentProfile::FullRegression ||
+                                     g_state.profile == ExperimentProfile::CaptureOnly ||
+                                     g_state.profile == ExperimentProfile::Production);
+            if (acceptance) {
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ACCEPTANCE VERDICT — {} (entry {}; zero-orphan criterion requires every capture rig verified destroyed with a calibrated control)\n"), vname, pid);
             } else {
-                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: E4 120-frame measurement preserved above; beginning Phase 1F extended measurement windows (60/120/300/600 s after final destroy request)\n"));
-                g_state.phase = 13;
-                g_state.extendedWindowIdx = 0;
-                ArmNextStep(kExtendedPollFrames);
+                const wchar_t* policy = (g_state.profile == ExperimentProfile::LuaReleased) ? STR("released-policy") : STR("retained-policy");
+                Output::send<LogLevel::Warning>(STR("[AleNativePoc]: DIAGNOSTIC-RESULT entry {} ({}) — {} (diagnostic entry; not production acceptance)\n"), pid, policy, vname);
             }
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ENTRY-VERDICT {} — {}\n"), pid, vname);
+            g_state.dormant = true; // experiment complete
             break;
         }
-        // ---- Phase 1F §1-§3: extended time-based measurement windows -------------------------
-        // Each phase polls every ~3 s (kExtendedPollFrames) until wall-clock elapsed time since
-        // the final destruction request crosses its threshold, then measures ALL capture records
-        // individually (§3: actor identities + GC event tracking via state transitions between
-        // windows). The original 120-frame measurement (phase 12) is preserved for comparison.
-        case 13: case 14: case 15: case 16: {
-            const int winIdx = g_state.phase - 13; // 0=60s, 1=120s, 2=300s, 3=600s
-            const int thresholdSec = kExtendedWindowsSec[winIdx];
-            auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
-                std::chrono::steady_clock::now() - g_state.finalDestroyTime).count();
-            if (elapsed < thresholdSec) {
-                // Not yet at threshold: poll again shortly.
-                ArmNextStep(kExtendedPollFrames);
-                return;
+        case 20: { // Phase 1G §5 E entry: initialise the REAL production host + specimen probe.
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: E-driver initialising — resolving ale_preview_host + probing catalog specimens\n"));
+            g_state.mainLua->execute_string(BuildProductionInitSnippet());
+            if (g_state.dormant) break; // abort reason already logged
+            if (!g_state.prodHostReady) {
+                AbortInconclusive(L"production host init did not complete");
+                break;
             }
-            // Threshold reached: measure all capture records individually (§3).
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: EXTENDED WINDOW +{}s (actual elapsed {}s since final destroy request) — per-actor GC tracking:\n"),
-                thresholdSec, elapsed);
-            int destroyed = 0, pending = 0, surviving = 0, unobservable = 0;
-            for (auto& r : g_state.records) {
-                if (r.isControl || r.stage < kCaptureStageBase) continue;
-                VerifyRecordInPlace(r, true); // forced re-verify: fresh evidence at this window
-                switch (Classify(r)) {
-                case LifecycleState::DestroyedVerified: ++destroyed; break;
-                case LifecycleState::PendingDestruction: ++pending; break;
-                case LifecycleState::Surviving: ++surviving; break;
-                default: ++unobservable; break;
+            g_state.phase = 21;
+            ArmNextStep(kSettleFrames);
+            break;
+        }
+        case 21: { // Phase 1G §5 E cycle loop: claim+render -> REAL H.release, 1/10/100 gates.
+            RunProductionStep();
+            break;
+        }
+        case 30: { // Phase 1G §6 B/D cycle loop: raw rig spawn -> IDENTICAL Lua destroy ladder.
+            RunLuaDestroyStep();
+            break;
+        }
+        case 40: { // Phase 1G §6 D recovery: snapshot pre-recovery states, release references.
+            g_state.preRecoveryStates.clear();
+            for (const auto& r : g_state.records)
+                if (!r.isControl && r.stage >= kCaptureStageBase)
+                    g_state.preRecoveryStates.push_back({ r.fullName, Classify(r) });
+            int preSurviving = 0;
+            for (const auto& ps : g_state.preRecoveryStates)
+                if (ps.second == LifecycleState::Surviving) ++preSurviving;
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: RECOVERY entry D — pre-recovery snapshot: {} capture records, {} surviving; releasing retained references (categories={})\n"),
+                g_state.preRecoveryStates.size(), preSurviving,
+                std::wstring(g_state.retainCategories.begin(), g_state.retainCategories.end()));
+            g_state.mainLua->execute_string(BuildRecoverySnippet());
+            if (g_state.dormant) break; // abort reason already logged
+            g_state.phase = 41;
+            ArmNextStep(kSettleFrames); // settle before the post-recovery measurement
+            break;
+        }
+        case 41: { // Phase 1G §6 D verdict: did retained objects become reclaimable?
+            // Lua GC vs UE GC are NOT assumed equivalent (§6): the re-measurement is the
+            // evidence. Surviving-before -> destroyed/purged-after = recovered (delayed
+            // reclamation); still-alive-after = permanent retention under this policy.
+            int recovered = 0, stillSurviving = 0, pendingNow = 0, otherNow = 0;
+            for (const auto& ps : g_state.preRecoveryStates) {
+                AActor* fresh = ResolveByName(ps.first);
+                ActorRecord tmp;
+                tmp.fullName = ps.first;
+                tmp.stage = kCaptureStageBase;
+                tmp.spawnSucceeded = true;
+                tmp.destroyRequested = true; // destruction was requested before recovery
+                tmp.resolvedAtRequest = true;
+                tmp.verify = VerifyResultFromActor(fresh);
+                const LifecycleState post = Classify(tmp);
+                if (ps.second == LifecycleState::Surviving) {
+                    if (post == LifecycleState::DestroyedVerified) ++recovered;
+                    else if (post == LifecycleState::Surviving) ++stillSurviving;
+                    else if (post == LifecycleState::PendingDestruction) ++pendingNow;
+                    else ++otherNow;
                 }
             }
             // Control must still be alive for the measurement to be trusted.
             ActorRecord& ctrl = g_state.records[0];
             VerifyRecordInPlace(ctrl, true);
-            bool ctrlAlive = (ctrl.verify == ActorRecord::VerifyResult::ResolvedSurviving);
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: EXTENDED WINDOW +{}s TALLY — destroyed={} pending={} surviving={} unobservable={} controlAlive={} availMem={}MB\n"),
-                thresholdSec, destroyed, pending, surviving, unobservable, ctrlAlive ? STR("true") : STR("false"), AvailableMemoryMB());
-            // Advance to next window or terminal verdict.
-            ++g_state.extendedWindowIdx;
-            if (g_state.extendedWindowIdx >= 4) {
-                g_state.phase = 17;
-                ArmNextStep(kExtendedPollFrames); // immediate: no wait needed
+            const bool ctrlAlive = (ctrl.verify == ActorRecord::VerifyResult::ResolvedSurviving);
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: RECOVERY MEASUREMENT — recovered={} stillSurviving={} pendingAfterRecovery={} other={} controlAlive={}\n"),
+                recovered, stillSurviving, pendingNow, otherNow, ctrlAlive ? STR("true") : STR("false"));
+            const wchar_t* outcome;
+            if (!ctrlAlive) {
+                outcome = L"INCONCLUSIVE"; // resolver lost trust mid-experiment
+            } else if (stillSurviving > 0) {
+                outcome = L"PERMANENTLY-RETAINED"; // references gated reclamation (or destruction never landed)
+            } else if (pendingNow > 0) {
+                outcome = L"RECLAIMING-PENDING"; // deferred reclamation in progress, completion unverified
+            } else if (recovered > 0) {
+                outcome = L"RECOVERED"; // delayed reclamation after reference release
             } else {
-                g_state.phase = g_state.phase + 1;
-                ArmNextStep(kExtendedPollFrames);
+                outcome = L"RECOVERY-N/A"; // nothing was surviving pre-recovery to recover
             }
-            break;
-        }
-        case 17: { // Phase 1F terminal verdict: based on the LAST extended window measurement.
-            // Re-verify all capture records one final time (authoritative state at +600s).
-            for (auto& r : g_state.records)
-                if (!r.isControl && r.stage >= kCaptureStageBase) VerifyRecordInPlace(r, true);
-            ActorRecord& ctrl = g_state.records[0];
-            VerifyRecordInPlace(ctrl, true);
-            g_state.controlCalibrated = (ctrl.verify == ActorRecord::VerifyResult::ResolvedSurviving);
-            std::vector<ActorRecord> capRecords;
-            for (const auto& r : g_state.records)
-                if (!r.isControl && r.stage >= kCaptureStageBase) capRecords.push_back(r);
-            const CaptureTally t = TallyCaptures();
-            Verdict v = FinalVerdict(capRecords, g_state.controlCalibrated);
-            const wchar_t* vname = L"INCONCLUSIVE";
-            if (v == Verdict::PassZeroOrphan) vname = L"PASS-ZERO-ORPHAN";
-            else if (v == Verdict::FailOrphans) vname = L"FAIL-ORPHANS";
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: E4 PHASE-1F FINAL after extended windows — owned={} destroyed={} pending={} surviving={} unobservable={} controlCalibrated={}\n"),
-                t.spawned, t.destroyed, t.pending, t.surviving, t.unobservable, g_state.controlCalibrated ? STR("true") : STR("false"));
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ACCEPTANCE VERDICT — {} (E4 + Phase 1F extended measurement windows; zero-orphan criterion requires every capture rig verified destroyed with a calibrated control; E3 generic adjudication logged above)\n"), vname);
-            g_state.dormant = true; // experiment complete
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: DIAGNOSTIC-RESULT entry D (retained-policy, categories={}) — {} (recovered={} stillSurviving={} pendingAfter={} controlAlive={}; diagnostic entry; not production acceptance)\n"),
+                std::wstring(g_state.retainCategories.begin(), g_state.retainCategories.end()), outcome,
+                recovered, stillSurviving, pendingNow, ctrlAlive ? STR("true") : STR("false"));
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: ENTRY-VERDICT D — {}\n"), outcome);
+            g_state.dormant = true;
             break;
         }
         default:
@@ -993,11 +1752,14 @@ namespace AleMods
     class AleNativePoc : public RC::CppUserModBase {
     public:
         AleNativePoc() {
-            ModVersion = STR("0.6");
+            ModVersion = STR("0.7");
             ModName = STR("AleNativePoc");
             ModAuthors = STR("AbyssalEnhanced");
-            ModDescription = STR("Native destruction PoC: value-record lifecycle accounting + staged 1/10/100 churn with control calibration + production-equivalent SceneCapture2D lifecycle (E4)");
+            ModDescription = STR("Native destruction PoC: value-record lifecycle accounting + staged 1/10/100 churn with control calibration + Phase 1G matrix (A/Ac/E/B/D/C selectable profiles via experiment.txt)");
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: Init.\n"));
+            // Phase 1G §4: parse the workflow-written experiment config BEFORE attachment;
+            // absent file => validated full-regression default (logged, never guessed).
+            LoadExperimentConfig();
         }
 
         ~AleNativePoc() override = default;
@@ -1021,6 +1783,7 @@ namespace AleMods
             main_lua.register_function("__ale_native_poc_step", &NativeStep);
             main_lua.register_function("__ale_native_poc_report_world", &ReportWorld);
             main_lua.register_function("__ale_native_poc_report_capture", &ReportCapture);
+            main_lua.register_function("__ale_native_poc_report_prod", &ReportProd);
             g_state.luaReady = true;
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: attached to a Lua mod start event; step registered, machine armed\n"));
             ArmNextStep(kStartDelayFrames);
