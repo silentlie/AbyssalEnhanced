@@ -31,7 +31,7 @@ pub fn render(gem: &Gem, cam: Camera, width: u32, height: u32, tint: [u8; 3]) ->
     let cy = height as f32 / 2.0;
     let mut buf = vec![0u8; (width * height) as usize * 4];
     // Background: dark workshop grey.
-    for px in buf.chunks_exact_mut(4) {
+    for px in buf.as_chunks_mut::<4>().0 {
         px[0] = 24;
         px[1] = 22;
         px[2] = 27;
@@ -141,7 +141,7 @@ fn fill_triangle(
 pub fn delta_fraction(a: &[u8], b: &[u8], threshold: u8) -> f32 {
     let mut diff = 0usize;
     let mut total = 0usize;
-    for (pa, pb) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+    for (pa, pb) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()) {
         total += 1;
         if (pa[0].abs_diff(pb[0]) > threshold)
             || (pa[1].abs_diff(pb[1]) > threshold)

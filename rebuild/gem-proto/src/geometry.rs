@@ -147,10 +147,9 @@ impl Gem {
     /// Watertightness + non-degeneracy checks (P-G1 measurement 3).
     pub fn check_closure(&self) -> Result<(), String> {
         // Every undirected edge must appear exactly twice (once per direction).
-        let mut edges: std::collections::HashMap<
-            ((i64, i64, i64), (i64, i64, i64)),
-            u32,
-        > = std::collections::HashMap::new();
+        type VertexKey = (i64, i64, i64);
+        type EdgeKey = (VertexKey, VertexKey);
+        let mut edges: std::collections::HashMap<EdgeKey, u32> = std::collections::HashMap::new();
         for (fi, f) in self.facets.iter().enumerate() {
             if f.verts.len() < 3 {
                 return Err(format!("facet {fi}: fewer than 3 vertices"));
