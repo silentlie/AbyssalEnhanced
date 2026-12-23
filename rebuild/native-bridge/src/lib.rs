@@ -141,7 +141,7 @@ pub extern "C" fn ale_rebuild_note_map(path_ptr: *const c_char, len: usize) -> c
 /// Write the typed catalogue as JSON into `out` (capacity `cap`, NUL included).
 /// Returns bytes written, or -1 when the payload exceeds capacity — never truncated.
 #[no_mangle]
-pub extern "C" fn ale_rebuild_catalog_json(out: *mut c_char, cap: usize) -> c_int {
+pub unsafe extern "C" fn ale_rebuild_catalog_json(out: *mut c_char, cap: usize) -> c_int {
     guarded!(|| {
         if out.is_null() || cap == 0 {
             return -1;
@@ -168,7 +168,7 @@ pub extern "C" fn ale_rebuild_catalog_json(out: *mut c_char, cap: usize) -> c_in
 
 /// Write the typed status block. 0 on success, 1 on guarded failure or null pointer.
 #[no_mangle]
-pub extern "C" fn ale_rebuild_status(out: *mut AleRebuildStatus) -> c_int {
+pub unsafe extern "C" fn ale_rebuild_status(out: *mut AleRebuildStatus) -> c_int {
     guarded!(|| {
         if out.is_null() {
             return 1;
@@ -258,7 +258,7 @@ mod tests {
             catalog_count: 0,
             live_count: 0,
         };
-        assert_eq!(ale_rebuild_status(&mut st), 0);
+        assert_eq!(unsafe { ale_rebuild_status(&mut st) }, 0);
         assert_eq!(st.world_id, 1);
         assert_eq!(st.ticks, 1);
         assert_eq!(st.frames, 100);
@@ -300,11 +300,12 @@ mod tests {
         assert_eq!(ale_rebuild_init(), 0);
         let mut buf = [0u8; 64];
         assert_eq!(
-            ale_rebuild_catalog_json(buf.as_mut_ptr() as *mut c_char, 64),
+            unsafe { ale_rebuild_catalog_json(buf.as_mut_ptr() as *mut c_char, 64) },
             -1
         );
         let mut big_buf = vec![0u8; 64 * 1024];
-        let n = ale_rebuild_catalog_json(big_buf.as_mut_ptr() as *mut c_char, big_buf.len());
+        let n =
+            unsafe { ale_rebuild_catalog_json(big_buf.as_mut_ptr() as *mut c_char, big_buf.len()) };
         assert!(n > 0);
         let json = std::str::from_utf8(&big_buf[..n as usize]).unwrap();
         let parsed: Vec<CatalogRecord> = serde_json::from_str(json).unwrap();
@@ -332,7 +333,7 @@ mod tests {
             catalog_count: 0,
             live_count: 0,
         };
-        ale_rebuild_status(&mut st);
+        unsafe { ale_rebuild_status(&mut st) };
         assert_eq!(st.live_count, 1);
         assert_eq!(ale_rebuild_shutdown(), 0);
     }
