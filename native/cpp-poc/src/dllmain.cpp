@@ -327,11 +327,12 @@ namespace AleMods
     // Phase 1G §2: verify world identity matches expected map (Map_Game for experiments).
     // Returns true if world name contains the expected substring, false otherwise.
     static bool VerifyWorldIdentity(const wchar_t* expectedSubstring) {
-        if (!g_state.worldName || g_state.worldName.empty()) {
+        if (g_state.worldName.Len() == 0) {
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world identity verification FAILED — world name unavailable\n"));
             return false;
         }
-        std::wstring wname = g_state.worldName;
+        // Convert FString to std::wstring for comparison.
+        std::wstring wname(g_state.worldName.GetData(), g_state.worldName.Len());
         std::wstring wexpected(expectedSubstring);
         if (wname.find(wexpected) != std::wstring::npos) {
             Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world identity VERIFIED — {} contains '{}'\n"), wname, wexpected);
