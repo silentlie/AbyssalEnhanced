@@ -420,7 +420,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(1.0);
         let press = |k: egui::Key, app: &mut App| {
-            let out = ctx.run_ui(
+            let mut out = ctx.run_ui(
                 egui::RawInput {
                     events: vec![key(k)],
                     ..Default::default()
