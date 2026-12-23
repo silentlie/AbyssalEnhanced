@@ -169,6 +169,20 @@ jobs:
             Write-Host 'Moved pre-existing UE4SS.log aside — polling a fresh log (append-mode isolation)'
           }
           
+          function Read-Shared([string]$path) {
+            if (-not (Test-Path $path)) { return '' }
+            # Primary: shared read (never conflicts with UE4SS's append handle). Fallback:
+            # Get-Content — run 51071012137 showed the primary open can be DENIED while the
+            # game holds the log; an empty read must never be mistaken for "DLL not attached".
+            try {
+                $fs = [System.IO.File]::Open($path, 'Open', 'ReadWrite', 'Read')
+                $sr = New-Object System.IO.StreamReader($fs)
+                $c = $sr.ReadToEnd(); $sr.Close(); return $c
+            } catch {
+                try { return (Get-Content -LiteralPath $path -Raw -ErrorAction Stop) } catch { return '' }
+            }
+          }
+          
           # Phase 1G §2: ALEWin P/Invoke for click navigation (extracted from run-native.ps1:416-432).
           Add-Type -AssemblyName System.Windows.Forms
           Add-Type -AssemblyName System.Drawing
@@ -269,20 +283,6 @@ jobs:
           }
           
           Write-Host "Polling UE4SS.log for the PoC verdict"
-
-          function Read-Shared([string]$path) {
-            if (-not (Test-Path $path)) { return '' }
-            # Primary: shared read (never conflicts with UE4SS's append handle). Fallback:
-            # Get-Content — run 51071012137 showed the primary open can be DENIED while the
-            # game holds the log; an empty read must never be mistaken for "DLL not attached".
-            try {
-                $fs = [System.IO.File]::Open($path, 'Open', 'ReadWrite', 'Read')
-                $sr = New-Object System.IO.StreamReader($fs)
-                $c = $sr.ReadToEnd(); $sr.Close(); return $c
-            } catch {
-                try { return (Get-Content -LiteralPath $path -Raw -ErrorAction Stop) } catch { return '' }
-            }
-          }
 
           $deadline = (Get-Date).AddMinutes(130)   # Phase 1F: E3 ~35min + E4 ~45min + extended windows ~15min + margins
           $verdict = $false
