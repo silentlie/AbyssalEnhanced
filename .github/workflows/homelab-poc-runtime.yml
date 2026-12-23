@@ -37,8 +37,8 @@ on:
 # git history here — the integrity gate is auditable, and a rebuild updates the asset
 # and this constant together in one commit.
 env:
-  POC_RELEASE_TAG: poc-runtime-binaries-phase-1f
-  POC_EXPECTED_SHA256: 6202b70e8f9a802275e0f9b79774aa9d453489f82c3174ebc4786663bad0abc2
+  POC_RELEASE_TAG: poc-runtime-binaries-phase-1g
+  POC_EXPECTED_SHA256: cd7727dbaa3e06679a1ceccb8384f1fc1459cc92dde78b2c31543a991fbc2e77
 
 # Never overlap: the experiment mutates shared game state at fixed paths.
 concurrency:
