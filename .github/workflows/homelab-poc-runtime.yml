@@ -52,7 +52,7 @@ permissions:
 jobs:
   runtime-validation:
     runs-on: [self-hosted, Windows, X64, homelab, ue574, warp]
-    timeout-minutes: 150
+    timeout-minutes: 240
     steps:
       - name: Pre-run cleanup (remove stale AleNativePoc from failed runs)
         shell: pwsh
@@ -321,7 +321,7 @@ jobs:
           
           Write-Host "Polling UE4SS.log for the PoC verdict"
 
-          $deadline = (Get-Date).AddMinutes(130)   # Phase 1F: E3 ~35min + E4 ~45min + extended windows ~15min + margins
+          $deadline = (Get-Date).AddMinutes(200)   # Phase 1G: Map_Game measured pace — E3 ~85min + E4 ~80min + windows ~20min + margins (run 51250449216 hit 130min at cycle 58/100)
           $verdict = $false
           $verdictValue = ''
           $sawAny = $false
