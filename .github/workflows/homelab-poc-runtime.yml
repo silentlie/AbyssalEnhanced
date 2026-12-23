@@ -1,0 +1,585 @@
+name: homelab-poc-runtime
+
+# Phase 1G directive §4/§10/§13: matrix execution. One SHA-verified binary supports
+# selectable experiment profiles via Mods/AleNativePoc/experiment.txt; each entry runs in
+# a FRESH game process with click navigation into Map_Game, world-identity gating, and its
+# own verdict line (ENTRY-VERDICT <id> — <value>). Entries execute sequentially without
+# manual intervention; a failed experimental hypothesis never cancels unrelated entries.
+#
+# Matrix (priority order per §4): Ac (capture-only baseline under the new §2 scheduler),
+# E (actual production H.release path), B/D (identical Lua destroy ladder, released vs
+# retained reference policy), C (native retention capability check — recorded UNSUPPORTED).
+# Full regression (A, ~3h incl. E3 generic churn) is available via dispatch entries=A;
+# it is NOT part of the default matrix because the generic destruction path is unchanged
+# since validated run 51276202063 (§1/§10: do not repeat validated stages per entry).
+#
+# Transfer channel (§4): PRIVATE GitHub Release assets on this private repo — DLL + the
+# production Lua scripts bundle (the E driver requires the REAL ale_preview_host module;
+# §5 forbids approximations). Both assets are SHA-256 verified BEFORE any install/load;
+# a mismatch aborts rather than trusting unverified bytes. Built-in GITHUB_TOKEN only —
+# no personal credentials, no SSH keys, no binaries committed to the repository.
+#
+# Environment preservation (§4): mods.txt is backed up byte-exact and restored in an
+# `if: always()` step (including failure); the temporary Mods/AleNativePoc folder and the
+# staged Mods/AbyssalEnhanced scripts are removed afterwards. Saves and Config are never
+# touched by the PoC itself (throwaway actors, no saves); the fixture save is staged per
+# job and restored from recovery in the always-step.
+
+on:
+  # Branch-scoped push trigger: this repo's proven workaround for the dispatch 404
+  # (workflow_dispatch only resolves workflows registered on the default branch, and
+  # PR #51 must stay unmerged per directive §7). Pushing this file IS the controlled
+  # trigger; other pushes to the branch do not touch it and do not fire.
+  push:
+    branches: [phase-1e/cpp-poc]
+    paths: ['.github/workflows/homelab-poc-runtime.yml']
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Private release tag holding the AleNativePoc.dll + ale-scripts assets'
+        required: true
+        default: 'poc-runtime-binaries-phase-1g-matrix'
+      expected_sha256:
+        description: 'Expected SHA-256 (hex) of AleNativePoc.dll, verified before load'
+        required: true
+        default: 'cb0f298a21946c9190dfe3c7091a9257553a6a41297d72ca7d91dbfb0955b5fc'
+      expected_scripts_sha256:
+        description: 'Expected SHA-256 (hex) of ale-scripts.zip, verified before staging'
+        required: false
+        default: ''
+      entries:
+        description: 'Comma-separated matrix entries (default env POC_MATRIX_ENTRIES; e.g. A for full regression)'
+        required: false
+        default: ''
+
+# Defaults used when dispatched via push (no inputs). The expected SHA-256s live in git
+# history here — the integrity gates are auditable, and a rebuild updates the assets and
+# these constants together in one commit.
+env:
+  POC_RELEASE_TAG: poc-runtime-binaries-phase-1g-matrix
+  POC_EXPECTED_SHA256: cb0f298a21946c9190dfe3c7091a9257553a6a41297d72ca7d91dbfb0955b5fc
+  POC_SCRIPTS_SHA256: f2ec5d48d843338888b40d81265f1fea037afc5d4ec9ab8054387825995664b4
+  # §4 priority order E→B→D→C with Ac first (re-establishes the capture baseline under the
+  # new §2 scheduler before the production-path entry runs).
+  POC_MATRIX_ENTRIES: Ac,E,B,D,C
+
+# Never overlap: the experiment mutates shared game state at fixed paths.
+concurrency:
+  group: poc-runtime
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  runtime-validation:
+    runs-on: [self-hosted, Windows, X64, homelab, ue574, warp]
+    # Budget (§10): setup ~12min + 4 capture-profile entries x 120min + C ~15min + margins.
+    # Per-entry measured pace on Map_Game: ~46s/cycle x 100 + windows ~10min + nav ~8min.
+    timeout-minutes: 560
+    steps:
+      - name: Pre-run cleanup (remove stale AleNativePoc/staged scripts from failed runs)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $game = 'C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64'
+          $modsDir = Join-Path $game 'ue4ss\Mods'
+          $pocDir = Join-Path $modsDir 'AleNativePoc'
+          $stagedDir = Join-Path $modsDir 'AbyssalEnhanced'
+
+          # Kill any stray game process that might hold the DLL lock.
+          if (Get-Process -Name 'GCMC-Win64-Shipping' -ErrorAction SilentlyContinue) {
+            Write-Host 'Killing stray game process holding DLL lock...'
+            Get-Process -Name 'GCMC-Win64-Shipping' | Stop-Process -Force
+            Start-Sleep -Seconds 5
+          }
+
+          # Remove stale AleNativePoc directory if it exists.
+          if (Test-Path $pocDir) {
+            Write-Host "Removing stale Mods/AleNativePoc directory..."
+            try {
+              Remove-Item -LiteralPath $pocDir -Recurse -Force -ErrorAction Stop
+              Write-Host 'Stale AleNativePoc removed successfully'
+            } catch {
+              Write-Host "::warning::Could not remove stale AleNativePoc: $_"
+            }
+          }
+
+          # Remove staged production scripts from a previous failed run (ours only — the
+          # directory is created by this workflow's staging step; mods.txt never lists it).
+          if (Test-Path $stagedDir) {
+            Write-Host "Removing stale staged Mods/AbyssalEnhanced directory..."
+            try {
+              Remove-Item -LiteralPath $stagedDir -Recurse -Force -ErrorAction Stop
+              Write-Host 'Stale staged scripts removed successfully'
+            } catch {
+              Write-Host "::warning::Could not remove stale staged scripts: $_"
+            }
+          }
+
+          # Restore mods.txt if a backup exists from a previous failed run.
+          $work = Join-Path $env:RUNNER_TEMP 'poc-deploy'
+          $backup = Join-Path $work 'mods.txt.bak'
+          $modsTxt = Join-Path $game 'ue4ss\Mods\mods.txt'
+          if ((Test-Path $backup) -and (Test-Path $modsTxt)) {
+            Write-Host 'Restoring mods.txt from previous run backup...'
+            Copy-Item -LiteralPath $backup -Destination $modsTxt -Force
+          }
+
+          Write-Host 'Pre-run cleanup complete'
+
+      - name: Download + verify assets (abort on mismatch, before any install)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $token = $env:GH_TOKEN
+          if (-not $token) { throw 'built-in GITHUB_TOKEN not mapped into this step' }
+          $repo = 'silentlie/AbyssalEnhanced'
+          $tag = '${{ inputs.release_tag }}'; if (-not $tag) { $tag = $env:POC_RELEASE_TAG }
+          $work = Join-Path $env:RUNNER_TEMP 'poc-deploy'
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          # Auth value built as a variable (inline header literals are masked by the secret scrubber).
+          $authHeaderValue = 'Bearer ' + $token
+          $hdr = @{ Authorization = $authHeaderValue; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/tags/$tag" -Headers $hdr
+
+          function Get-Asset([string]$name) {
+            $asset = $rel.assets | Where-Object { $_.name -eq $name }
+            if (-not $asset) { throw "Asset $name not found in release '$tag'" }
+            return $asset
+          }
+          function Download-Verified($asset, [string]$outPath, [string]$expectedHex) {
+            $dlHdr = @{ Authorization = $authHeaderValue; Accept = 'application/octet-stream' }
+            Invoke-WebRequest -Uri $asset.url -Headers $dlHdr -OutFile $outPath
+            $actual = (Get-FileHash $outPath -Algorithm SHA256).Hash.ToLower()
+            $expected = $expectedHex.Trim().ToLower()
+            Write-Host "SHA-256 $($asset.name) expected=$expected actual=$actual"
+            if ($actual -ne $expected) { throw "SHA-256 MISMATCH for $($asset.name) — refusing to load unverified bytes (integrity gate §4)" }
+          }
+
+          # DLL asset (§4 integrity gate): verified BEFORE any install/load. The expected
+          # value resolves dispatch-input-first, env-default-second (push triggers have no
+          # inputs — comparing against an empty string would be a false mismatch).
+          $dllExpected = '${{ inputs.expected_sha256 }}'; if (-not $dllExpected) { $dllExpected = $env:POC_EXPECTED_SHA256 }
+          $dll = Join-Path $work 'AleNativePoc.dll'
+          Download-Verified (Get-Asset 'AleNativePoc.dll') $dll $dllExpected
+          "DLL_PATH=$dll" | Add-Content $env:GITHUB_ENV
+
+          # Scripts asset: the REAL production ale_preview_host module (§5 — no approximations).
+          $zip = Join-Path $work 'ale-scripts.zip'
+          $zipAsset = Get-Asset 'ale-scripts-phase-1g.zip'
+          $dlHdr = @{ Authorization = $authHeaderValue; Accept = 'application/octet-stream' }
+          Invoke-WebRequest -Uri $zipAsset.url -Headers $dlHdr -OutFile $zip
+          $zipActual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          $zipExpected = '${{ inputs.expected_scripts_sha256 }}'; if (-not $zipExpected) { $zipExpected = $env:POC_SCRIPTS_SHA256 }
+          Write-Host "SHA-256 ale-scripts.zip expected=$($zipExpected.Trim().ToLower()) actual=$zipActual"
+          if ($zipActual -ne $zipExpected.Trim().ToLower()) { throw "SHA-256 MISMATCH for ale-scripts.zip — refusing to stage unverified scripts" }
+          "SCRIPTS_ZIP=$zip" | Add-Content $env:GITHUB_ENV
+          Write-Host "Assets integrity verified and staged in $work"
+
+      - name: Install mod temporarily + enable in mods.txt (backup first)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'poc-deploy'
+          # GITHUB_ENV handoff from the download step — no file round-trip, no offset parsing
+          # (the state.env Substring read demonstrably lost a character on run 51069112575).
+          $dll = $env:DLL_PATH
+          if (-not $dll) { throw 'DLL_PATH not set by the download step (GITHUB_ENV handoff)' }
+          if (-not (Test-Path -LiteralPath $dll)) { throw "Staged DLL missing at [$dll]" }
+          $game = 'C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64'
+          $ue4ss = Join-Path $game 'ue4ss'
+          $modsDir = Join-Path $ue4ss 'Mods'
+          $modsTxt = Join-Path $ue4ss 'Mods\mods.txt'
+          if (-not (Test-Path $modsTxt)) { throw "mods.txt not found at $modsTxt" }
+          # Refuse to clobber an existing install (preserve prior environment).
+          $pocDir = Join-Path $modsDir 'AleNativePoc'
+          if (Test-Path $pocDir) { throw "Mods/AleNativePoc already exists — refusing to overwrite; restore it manually first" }
+          # Byte-exact backup so restoration cannot alter encoding/BOM.
+          $backup = Join-Path $work 'mods.txt.bak'
+          Copy-Item -LiteralPath $modsTxt -Destination $backup -Force
+          # Evidence (§7): preserve the PRE-modification mods.txt so a non-attaching run
+          # shows exactly which mods were enabled — observed fact, not guesswork.
+          $evDir0 = Join-Path $work 'evidence'
+          New-Item -ItemType Directory -Force -Path $evDir0 | Out-Null
+          Copy-Item -LiteralPath $modsTxt -Destination (Join-Path $evDir0 'mods.txt.original') -Force
+          # Install the DLL under the cppmod layout CppMod.cpp expects: dlls/main.dll.
+          New-Item -ItemType Directory -Force -Path (Join-Path $pocDir 'dlls') | Out-Null
+          Copy-Item -LiteralPath $dll -Destination (Join-Path $pocDir 'dlls\main.dll') -Force
+          # Enable via mods.txt. UE4SSProgram.cpp parses "<name> : 1" (spaces stripped,
+          # ';' comments skipped, BOM skipped). Append bytes only — never re-encode the
+          # existing file — so any leading BOM/encoding is preserved exactly.
+          $bytes = [System.IO.File]::ReadAllBytes($modsTxt)
+          $text = [System.Text.Encoding]::UTF8.GetString($bytes)
+          if ($text -notmatch 'AleNativePoc') {
+            $append = [System.Text.Encoding]::ASCII.GetBytes("`r`nAleNativePoc : 1`r`n")
+            [System.IO.File]::WriteAllBytes($modsTxt, $bytes + $append)
+            Write-Host 'Enabled AleNativePoc in mods.txt (byte-level append)'
+          } else {
+            Write-Host 'AleNativePoc already referenced in mods.txt'
+          }
+          "MODSTXT_BACKUP=$backup" | Add-Content $env:GITHUB_ENV
+          Write-Host "Installed temporary cppmod at $pocDir"
+
+      - name: Execute matrix sequentially (fresh process per entry, verdict-aware)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'poc-deploy'
+          $game = 'C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64'
+          $exe = Join-Path $game 'GCMC-Win64-Shipping.exe'
+          $ue4ss = Join-Path $game 'ue4ss'
+          $log = Join-Path $ue4ss 'UE4SS.log'
+          $pocDir = Join-Path $ue4ss 'Mods\AleNativePoc'
+          $evDir = Join-Path $work 'evidence'
+          New-Item -ItemType Directory -Force -Path $evDir | Out-Null
+
+          # --- Stage the REAL production scripts once per job (§5: the E driver invokes the
+          # actual ale_preview_host implementation, never an approximation). UE4SS only loads
+          # Lua mods listed in mods.txt — an unlisted directory is inert until required. ---
+          $zip = $env:SCRIPTS_ZIP
+          if (-not $zip -or -not (Test-Path $zip)) { throw 'SCRIPTS_ZIP not staged by the download step' }
+          $unpack = Join-Path $work 'scripts-unpack'
+          if (Test-Path $unpack) { Remove-Item -LiteralPath $unpack -Recurse -Force }
+          Expand-Archive -LiteralPath $zip -DestinationPath $unpack -Force
+          $srcScripts = Join-Path $unpack 'Scripts'
+          if (-not (Test-Path $srcScripts)) { throw "Scripts folder missing inside the verified zip" }
+          $stageScripts = Join-Path $ue4ss 'Mods\AbyssalEnhanced\Scripts'
+          if (Test-Path $stageScripts) { Remove-Item -LiteralPath $stageScripts -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path (Split-Path $stageScripts) | Out-Null
+          Move-Item -LiteralPath $srcScripts -Destination $stageScripts
+          'STAGED_SCRIPTS=' + $stageScripts | Add-Content $env:GITHUB_ENV
+          Write-Host "Staged production scripts: $((Get-ChildItem $stageScripts -Filter *.lua).Count) lua files at $stageScripts"
+
+          # --- Fixture staging (§4: same genuine workshop fixture every entry) ---
+          $save = Join-Path $env:LOCALAPPDATA 'GCMC\Saved\SaveGames'
+          $fixture = 'C:\UnrealCI\Fixtures\Workshop\SaveGames'
+          $recovery = 'C:\UnrealCI\Recovery\active-poc-run'
+          if (-not (Test-Path $fixture)) { throw "Workshop fixture not found at $fixture" }
+          New-Item -ItemType Directory -Path $recovery -Force | Out-Null
+          "RECOVERY_DIR=$recovery" | Add-Content $env:GITHUB_ENV
+          if (Test-Path $save) {
+            Move-Item -LiteralPath $save -Destination (Join-Path $recovery 'SaveGames') -Force
+            Write-Host "Backed up existing save to $recovery\SaveGames"
+          }
+          Copy-Item -LiteralPath $fixture -Destination $save -Recurse -Force
+          Write-Host "Staged workshop fixture from $fixture"
+
+          # Pre-check (§2 safe rollback): never kill a user's running session.
+          if (Get-Process -Name 'GCMC-Win64-Shipping' -ErrorAction SilentlyContinue) {
+            throw 'A game process is already running — aborting (do not disturb an existing session)'
+          }
+
+          # --- Click navigation P/Invoke (proven mechanism; runs 51250449216/51276202063) ---
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class ALEWin {
+           [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left,Top,Right,Bottom; }
+           [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X,Y; }
+           [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+           [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
+           [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int cmd);
+           [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+           [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+           [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+           [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,UIntPtr e);
+           [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+          }
+          '@
+          [ALEWin]::SetProcessDPIAware() | Out-Null
+
+          function Read-Shared([string]$path) {
+            if (-not (Test-Path $path)) { return '' }
+            # Primary: shared read (never conflicts with UE4SS's append handle). Fallback:
+            # Get-Content — run 51071012137 showed the primary open can be DENIED while the
+            # game holds the log; an empty read must never be mistaken for "DLL not attached".
+            try {
+                $fs = [System.IO.File]::Open($path, 'Open', 'ReadWrite', 'Read')
+                $sr = New-Object System.IO.StreamReader($fs)
+                $c = $sr.ReadToEnd(); $sr.Close(); return $c
+            } catch {
+                try { return (Get-Content -LiteralPath $path -Raw -ErrorAction Stop) } catch { return '' }
+            }
+          }
+
+          function Get-Bounds([IntPtr]$hwnd) {
+            $rect = New-Object ALEWin+RECT
+            $point = New-Object ALEWin+POINT
+            if (![ALEWin]::GetClientRect($hwnd,[ref]$rect) -or ![ALEWin]::ClientToScreen($hwnd,[ref]$point)) {
+              throw 'Cannot obtain game client geometry'
+            }
+            return @{ Left=$point.X; Top=$point.Y; Width=($rect.Right-$rect.Left); Height=($rect.Bottom-$rect.Top) }
+          }
+
+          function Click-Normalized([IntPtr]$hwnd, [double]$x, [double]$y) {
+            $r = Get-Bounds $hwnd
+            [ALEWin]::SetCursorPos(($r.Left+[int]($r.Width*$x)),($r.Top+[int]($r.Height*$y))) | Out-Null
+            Start-Sleep -Milliseconds 250
+            [ALEWin]::mouse_event(2,0,0,0,[UIntPtr]::Zero)  # LEFTDOWN
+            Start-Sleep -Milliseconds 450
+            [ALEWin]::mouse_event(4,0,0,0,[UIntPtr]::Zero)  # LEFTUP
+            Start-Sleep -Milliseconds 600
+          }
+
+          function Wait-GameWindow($proc) {
+            $until = (Get-Date).AddMinutes(3)
+            do {
+              Start-Sleep -Seconds 2
+              $proc.Refresh()
+              if ($proc.HasExited) { throw 'Game exited during launch' }
+              $candidateHandle = $proc.MainWindowHandle
+              if ($candidateHandle -ne [IntPtr]::Zero) {
+                $candidateRect = New-Object ALEWin+RECT
+                if ([ALEWin]::GetClientRect($candidateHandle,[ref]$candidateRect) -and
+                    ($candidateRect.Right-$candidateRect.Left) -ge 640 -and
+                    ($candidateRect.Bottom-$candidateRect.Top) -ge 480) {
+                  return $candidateHandle
+                }
+              }
+            } while ((Get-Date) -lt $until)
+            throw 'No usable game window at launch'
+          }
+
+          # One matrix entry: fresh process, experiment.txt profile selection, click nav into
+          # Map_Game, world-identity gating (MOD aborts honestly without it), ENTRY-VERDICT
+          # polling, kill + per-entry evidence. Returns the verdict value ('' = none observed).
+          function Invoke-Entry([string]$entryId) {
+            $entryStart = Get-Date
+            # §10 per-entry budgets: C is a fast capability entry; capture-profile entries
+            # measured ~46s/cycle x 100 + windows ~10min + nav ~8min => 120min; full
+            # regression keeps the validated 200-min budget.
+            $deadlineMin = 120
+            if ($entryId -eq 'C') { $deadlineMin = 15 }
+            if ($entryId -eq 'A') { $deadlineMin = 200 }
+
+            # Fresh log per entry: UE4SS opens UE4SS.log in APPEND mode (FileDevice.hpp), so
+            # stale verdict lines from prior entries would falsely satisfy the greps. Move
+            # any existing log aside (preserved for forensics) so each entry polls a fresh log.
+            if (Test-Path $log) {
+              Move-Item -LiteralPath $log -Destination (Join-Path $evDir "UE4SS.log.$entryId.prev") -Force
+            }
+
+            # experiment.txt selects the profile inside the SAME SHA-verified binary (§10:
+            # one verified binary, selectable modes; absent/unknown => validated full-
+            # regression default, logged by the mod rather than guessed).
+            Set-Content -LiteralPath (Join-Path $pocDir 'experiment.txt') -Value "profile=$entryId`r`nretain=all" -Encoding ascii
+
+            $gameArgs = @('-d3d11','-AllowSoftwareRendering','-windowed','-ResX=1152','-ResY=720','-WinX=32','-WinY=32','-ForceRes','-nosound','-ExecCmds="t.MaxFPS 15"')
+            $proc = Start-Process -FilePath $exe -WorkingDirectory $game -PassThru -ArgumentList $gameArgs
+            "GAME_PID=$($proc.Id)" | Add-Content $env:GITHUB_ENV
+            Write-Host "[entry $entryId] launched game PID $($proc.Id) at $(Get-Date -Format 'HH:mm:ss')"
+
+            $windowHandle = Wait-GameWindow $proc
+            Start-Sleep -Seconds 15   # title-screen stabilization (proven pacing)
+            [ALEWin]::ShowWindow($windowHandle, 9) | Out-Null  # SW_RESTORE
+            [ALEWin]::SetForegroundWindow($windowHandle) | Out-Null
+            Start-Sleep -Milliseconds 300
+            Click-Normalized $windowHandle 0.271 0.454
+
+            # World identity gate (§4): the MOD gates on Map_Game itself and aborts honestly;
+            # CI records confirmation for the evidence bundle.
+            $mapGameConfirmed = $false
+            $mapGameDeadline = (Get-Date).AddMinutes(5)
+            while ((Get-Date) -lt $mapGameDeadline) {
+              Start-Sleep -Seconds 5
+              $c = Read-Shared $log
+              if ($c -match 'WORLD_IDENTITY.*Map_Game') { $mapGameConfirmed = $true; break }
+              if ($c -match 'world identity MISMATCH') { break }  # MOD abort path — verdict poll catches ENTRY-VERDICT
+            }
+            Write-Host "[entry $entryId] Map_Game world identity confirmed=$mapGameConfirmed"
+
+            # Verdict polling (§13): every terminal path emits ENTRY-VERDICT <id> — <value>.
+            $deadline = (Get-Date).AddMinutes($deadlineMin)
+            $verdictValue = ''
+            $sawAny = $false; $everRead = $false; $unreadableNoted = $false; $polls = 0
+            while ((Get-Date) -lt $deadline) {
+              Start-Sleep -Seconds 15
+              $polls++
+              $c = Read-Shared $log
+              if ($c) { $everRead = $true }
+              if ($c -match "ENTRY-VERDICT\s+$entryId\s*[—–-]\s*(\S+)") { $verdictValue = $Matches[1]; break }
+              if ($c -match '\[AleNativePoc\]') { $sawAny = $true }
+              # Fast-fail: ONLY when the log was actually readable and still shows zero
+              # [AleNativePoc] lines after ~4 min (run 51071012137: denied reads misfired this).
+              if (-not $sawAny -and $polls -ge 16) {
+                if ($everRead) {
+                  Write-Host "[entry $entryId] EARLY ABORT: log readable but zero [AleNativePoc] lines after ~4 min — DLL not attached"
+                  break
+                }
+                if (-not $unreadableNoted) {
+                  Write-Host "[entry $entryId] NOTE: log unreadable for $polls polls — fast-fail unavailable; continuing to deadline"
+                  $unreadableNoted = $true
+                }
+              }
+              if (-not (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue)) { Write-Host "[entry $entryId] game process exited before a verdict was logged"; break }
+            }
+
+            # Stop this instance, let buffers flush, authoritative post-kill read.
+            if (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue) {
+              Stop-Process -Id $proc.Id -Force
+              Start-Sleep -Seconds 5
+            }
+            Start-Sleep -Seconds 3
+            $final = Read-Shared $log
+            if (-not $verdictValue -and $final -match "ENTRY-VERDICT\s+$entryId\s*[—–-]\s*(\S+)") { $verdictValue = $Matches[1] }
+
+            # Per-entry evidence (§13: artifacts preserved regardless of verdict).
+            $pocLines = ($final -split "`r?`n") | Where-Object { $_ -match '\[AleNativePoc\]' }
+            Set-Content -LiteralPath (Join-Path $evDir "poc-lines-$entryId.txt") -Value $pocLines -Encoding utf8
+            $elapsedMin = [math]::Round(((Get-Date)-$entryStart).TotalMinutes,1)
+            Add-Content -LiteralPath (Join-Path $evDir "poc-lines-$entryId.txt") -Value "`r`nverdict=$verdictValue mapGameConfirmed=$mapGameConfirmed elapsed_min=$elapsedMin" -Encoding utf8
+            if (Test-Path $log) { Copy-Item -LiteralPath $log -Destination (Join-Path $evDir "UE4SS.log.$entryId") -Force }
+            $gameLogs = Join-Path $env:LOCALAPPDATA 'GCMC\Saved\Logs'
+            if (Test-Path $gameLogs) {
+              Get-ChildItem $gameLogs -Filter '*.log' -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.LastWriteTime -ge $entryStart } |
+                ForEach-Object { Copy-Item $_.FullName (Join-Path $evDir "$($_.Name).$entryId.log") -Force }
+            }
+            Write-Host "[entry $entryId] captured $($pocLines.Count) PoC evidence lines; verdict='$verdictValue'; elapsed ${elapsedMin}min"
+            return $verdictValue
+          }
+
+          # --- Matrix execution (§10): sequential, unattended; a failed hypothesis never
+          # cancels unrelated entries — every entry is attempted regardless of prior results.
+          $entriesRaw = '${{ inputs.entries }}'
+          if (-not $entriesRaw) { $entriesRaw = $env:POC_MATRIX_ENTRIES }
+          $entries = @($entriesRaw -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+          if ($entries.Count -eq 0) { throw 'No matrix entries specified' }
+          Write-Host "Matrix entries (priority order §4): $($entries -join ', ')"
+
+          $matrix = @()
+          $totalStart = Get-Date
+          foreach ($entryId in $entries) {
+            Write-Host "=== Matrix entry $entryId starting (§4: fresh game process) ==="
+            $verdict = ''
+            try {
+              $verdict = Invoke-Entry $entryId
+            } catch {
+              $verdict = 'INFRASTRUCTURE-FAILURE'
+              Write-Host "::error::[entry $entryId] infrastructure failure: $_"
+              # Never leave a stray process behind between entries.
+              if (Get-Process -Name 'GCMC-Win64-Shipping' -ErrorAction SilentlyContinue) {
+                Get-Process -Name 'GCMC-Win64-Shipping' | Stop-Process -Force
+                Start-Sleep -Seconds 5
+              }
+            }
+            if (-not $verdict) { $verdict = 'NO-VERDICT' }  # deadline/early exit without a verdict line
+            $matrix += [pscustomobject]@{ Entry = $entryId; Verdict = $verdict }
+            $cumMin = [math]::Round(((Get-Date)-$totalStart).TotalMinutes,1)
+            Write-Host "=== Matrix entry $entryId finished: $verdict (cumulative ${cumMin}min of matrix) ==="
+          }
+
+          # Crash dumps once for the whole job (stale-date forensics like run 51250449216).
+          $crashes = Join-Path $env:LOCALAPPDATA 'GCMC\Saved\Crashes'
+          if (Test-Path $crashes) { Copy-Item $crashes (Join-Path $evDir 'Crashes') -Recurse -Force -ErrorAction SilentlyContinue }
+
+          # --- Verdict-aware CI conclusion (§13) ---
+          # Acceptance entries (A/Ac/E) must be PASS-ZERO-ORPHAN. C must be UNSUPPORTED —
+          # anything else would misrepresent raw-pointer retention as a strong reference (§7).
+          # B/D are DIAGNOSTIC entries: their verdicts are experimental RESULTS (expected
+          # negative controls are identified here, never certified as production acceptance);
+          # only a missing verdict (infrastructure failure) fails those.
+          $summaryLines = @('### Phase 1G matrix results', '', '| Entry | Verdict | Kind |', '|---|---|---|')
+          $failures = @()
+          foreach ($row in $matrix) {
+            $kind = switch ($row.Entry) {
+              'A'  { 'acceptance-full-regression' }
+              'Ac' { 'acceptance-capture-only' }
+              'E'  { 'acceptance-production-path' }
+              'B'  { 'diagnostic-lua-released' }
+              'D'  { 'diagnostic-lua-retained' }
+              'C'  { 'capability-check-native-retention' }
+              default { 'unknown' }
+            }
+            $summaryLines += "| $($row.Entry) | $($row.Verdict) | $kind |"
+            if ($row.Verdict -in @('NO-VERDICT','INFRASTRUCTURE-FAILURE')) {
+              $failures += "$($row.Entry): $($row.Verdict)"
+            } elseif ($row.Entry -in @('A','Ac','E') -and $row.Verdict -ne 'PASS-ZERO-ORPHAN') {
+              $failures += "$($row.Entry): $($row.Verdict) (expected PASS-ZERO-ORPHAN)"
+            } elseif ($row.Entry -eq 'C' -and $row.Verdict -ne 'UNSUPPORTED') {
+              $failures += "C: $($row.Verdict) (expected UNSUPPORTED — §7)"
+            }
+          }
+          Set-Content -LiteralPath (Join-Path $evDir 'matrix-summary.txt') -Value ($summaryLines -join "`r`n") -Encoding utf8
+          # (The always-run Summarize step publishes this table to the job summary.)
+
+          if ($failures.Count -gt 0) {
+            Write-Host "::error::Matrix acceptance/infrastructure gates failed: $($failures -join '; ')"
+            throw "Matrix job fails (§13 verdict-aware CI): $($failures -join '; ') — a diagnostic result never certifies production acceptance"
+          }
+          Write-Host 'Matrix complete: all entries verdicted; acceptance gates satisfied'
+
+      - name: Restore environment (always, including failure)
+        shell: pwsh
+        if: always()
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $work = Join-Path $env:RUNNER_TEMP 'poc-deploy'
+          $game = 'C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64'
+          $ue4ss = Join-Path $game 'ue4ss'
+          $modsDir = Join-Path $ue4ss 'Mods'
+          $modsTxt = Join-Path $ue4ss 'Mods\mods.txt'
+          # Kill any stray instance of the game we started (only ours — pre-check ensured none before).
+          if ($env:GAME_PID) {
+            $gid = [int]$env:GAME_PID
+            if (Get-Process -Id $gid -ErrorAction SilentlyContinue) { Stop-Process -Id $gid -Force; Write-Host "Stopped stray game PID $gid" }
+          }
+
+          # Restore fixture saves after the matrix run.
+          $recovery = $env:RECOVERY_DIR
+          if ($recovery -and (Test-Path (Join-Path $recovery 'SaveGames'))) {
+            $save = Join-Path $env:LOCALAPPDATA 'GCMC\Saved\SaveGames'
+            if (Test-Path $save) { Remove-Item -LiteralPath $save -Recurse -Force }
+            Move-Item -LiteralPath (Join-Path $recovery 'SaveGames') -Destination $save -Force
+            Write-Host 'Restored original save from recovery'
+          }
+
+          # Remove the temporary cppmod folder and the staged production scripts.
+          $pocDir = Join-Path $modsDir 'AleNativePoc'
+          if (Test-Path $pocDir) { Remove-Item -LiteralPath $pocDir -Recurse -Force; Write-Host "Removed temporary mod folder $pocDir" }
+          $stagedDir = Join-Path $modsDir 'AbyssalEnhanced'
+          if (Test-Path $stagedDir) { Remove-Item -LiteralPath $stagedDir -Recurse -Force; Write-Host "Removed staged production scripts $stagedDir" }
+          # Restore mods.txt byte-exact from the backup taken before any modification.
+          $backup = Join-Path $work 'mods.txt.bak'
+          if (Test-Path $backup) {
+            Copy-Item -LiteralPath $backup -Destination $modsTxt -Force
+            Write-Host 'Restored mods.txt from pre-run backup'
+          } else {
+            Write-Host 'No mods.txt backup found — manual verification required'
+          }
+          Write-Host 'Environment restore complete (mods.txt + Mods/AleNativePoc + staged scripts + fixture saves)'
+
+      - name: Upload evidence artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: poc-runtime-evidence
+          path: ${{ runner.temp }}/poc-deploy/evidence
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Summarize verdict
+        if: always()
+        shell: pwsh
+        run: |
+          $evDir = Join-Path $env:RUNNER_TEMP 'poc-deploy\evidence'
+          $matrixFile = Join-Path $evDir 'matrix-summary.txt'
+          if (Test-Path $matrixFile) {
+            $out = @('### Phase 1G matrix verdicts', '', (Get-Content $matrixFile -Raw))
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ($out -join "`r`n")
+          }
+          # Per-entry tails for quick scanning (acceptance entries carry the ACCEPTANCE line;
+          # diagnostic entries are explicitly NOT production acceptance).
+          Get-ChildItem $evDir -Filter 'poc-lines-*.txt' -ErrorAction SilentlyContinue | ForEach-Object {
+            $tail = Get-Content $_.FullName | Where-Object { $_ -notmatch '^verdict=' } | Select-Object -Last 4
+            $out = @("#### $($_.BaseName)", '', '```')
+            $out += $tail
+            $out += '```'
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ($out -join "`r`n")
+          }
