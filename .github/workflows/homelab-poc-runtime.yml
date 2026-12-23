@@ -42,7 +42,7 @@ on:
       expected_sha256:
         description: 'Expected SHA-256 (hex) of AleNativePoc.dll, verified before load'
         required: true
-        default: 'c3b5d53d6855c9d1884f7055293faa29d31aea6a4fcffa2956741a3cd4be8510'
+        default: 'cb0f298a21946c9190dfe3c7091a9257553a6a41297d72ca7d91dbfb0955b5fc'
       expected_scripts_sha256:
         description: 'Expected SHA-256 (hex) of ale-scripts.zip, verified before staging'
         required: false
@@ -57,7 +57,7 @@ on:
 # these constants together in one commit.
 env:
   POC_RELEASE_TAG: poc-runtime-binaries-phase-1g-matrix
-  POC_EXPECTED_SHA256: c3b5d53d6855c9d1884f7055293faa29d31aea6a4fcffa2956741a3cd4be8510
+  POC_EXPECTED_SHA256: cb0f298a21946c9190dfe3c7091a9257553a6a41297d72ca7d91dbfb0955b5fc
   POC_SCRIPTS_SHA256: f2ec5d48d843338888b40d81265f1fea037afc5d4ec9ab8054387825995664b4
   # §4 priority order E→B→D→C with Ac first (re-establishes the capture baseline under the
   # new §2 scheduler before the production-path entry runs).

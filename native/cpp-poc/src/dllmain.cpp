@@ -934,7 +934,9 @@ namespace AleMods
         s += "  local id = 'poc-slot'\n";
         s += "  if H.slots[id] then return 'ERR:slot already live before claim (release step failed?)' end\n";
         s += "  local stBefore = H.stats()\n";
-        s += "  local okc, errc = H:create_preview(id)\n";
+        // Dot calls — H methods are closure-bound (function H.create_preview(id), no self);
+        // colon calls would pass H itself as the id argument (production caller ale_preview.lua:41).
+        s += "  local okc, errc = H.create_preview(id)\n";
         s += "  if not okc then return 'ERR:create_preview failed: ' .. tostring(errc) end\n";
         s += "  local slot = H.slots[id]\n";
         s += "  if not slot then return 'ERR:slot missing after create_preview' end\n";
@@ -943,7 +945,7 @@ namespace AleMods
         s += "  local an = pureName(fullName(slot.captureActor))\n";
         s += "  local renderStatus\n";
         s += "  if '" + gem + "' ~= '' then\n";
-        s += "    local okr, errr = H:render3d({ slot = id, specimen = { gem = '" + gem + "' } })\n";
+        s += "    local okr, errr = H.render3d({ slot = id, specimen = { gem = '" + gem + "' } })\n";
         s += "    renderStatus = okr and 'ok' or ('degraded:' .. tostring(errr))\n";
         s += "  else\n";
         s += "    renderStatus = 'degraded:no-specimen-resolved'\n";
@@ -979,7 +981,7 @@ namespace AleMods
         s += "    if actorName == '' then actorName = n end\n";
         s += "  end\n";
         s += "  local stBefore = H.stats()\n";
-        s += "  local rerr = H:release(id)\n";
+        s += "  local rerr = H.release(id)\n"; // dot call — closure-bound method (no self)
         s += "  local stAfter = H.stats()\n";
         s += "  local diag = H.lastReleaseDiag or {}\n";
         s += "  local function dget(k) local v = diag[k]; return v == nil and 'nil' or tostring(v) end\n";
