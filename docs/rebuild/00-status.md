@@ -24,7 +24,7 @@ dependencies, Rust-first where technically practical.
 | 02-game-resource-inventory.md | DONE (commit 3799c08) | evidence-grounded; verification ladder L0–L3; registry design `rebuild/resource-registry.json`; reuse hierarchy T1–T4; discovered vs runtime-resolved vs loaded-confirmed tagging |
 | 03-rust-interop-feasibility.md | DONE (committed) | child sa-0-42351f99; 49 KB; **Architecture A recommended** (Rust staticlib core + minimal handwritten C++ cppmod adapter, cbindgen-hardened) — only option with the boundary shape production-proven inside UE4SS 4.0.0 itself (patternsleuth_bind via Corrosion, UnrealInitializer.cpp:581/622) and full delivery chain proven on this game build; C fails SEI/RO/MI; D fails in-world visual quality; E passes gates but forfeits Rust-first; B rests on archived autocxx upstream; 8 open questions recorded |
 | 04-gui-framework-evaluation.md | DONE (committed) | child sa-0-f0c6e667; 39 KB; no premature commitment — two-track prototype (egui + Slint software renderer) sharing one blit-into-render-target harness; native UMG fallback contingent on a §10 ruling; WARP section critical (wgpu-on-WARP works but pixel-proportional-slow; glow fails GPU-less; egui_kittest open WARP crash #8918); asset-reuse runtime readback UNVERIFIED = strongest UMG argument; 8 open questions for 09 |
-| 05-visual-design-exploration.md | PENDING | needs GUI prototype (§12) first; visual references identified: docs/codex-sidebar-redesign.md (iterations 13–14), docs/native-visual-audit.md, docs/phase-1c/1d rendering isolation; no PNGs committed — screenshots live in CI artifacts; gui_simulator is a browser-based HTML mirror (server.py screenshot path) |
+| 05-visual-design-exploration.md | RUNNING | child sa-0-c45769f1 (deleg_41990ba2); seeded with prototype screenshots (egui catalogue UI + P-G1 gem renders); needs GUI prototype (§12) first — now satisfied; visual references identified: docs/codex-sidebar-redesign.md (iterations 13–14), docs/native-visual-audit.md, docs/phase-1c/1d rendering isolation |
 | 06-verification-strategy.md | DONE skeleton (commit 3799c08) | measured warm-build baselines: check 100ms / build 438ms / test 2.2s / clippy 488ms (minimal crate); tool gaps: nextest, deny, llvm-cov, miri MISSING; semantic-type + unsafe policy + xtask command set specified; 9 defect-regression scenarios mapped from Phase 1G |
 | 07-offline-simulation.md | DONE design | domain model + deterministic virtual clock + configurable GC schedules + same-UI-offline mandate + nine regression scenarios + interface contract tests; interface shape provisional pending 09 |
 | 08-gemstone-rendering.md | DONE (commit ef627d8) | child sa-0-ef0c9de1; **recommendation: avoid SceneCapture2D entirely** — independent Rust renderer (procedural cut geometry + approximate material response) blitted into mod-owned UTextureRenderTarget2D; static mineral-tinted icon path as standing fallback until the live path passes the acceptance gate the capture path never passed; deciding evidence in-repo (specimen deltas 0.12–1.34% < 2% floor; leak class measured; production gate OFF); prototype plan P-G1/P-G2/P-G3; 8 open questions for 09 |
@@ -41,8 +41,13 @@ dependencies, Rust-first where technically practical.
   is the documented pattern for handing the render pass to egui-wgpu.
 - **Core domain crate** — `rebuild/core`: semantic types (FrameCount/CallbackCount/
   DurationMs/Money), enforced lifecycle transitions; 5 tests green, clippy `-D warnings` clean.
-- Next: P-G1 procedural round-brilliant gem (doc 08 §8, offline, no runner); GUI track 2
-  (Slint software renderer); doc 05 visual direction seeded by the prototype screenshot.
+- **P-G1 procedural round-brilliant GREEN** — `rebuild/gem-proto` (commit `470a494`):
+  57-facet watertight solid (planar-by-construction topology, 3 unit tests), CPU
+  facet-shaded raster 0.36–0.45 ms/frame at 256×256 / 640×480 single-threaded;
+  A/B tint delta 37.01% / 7.90% — above the 2% silhouette floor; owned math, no deps.
+  Visual check: faceted gem silhouette, per-facet shading, no holes/artifacts.
+- Next: doc 05 visual direction (child sa-0-c45769f1, seeded with prototype
+  screenshots); GUI track 2 (Slint software renderer); doc 09 architecture decision.
 
 ## Legacy Phase 1G experiment (running — untouched per §3)
 
