@@ -5,3 +5,4 @@ edition = "2021"
 description = "Phase 1H ground-up rebuild: architecture-stable domain model (semantic types + lifecycle enforcement)"
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }

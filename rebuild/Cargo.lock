@@ -1099,6 +1099,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "native-bridge"
+version = "0.1.0"
+dependencies = [
+ "rebuild-core",
+ "serde_json",
+]
+
+[[package]]
 name = "ndk-sys"
 version = "0.6.0+11769913"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1617,6 +1625,9 @@ dependencies = [
 [[package]]
 name = "rebuild-core"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "rebuild-sim"

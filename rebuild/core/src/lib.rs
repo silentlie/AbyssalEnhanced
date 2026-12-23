@@ -43,7 +43,9 @@ pub struct ResourceHandle(pub String);
 // --- Domain values -------------------------------------------------------------
 
 /// Currency in integer minor units; no float money anywhere (06 §4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct Money(pub i64);
 
 impl Money {
@@ -56,7 +58,9 @@ impl Money {
 }
 
 /// Catalogue key; legacy convention `MI_<gem>` material names (02 registry).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct MineralId(pub String);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -139,7 +143,7 @@ impl LifecycleState {
 // --- Catalogue + engine boundary (doc 09 R1/R3, doc 10 §3) ---------------------
 
 /// One catalogue row as the application sees it: typed, engine-agnostic.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CatalogRecord {
     pub id: MineralId,
     pub display_name: String,
