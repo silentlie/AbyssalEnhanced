@@ -116,6 +116,9 @@ trustworthy / compromised-by-defect-N / inconclusive.
 
 ## Open questions
 
+- **Visual direction (user review PENDING)**: doc 05 directions A/B/C presented to user
+  with rendered catalogue screenshots + clarify form 2026-12-24 ~04:20Z; form timed out
+  unanswered. No unilateral winner recorded; doc 10 §4 stays placeholder until answered.
 - Which Rust↔UE4SS integration architecture (A–E) survives the mandatory gates (§13)?
 - Can a Rust-owned UI reach professional visual quality inside/alongside UE 5.7.4 with
   WARP rendering (§7, §8)? — partially answered: egui offscreen harness proven on host;
