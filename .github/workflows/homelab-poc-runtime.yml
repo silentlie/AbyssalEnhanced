@@ -137,6 +137,24 @@ jobs:
           $exe = Join-Path $game 'GCMC-Win64-Shipping.exe'
           $ue4ss = Join-Path $game 'ue4ss'
           $log = Join-Path $ue4ss 'UE4SS.log'
+          
+          # Phase 1G §2: Stage genuine workshop fixture (save files) for Map_Game access.
+          $save = Join-Path $env:LOCALAPPDATA 'GCMC\Saved\SaveGames'
+          $fixture = 'C:\UnrealCI\Fixtures\Workshop\SaveGames'
+          $recovery = 'C:\UnrealCI\Recovery\active-poc-run'
+          
+          if (-not (Test-Path $fixture)) { throw "Workshop fixture not found at $fixture" }
+          New-Item -ItemType Directory -Path $recovery -Force | Out-Null
+          "RECOVERY_DIR=$recovery" | Add-Content $env:GITHUB_ENV
+          
+          # Backup existing save and stage fixture.
+          if (Test-Path $save) {
+            Move-Item -LiteralPath $save -Destination (Join-Path $recovery 'SaveGames') -Force
+            Write-Host "Backed up existing save to $recovery\SaveGames"
+          }
+          Copy-Item -LiteralPath $fixture -Destination $save -Recurse -Force
+          Write-Host "Staged workshop fixture from $fixture"
+          
           # Pre-check (§2 safe rollback): never kill a user's running session.
           if (Get-Process -Name 'GCMC-Win64-Shipping' -ErrorAction SilentlyContinue) {
             throw 'A game process is already running — aborting (do not disturb an existing session)'
@@ -150,13 +168,107 @@ jobs:
             Move-Item -LiteralPath $log -Destination (Join-Path $work 'UE4SS.log.pre-run') -Force
             Write-Host 'Moved pre-existing UE4SS.log aside — polling a fresh log (append-mode isolation)'
           }
-          # Launch args mirrored from the proven harness (run-native.ps1:434).
-          # Phase 1G §2: attempt direct map-open to reach Map_Game (workshop).
-          # ExecCmds separator verified against the proven "t.MaxFPS 15" shape.
-          $gameArgs = @('-d3d11','-AllowSoftwareRendering','-windowed','-ResX=1152','-ResY=720','-WinX=32','-WinY=32','-ForceRes','-nosound','-ExecCmds="t.MaxFPS 15 open /Game/AGCMC/Maps/Map_Game"')
+          
+          # Phase 1G §2: ALEWin P/Invoke for click navigation (extracted from run-native.ps1:416-432).
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class ALEWin {
+           [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left,Top,Right,Bottom; }
+           [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X,Y; }
+           [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+           [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
+           [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int cmd);
+           [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+           [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+           [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+           [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,UIntPtr e);
+           [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+          }
+          '@
+          [ALEWin]::SetProcessDPIAware() | Out-Null
+          
+          # Launch args: proven harness shape (run-native.ps1:434) without ExecCmds map-open.
+          $gameArgs = @('-d3d11','-AllowSoftwareRendering','-windowed','-ResX=1152','-ResY=720','-WinX=32','-WinY=32','-ForceRes','-nosound','-ExecCmds="t.MaxFPS 15"')
           $proc = Start-Process -FilePath $exe -WorkingDirectory $game -PassThru -ArgumentList $gameArgs
           "GAME_PID=$($proc.Id)" | Add-Content $env:GITHUB_ENV
-          Write-Host "Launched game PID $($proc.Id); polling UE4SS.log for the PoC verdict"
+          Write-Host "Launched game PID $($proc.Id)"
+          
+          # Phase 1G §2: Wait for window handle, then click to enter workshop (run-native.ps1:435-460).
+          $until = (Get-Date).AddMinutes(3)
+          $windowHandle = [IntPtr]::Zero
+          do {
+            Start-Sleep -Seconds 2
+            $proc.Refresh()
+            if ($proc.HasExited) { throw 'Game exited during launch' }
+            $candidateHandle = $proc.MainWindowHandle
+            if ($candidateHandle -ne [IntPtr]::Zero) {
+              $candidateRect = New-Object ALEWin+RECT
+              if ([ALEWin]::GetClientRect($candidateHandle,[ref]$candidateRect) -and
+                  ($candidateRect.Right-$candidateRect.Left) -ge 640 -and
+                  ($candidateRect.Bottom-$candidateRect.Top) -ge 480) {
+                $windowHandle = $candidateHandle
+                break
+              }
+            }
+          } while ((Get-Date) -lt $until)
+          if ($windowHandle -eq [IntPtr]::Zero) { throw 'No usable game window at launch' }
+          Write-Host "Cached game window handle $windowHandle"
+          
+          # Wait for title screen to stabilize, then click workshop button.
+          Start-Sleep -Seconds 15
+          
+          function Get-Bounds {
+            $rect = New-Object ALEWin+RECT
+            $point = New-Object ALEWin+POINT
+            if (![ALEWin]::GetClientRect($windowHandle,[ref]$rect) -or ![ALEWin]::ClientToScreen($windowHandle,[ref]$point)) {
+              throw 'Cannot obtain game client geometry'
+            }
+            return @{ Left=$point.X; Top=$point.Y; Width=($rect.Right-$rect.Left); Height=($rect.Bottom-$rect.Top) }
+          }
+          
+          function Click-Normalized([double]$x,[double]$y) {
+            $r = Get-Bounds
+            [ALEWin]::SetCursorPos(($r.Left+[int]($r.Width*$x)),($r.Top+[int]($r.Height*$y))) | Out-Null
+            Start-Sleep -Milliseconds 250
+            [ALEWin]::mouse_event(2,0,0,0,[UIntPtr]::Zero)  # LEFTDOWN
+            Start-Sleep -Milliseconds 450
+            [ALEWin]::mouse_event(4,0,0,0,[UIntPtr]::Zero)  # LEFTUP
+            Start-Sleep -Milliseconds 600
+          }
+          
+          # Focus window and click workshop button (calibrated coords from run-native.ps1:459).
+          [ALEWin]::ShowWindow($windowHandle, 9) | Out-Null  # SW_RESTORE
+          [ALEWin]::SetForegroundWindow($windowHandle) | Out-Null
+          Start-Sleep -Milliseconds 300
+          Write-Host "Clicking workshop button at normalized (0.271, 0.454)"
+          Click-Normalized 0.271 0.454
+          
+          # Wait for Map_Game world identity in log (MOD will gate on this).
+          Write-Host "Polling UE4SS.log for WORLD_IDENTITY confirmation of Map_Game..."
+          $mapGameConfirmed = $false
+          $mapGameDeadline = (Get-Date).AddMinutes(5)
+          while ((Get-Date) -lt $mapGameDeadline) {
+            Start-Sleep -Seconds 5
+            $c = Read-Shared $log
+            if ($c -match 'WORLD_IDENTITY.*Map_Game') {
+              $mapGameConfirmed = $true
+              Write-Host "Map_Game world identity confirmed in log"
+              break
+            }
+            if ($c -match 'world identity MISMATCH') {
+              Write-Host "World identity mismatch detected — clicking may have failed or fixture invalid"
+              break
+            }
+          }
+          
+          if (-not $mapGameConfirmed) {
+            Write-Host "::warning::Map_Game transition not confirmed — MOD will abort with INCONCLUSIVE verdict"
+          }
+          
+          Write-Host "Polling UE4SS.log for the PoC verdict"
 
           function Read-Shared([string]$path) {
             if (-not (Test-Path $path)) { return '' }
@@ -267,6 +379,16 @@ jobs:
             $gid = [int]$env:GAME_PID
             if (Get-Process -Id $gid -ErrorAction SilentlyContinue) { Stop-Process -Id $gid -Force; Write-Host "Stopped stray game PID $gid" }
           }
+          
+          # Phase 1G §2: Restore fixture saves after experiment run.
+          $recovery = $env:RECOVERY_DIR
+          if ($recovery -and (Test-Path (Join-Path $recovery 'SaveGames'))) {
+            $save = Join-Path $env:LOCALAPPDATA 'GCMC\Saved\SaveGames'
+            if (Test-Path $save) { Remove-Item -LiteralPath $save -Recurse -Force }
+            Move-Item -LiteralPath (Join-Path $recovery 'SaveGames') -Destination $save -Force
+            Write-Host 'Restored original save from recovery'
+          }
+          
           # Remove the temporary cppmod folder.
           $pocDir = Join-Path $modsDir 'AleNativePoc'
           if (Test-Path $pocDir) { Remove-Item -LiteralPath $pocDir -Recurse -Force; Write-Host "Removed temporary mod folder $pocDir" }
@@ -278,7 +400,7 @@ jobs:
           } else {
             Write-Host 'No mods.txt backup found — manual verification required'
           }
-          Write-Host 'Environment restore complete (mods.txt + Mods/AleNativePoc; saves/config untouched by design)'
+          Write-Host 'Environment restore complete (mods.txt + Mods/AleNativePoc + fixture saves)'
 
       - name: Upload evidence artifact
         if: always()
