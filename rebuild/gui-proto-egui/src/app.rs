@@ -413,18 +413,32 @@ mod tests {
 
     #[test]
     fn keyboard_arrows_move_selection_and_escape_closes() {
+        // Bare egui Context (no wgpu): proves the event→handler wiring deterministically;
+        // pixel rendering is covered by the shot matrix, not by unit tests.
         let mut app = App::new(Direction::B);
         app.open();
         let first = app.filtered()[0].id.clone();
-        render_frame_events(900, 600, vec![key(egui::Key::ArrowDown)], |ui| app.ui(ui));
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let press = |k: egui::Key| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![key(k)],
+                    ..Default::default()
+                },
+                |root| app.ui(root),
+            );
+            out.textures_delta.clear();
+        };
+        press(egui::Key::ArrowDown);
         assert_eq!(app.selected, Some(first.clone()));
-        render_frame_events(900, 600, vec![key(egui::Key::ArrowUp)], |ui| app.ui(ui));
+        press(egui::Key::ArrowUp);
         assert_ne!(
             app.selected,
             Some(first.clone()),
             "wrap-around moves selection"
         );
-        render_frame_events(900, 600, vec![key(egui::Key::Escape)], |ui| app.ui(ui));
+        press(egui::Key::Escape);
         assert!(!app.opened && app.session.is_none());
     }
 
