@@ -27,9 +27,22 @@ dependencies, Rust-first where technically practical.
 | 05-visual-design-exploration.md | PENDING | needs GUI prototype (§12) first; visual references identified: docs/codex-sidebar-redesign.md (iterations 13–14), docs/native-visual-audit.md, docs/phase-1c/1d rendering isolation; no PNGs committed — screenshots live in CI artifacts; gui_simulator is a browser-based HTML mirror (server.py screenshot path) |
 | 06-verification-strategy.md | DONE skeleton (commit 3799c08) | measured warm-build baselines: check 100ms / build 438ms / test 2.2s / clippy 488ms (minimal crate); tool gaps: nextest, deny, llvm-cov, miri MISSING; semantic-type + unsafe policy + xtask command set specified; 9 defect-regression scenarios mapped from Phase 1G |
 | 07-offline-simulation.md | DONE design | domain model + deterministic virtual clock + configurable GC schedules + same-UI-offline mandate + nine regression scenarios + interface contract tests; interface shape provisional pending 09 |
-| 08-gemstone-rendering.md | RUNNING | child sa-0-ef0c9de1 (full context steered in); seven options incl. independent Rust rendering, procedural geometry, static game-icon fallback; legacy capture-rig cost analysis from Phase 1C/1D history |
+| 08-gemstone-rendering.md | DONE (commit ef627d8) | child sa-0-ef0c9de1; **recommendation: avoid SceneCapture2D entirely** — independent Rust renderer (procedural cut geometry + approximate material response) blitted into mod-owned UTextureRenderTarget2D; static mineral-tinted icon path as standing fallback until the live path passes the acceptance gate the capture path never passed; deciding evidence in-repo (specimen deltas 0.12–1.34% < 2% floor; leak class measured; production gate OFF); prototype plan P-G1/P-G2/P-G3; 8 open questions for 09 |
 | 09-architecture-decision.md | PENDING | needs 03/04/08 + prototypes |
 | 10-product-roadmap.md | PENDING | needs 09 |
+
+## Prototype status
+
+- **GUI track 1 (egui) PROVEN OFFLINE** — `rebuild/gui-proto-egui` (commit `7d4a66b`):
+  headless offscreen harness (egui 0.38 + egui-wgpu 0.38 + wgpu 30) renders a styled
+  catalogue UI to PNG on this host; non-blank check green. Findings: (a) egui 0.38 default
+  font set renders tofu in headless mode — explicit `FontDefinitions` fixes it;
+  (b) readback needs BGRA→RGBA swap for Bgra8UnormSrgb targets; (c) `forget_lifetime()`
+  is the documented pattern for handing the render pass to egui-wgpu.
+- **Core domain crate** — `rebuild/core`: semantic types (FrameCount/CallbackCount/
+  DurationMs/Money), enforced lifecycle transitions; 5 tests green, clippy `-D warnings` clean.
+- Next: P-G1 procedural round-brilliant gem (doc 08 §8, offline, no runner); GUI track 2
+  (Slint software renderer); doc 05 visual direction seeded by the prototype screenshot.
 
 ## Legacy Phase 1G experiment (running — untouched per §3)
 
@@ -100,8 +113,10 @@ trustworthy / compromised-by-defect-N / inconclusive.
 
 - Which Rust↔UE4SS integration architecture (A–E) survives the mandatory gates (§13)?
 - Can a Rust-owned UI reach professional visual quality inside/alongside UE 5.7.4 with
-  WARP rendering (§7, §8)?
-- Is SceneCapture2D avoidable entirely for gemstone presentation (§11)?
+  WARP rendering (§7, §8)? — partially answered: egui offscreen harness proven on host;
+  WARP frame-cost measurement pending (doc 04 P-series, doc 08 P-G3).
+- Is SceneCapture2D avoidable entirely for gemstone presentation (§11)? — **RESOLVED by
+  doc 08: yes, avoid it**; live path gated behind the acceptance gate capture never passed.
 - What is the minimal handwritten-C++ adapter surface for Architecture A (§6)?
 
 ## Blockers
