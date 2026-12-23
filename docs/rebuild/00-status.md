@@ -28,7 +28,7 @@ dependencies, Rust-first where technically practical.
 | 06-verification-strategy.md | DONE skeleton (commit 3799c08) | measured warm-build baselines: check 100ms / build 438ms / test 2.2s / clippy 488ms (minimal crate); tool gaps: nextest, deny, llvm-cov, miri MISSING; semantic-type + unsafe policy + xtask command set specified; 9 defect-regression scenarios mapped from Phase 1G |
 | 07-offline-simulation.md | DONE design | domain model + deterministic virtual clock + configurable GC schedules + same-UI-offline mandate + nine regression scenarios + interface contract tests; interface shape provisional pending 09 |
 | 08-gemstone-rendering.md | DONE (commit ef627d8) | child sa-0-ef0c9de1; **recommendation: avoid SceneCapture2D entirely** — independent Rust renderer (procedural cut geometry + approximate material response) blitted into mod-owned UTextureRenderTarget2D; static mineral-tinted icon path as standing fallback until the live path passes the acceptance gate the capture path never passed; deciding evidence in-repo (specimen deltas 0.12–1.34% < 2% floor; leak class measured; production gate OFF); prototype plan P-G1/P-G2/P-G3; 8 open questions for 09 |
-| 09-architecture-decision.md | PENDING | needs 03/04/08 + prototypes |
+| 09-architecture-decision.md | DONE (this commit) | rulings R1–R5: Architecture A interop; egui primary (track 2 not executed, re-evaluation trigger recorded); SceneCapture2D avoided + P-G1 green; simulation-first verification; reuse discipline carries over; overturn evidence recorded per ruling |
 | 10-product-roadmap.md | PENDING | needs 09 |
 
 ## Prototype status
