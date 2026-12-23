@@ -333,10 +333,11 @@ namespace AleMods
         }
         // Use FString's native Contains() method instead of converting to std::wstring.
         if (g_state.worldName.Contains(expectedSubstring)) {
-            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world identity VERIFIED — {} contains '{}'\n"), g_state.worldName, expectedSubstring);
+            // Dereference FString to get const wchar_t* for formatting.
+            Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world identity VERIFIED — {} contains '{}'\n"), *g_state.worldName, expectedSubstring);
             return true;
         }
-        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world identity MISMATCH — {} does not contain '{}' (expected workshop/Map_Game for Phase 1G experiments)\n"), g_state.worldName, expectedSubstring);
+        Output::send<LogLevel::Warning>(STR("[AleNativePoc]: world identity MISMATCH — {} does not contain '{}' (expected workshop/Map_Game for Phase 1G experiments)\n"), *g_state.worldName, expectedSubstring);
         return false;
     }
 
