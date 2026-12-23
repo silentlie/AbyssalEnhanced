@@ -42,6 +42,10 @@ jobs:
         run: |
           cargo install cargo-nextest --locked -q
           cargo nextest run --workspace
+      - name: ABI surface (cbindgen header freshness + staticlib)
+        run: |
+          cargo install cbindgen --locked -q
+          cargo run -p xtask -- build-native
       - name: Deterministic simulation (10k cycles, bounded accounting)
         run: cargo run -p rebuild-sim --release --bin simharness
       - name: Asset + configuration validation

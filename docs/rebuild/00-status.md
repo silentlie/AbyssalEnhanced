@@ -170,5 +170,62 @@ window is free (Phase 1G run holds it until completion).
 ## Relevant commits and CI runs
 
 - Phase 1H branch: `phase-1h/rust-rebuild` (from b647e53, origin/main).
-- Legacy: commit `19378a0` on `phase-1e/cpp-poc`; run 51331124327 (in progress);
-  baseline run 51276202063; PR #51, issues #47/#50 open.
+- Legacy: commit `19378a0` on `phase-1e/cpp-poc`; run 51331124327 (completed FAILURE,
+  adjudicated above); baseline run 51276202063; PR #51, issues #47/#50 open.
+
+## Phase 2A — M0 implementation log (directive of 2026-12-23)
+
+Branch `phase-1h/rust-rebuild`, PR #52 (draft). Commits this phase: `ccf43cd` (sim +
+core boundary), `c2e86b4` (xtask + offline CI + registry), `db793e9`/follow-ups
+(native-bridge ABI surface), `dc5f9e9` (M0 UI + shot matrix).
+
+### Implemented (VERIFIED offline unless tagged otherwise)
+
+- `rebuild/core`: semantic newtypes (FrameCount ≠ CallbackCount), lifecycle state
+  machine, `CatalogRecord`, `EngineAdapter` trait, payload size cap + escape-safe
+  encode/decode (D6/D7 boundary), verdict parse/validate. 8 tests.
+- `rebuild/sim`: deterministic `VirtualClock`, delayed-GC engine, world transitions,
+  capability failures, bounded accounting over 10k cycles; S1–S7 `SIM-VERDICT`
+  harness with completeness enforcement in xtask. 8 tests + harness.
+- `rebuild/native-bridge`: the ONLY C ABI surface — panic-guarded `extern "C"` entries,
+  thread-safe single state, typed `repr(C)` status block with layout asserts, capacity-
+  checked payloads (reject, never truncate), registry-backed resource grants,
+  cbindgen-generated header committed + freshness-checked by `xtask build-native`.
+  7 tests including panic-safety and stale-world signals.
+- `rebuild/gui-proto-egui`: M0 interactive catalogue (open/close, search, family filter,
+  selection, faceted gem swatch painter, empty + error states, resolution-aware layout)
+  driven through `EngineAdapter` — identical code path for sim and native adapters.
+  Injected-keyboard regression tests (arrows move selection, Escape closes, session
+  released). 48-shot matrix bin (`m0_shots`) renders 3 directions × 4 resolutions ×
+  4 scenarios under `rebuild/doc05-shots/m0/` (untracked PNGs, review material).
+- `rebuild/xtask`: check / test / simulate / preview / verify / validate / build-native
+  with per-stage wall-clock ms; warm baselines recorded in commit messages (<2 s typical
+  incremental stages).
+- `.github/workflows/rebuild-offline.yml`: fmt, check, clippy -D warnings, nextest,
+  cbindgen header freshness + staticlib, sim harness, asset validation, cargo-deny.
+  Game-free, GitHub-hosted runners only.
+
+### Regression inventory (directive §4) — detection class per defect
+
+| Defect class | Detection | Where |
+|---|---|---|
+| Windows paths / escaping (D6) | compiler+test | core payload encode/decode tests; no runtime string generation to engine |
+| Oversized / malformed payloads (D7) | test | bridge capacity reject (-1), note_map cap (code 3); never truncated |
+| ABI mismatch / drift | test+CI | `repr(C)` layout asserts; cbindgen header freshness gate |
+| Stale references / world identity | test | sim S3 stale-world; bridge tick world-mismatch signal (2) |
+| Incorrect lifecycle transitions | compiler+test | typed state machine, terminal states; core tests |
+| Double release | test | sim pending-set mirror, S6 |
+| Delayed GC accumulation | test | sim S2/S5 bounded accounting |
+| Callback vs frame confusion | compiler | distinct newtypes FrameCount/CallbackCount |
+| Missing / contradictory verdicts | test+xtask | SIM-VERDICT parse + validate_sim_verdicts |
+| Harness init failure / stall | test+design | simharness exit(2) on FAIL; xtask completeness check |
+| Panic crossing ABI | test | bridge guard test (panic → code 1, no unwind) |
+
+### Native interoperability (§6) — status
+
+- UEPseudo and RE-UE4SS are anonymously cloneable over HTTPS (verified this session);
+  the legacy SSH submodule failure was key-only.
+- **BLOCKED on this host**: no C/C++ compiler installed (no cl/clang/gcc; Rust links via
+  bundled lld), so the cppmod DLL cannot be built locally. Adapter source, CMake recipe
+  and workflow remain ready for a runner that has the MSVC toolchain. Stages 1–9 of §6
+  stay UNVERIFIED until then; no native claim is made from simulation alone.

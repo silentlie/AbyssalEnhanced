@@ -177,6 +177,24 @@ fn build_native() -> Result<(), String> {
     if !committed.exists() {
         return Err("cbindgen header missing — run cbindgen and commit it".into());
     }
+    let fresh = std::path::Path::new(dir).join("include/ale_rebuild.fresh.h");
+    run("cbindgen", {
+        let mut c = Command::new("cbindgen");
+        c.current_dir(dir).args([
+            "--config",
+            "cbindgen.toml",
+            "--output",
+            "include/ale_rebuild.fresh.h",
+        ]);
+        c
+    })?;
+    let a = std::fs::read_to_string(&committed).map_err(|e| e.to_string())?;
+    let b = std::fs::read_to_string(&fresh).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(&fresh);
+    if a != b {
+        return Err("stale cbindgen header — regenerate and commit (ABI drift)".into());
+    }
+    println!("[xtask] build-native: header in sync, staticlib built");
     Ok(())
 }
 
