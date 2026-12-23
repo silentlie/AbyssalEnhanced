@@ -7,7 +7,7 @@ fn main() {
     let width: u32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1280);
     let height: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(720);
 
-    let pixels = gui_proto_egui::render_frame(width, height, |ui| catalogue_ui(ui));
+    let pixels = gui_proto_egui::render_frame(width, height, catalogue_ui);
     assert!(
         gui_proto_egui::non_blank(&pixels),
         "rendered frame is blank — regression #9 violation"

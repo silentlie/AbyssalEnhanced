@@ -27,23 +27,36 @@ pub fn render_frame(width: u32, height: u32, ui: impl Fn(&mut egui::Ui)) -> Vec<
     .expect("device request failed");
 
     let rt_format = wgpu::TextureFormat::Bgra8UnormSrgb;
-    let mut ctx = egui::Context::default();
+    let ctx = egui::Context::default();
     ctx.set_pixels_per_point(1.0);
-    // Deterministic typography for the prototype: system Arial (prototype-only;
+    // Deterministic typography for the prototype: system fonts (prototype-only;
     // production will bundle an open-license font — doc 02 resource discipline).
-    if let Ok(bytes) = std::fs::read("C:/Windows/Fonts/arial.ttf") {
-        let mut fonts = egui::FontDefinitions::default();
-        fonts.font_data.insert(
-            "arial".to_owned(),
-            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-        );
-        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-            if let Some(list) = fonts.families.get_mut(&family) {
-                list.insert(0, "arial".to_owned());
-            }
+    // Named families let each visual direction (doc 05) choose serif/sans per widget.
+    let mut fonts = egui::FontDefinitions::default();
+    for (name, path) in [
+        ("arial", "C:/Windows/Fonts/arial.ttf"),
+        ("georgia", "C:/Windows/Fonts/georgia.ttf"),
+        ("calibri", "C:/Windows/Fonts/calibri.ttf"),
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.font_data.insert(
+                name.to_owned(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
         }
-        ctx.set_fonts(fonts);
     }
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        if let Some(list) = fonts.families.get_mut(&family) {
+            list.insert(0, "arial".to_owned());
+        }
+    }
+    // Named families must also exist in the families fallback map, else glyphs miss.
+    for name in ["arial", "georgia", "calibri"] {
+        fonts
+            .families
+            .insert(egui::FontFamily::Name(name.into()), vec![name.to_owned()]);
+    }
+    ctx.set_fonts(fonts);
     let mut renderer =
         egui_wgpu::Renderer::new(&device, rt_format, egui_wgpu::RendererOptions::default());
 
@@ -55,9 +68,7 @@ pub fn render_frame(width: u32, height: u32, ui: impl Fn(&mut egui::Ui)) -> Vec<
             output.textures_delta.set.len(),
             output
                 .textures_delta
-                .set
-                .iter()
-                .map(|(_, d)| d.len())
+                .set.values().map(|d| d.len())
                 .collect::<Vec<_>>()
         );
         for (id, deltas) in &output.textures_delta.set {
@@ -122,8 +133,9 @@ pub fn render_frame(width: u32, height: u32, ui: impl Fn(&mut egui::Ui)) -> Vec<
     // Read back into a CPU buffer.
     let bytes_per_pixel = 4u64;
     let unpadded = width as u64 * bytes_per_pixel;
-    let pad = (4 - (unpadded % 4)) % 4;
-    let buf_size = (unpadded + pad) * height as u64;
+    // D3D12/WARP requires COPY_BYTES_PER_ROW_ALIGNMENT (256) on texture->buffer copies.
+    let row_len = unpadded.div_ceil(256) * 256;
+    let buf_size = row_len * height as u64;
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("readback"),
         size: buf_size,
@@ -141,7 +153,7 @@ pub fn render_frame(width: u32, height: u32, ui: impl Fn(&mut egui::Ui)) -> Vec<
             buffer: &readback,
             layout: wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(unpadded as u32),
+                bytes_per_row: Some(row_len as u32),
                 rows_per_image: None,
             },
         },
@@ -154,10 +166,10 @@ pub fn render_frame(width: u32, height: u32, ui: impl Fn(&mut egui::Ui)) -> Vec<
         .unwrap();
     let mapped = readback.slice(..).get_mapped_range().unwrap();
     let mut pixels = Vec::with_capacity((width * height) as usize * 4);
-    let row_len = (unpadded + pad) as usize;
-    for row in mapped.chunks(row_len) {
+    for row in mapped.chunks(row_len as usize) {
         // Texture is Bgra8UnormSrgb; the image crate expects RGBA — swap per pixel.
-        for px in row.chunks_exact(4) {
+        // Only the first `unpadded` bytes of each row are real pixels (rest is alignment).
+        for px in row[..unpadded as usize].as_chunks::<4>().0 {
             pixels.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
         }
     }
@@ -170,7 +182,7 @@ pub fn render_frame(width: u32, height: u32, ui: impl Fn(&mut egui::Ui)) -> Vec<
 /// (regression #9: empty image regions / false-positive visual comparisons).
 pub fn non_blank(pixels: &[u8]) -> bool {
     let mut colors: std::collections::HashSet<u32> = std::collections::HashSet::new();
-    for chunk in pixels.chunks_exact(4) {
+    for chunk in pixels.as_chunks::<4>().0 {
         colors.insert(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
         if colors.len() > 2 {
             return true;
@@ -188,14 +200,9 @@ pub fn save_png(path: &str, width: u32, height: u32, pixels: &[u8]) {
 
 /// Minimal single-threaded block_on (no async runtime dependency — doc 02 minimal deps).
 fn block_on<T>(fut: impl std::future::Future<Output = T>) -> T {
-    use std::sync::Arc;
-    use std::task::{Context, Poll, Wake, Waker};
-    struct NoopWake;
-    impl Wake for NoopWake {
-        fn wake(self: Arc<Self>) {}
-    }
-    let waker = Waker::from(Arc::new(NoopWake));
-    let mut cx = Context::from_waker(&waker);
+    use std::task::{Context, Poll};
+    let waker = std::task::Waker::noop();
+    let mut cx = Context::from_waker(waker);
     let mut fut = Box::pin(fut);
     loop {
         match fut.as_mut().poll(&mut cx) {
