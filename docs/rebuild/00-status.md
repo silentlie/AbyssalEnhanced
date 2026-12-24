@@ -274,3 +274,15 @@ M1 acceptance (doc 10 §8 + doc 06 §1): `xtask verify --quick` measured **4.7 s
 sim S1–S7 verdicts, preview renders, asset validation and cbindgen header freshness.
 M1 shot matrix: 3 directions × {1280×720, 1920×1080, 2560×1440, 3840×2160} ×
 {catalogue, filters, detail, edge} = 36 frames, non-blank asserted per frame.
+
+
+### M2 readiness ruling (doc 08 §8, roadmap §11)
+
+M2 (gem presentation gate: P-G2 native blit slice + P-G3 WARP frame cost inside the
+P-G2 harness) cannot be advanced offline: both prototypes require a built native cppmod
+DLL, and this host has no C/C++ compiler (verified 2026-12-24; Rust links only via the
+bundled lld). The Phase 1G hold that previously blocked runner windows is lifted
+(run 51331124327 adjudicated), but the toolchain gap remains. Per directive §11 no
+native claim may be made from simulation, so M2 stays BLOCKED-until-toolchain rather
+than being silently skipped. M3 (sources/commissions/inventory subsystems, roadmap
+§M3) is offline-capable against fixtures and is the next actionable milestone.
