@@ -19,6 +19,8 @@ allow = [
     "BSL-1.0",
     "MPL-2.0",
     "OFL-1.1",
+    # libfuzzer-sys: "(MIT OR Apache-2.0) AND NCSA" — permissive, transitive via fuzz tooling.
+    "NCSA",
 ]
 confidence-threshold = 0.8
 
