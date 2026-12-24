@@ -7,7 +7,9 @@ publish = false
 [dependencies]
 egui = "0.38.1"
 egui-wgpu = "0.38.1"
+gem-proto = { path = "../gem-proto" }
 image = "0.25.10"
 rebuild-core = { path = "../core" }
 rebuild-sim = { path = "../sim" }
+serde_json = "1"
 wgpu = "30.0.2"

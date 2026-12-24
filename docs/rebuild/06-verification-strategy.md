@@ -35,6 +35,14 @@ adding a realistic dependency graph and hundreds of tests; re-benchmark at proto
 time with the real crate layout and record the numbers here. Methodology: time the
 second-and-later (warm) invocation; cold builds are not the iteration path.
 
+**Re-benchmark (2026-12-24, M1 workspace: core+sim+bridge+gui+gem-proto+xtask, 59
+tests, warm):** `cargo xtask verify --quick` = **4,722 ms** (budget 30,000); full
+`cargo xtask verify` = **5,583 ms** (budget 120,000) including sim S1–S7, two preview
+renders, asset validation and cbindgen freshness. The dominant stage is the first
+preview render after a gui-crate change (~18 s cold release link); steady-state warm
+iterations stay in single-digit seconds. Budgets are enforced by xtask itself
+(`[xtask] full total … ms (budget …)`), so an over-budget run fails the gate.
+
 ## 3. Tool inventory (measured availability)
 
 | Tool | Status | Action |

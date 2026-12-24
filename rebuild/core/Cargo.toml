@@ -7,3 +7,4 @@ description = "Phase 1H ground-up rebuild: architecture-stable domain model (sem
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"

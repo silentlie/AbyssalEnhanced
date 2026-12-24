@@ -127,6 +127,10 @@ impl SimEngine {
                 ),
                 rank: (i % 5) as u32,
                 value_minor: Money((i as i64) * 1000),
+                hidden: false,
+                availability: rebuild_core::catalog::Availability::Confirmed {
+                    licence: rebuild_core::LicenceLevel::Basic,
+                },
             })
             .collect()
     }

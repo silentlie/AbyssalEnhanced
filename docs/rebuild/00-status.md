@@ -229,3 +229,48 @@ core boundary), `c2e86b4` (xtask + offline CI + registry), `db793e9`/follow-ups
   bundled lld), so the cppmod DLL cannot be built locally. Adapter source, CMake recipe
   and workflow remain ready for a runner that has the MSVC toolchain. Stages 1–9 of §6
   stay UNVERIFIED until then; no native claim is made from simulation alone.
+
+### M0 acceptance audit (doc 10 §8) — honest gap record
+
+| Acceptance item | Status | Evidence / gap |
+|---|---|---|
+| Offline L1–L2 green | VERIFIED | CI run 51479841468 success; local `xtask verify` green |
+| In-game screenshot of catalogue from live read | **BLOCKED** | needs MSVC toolchain + runner; offline substitute: 48-shot matrix + SIMULATED DATA badge |
+| Zero orphans in native lifecycle soak | **BLOCKED** | native soak impossible without DLL; offline S1/S2/S6 bounded-accounting verdicts green |
+| Degraded-field recorded reason | VERIFIED offline | edge scenario shows honest banner; core availability types carry the honesty label |
+
+Genuine outstanding gaps are therefore native-only (§6 stages 1–9, in-game screenshot,
+native soak). They require a runner with the MSVC toolchain; nothing offline is missing.
+
+## Phase 2B — M1 catalogue core offline-complete (this session)
+
+Implemented per doc 10 §M1 (FR-1…FR-8 against fixtures):
+
+- FR-1 read-only invariant: `EngineAdapter` remains the only engine surface and has no
+  write verbs; domain records are constructed once and cloned by value into filters.
+- FR-2 filter algebra (`core::catalog`): query/family/rank-range/colour-band/
+  sort+direction/availability/hidden/gems-only per doc 01 §6 semantics, deterministic
+  163-row seeded baseline fixture (synthetic rows, documented baseline COUNT; no
+  proprietary bytes), ties broken by id.
+- FR-3 source-finder join (`core::sources`): pools × supply lines × licence gate with
+  direct-merchant and `/OB_` exclusions; non-claims (stock/probability/reputation) are
+  type-level negative via a const constructor — unrepresentable as claimed.
+- FR-4 commission reader (`core::commissions`): journal-vs-offer split preserved,
+  authored quests excluded with a counted report, `is_active` honesty rule.
+- FR-5 inventory scope: character-items-only constructor; no path accepts foreign actors.
+- FR-6 export contract (`core::export`): versioned serde bundle, round-trip + loud
+  version-mismatch error, review-before-sharing gate helper.
+- FR-7 map-transition cleanup (#42): UI observes world identity each frame and closes /
+  clears caches / resets filters on change; regression test included.
+- FR-8 session prefs (#41): two remembered prefs, strict ≤4 KB exact-key-set schema,
+  atomic save with backup, invalid file → defaults never crash; remember_filters stores
+  the filter algebra in a sibling file.
+- Visual (doc 05 §4 ruling): detail hero embeds the full P-G1 procedural raster as an
+  egui texture (tinted per mineral), replacing the painter approximation in production
+  panels; list rows carry availability-honesty labels.
+
+M1 acceptance (doc 10 §8 + doc 06 §1): `xtask verify --quick` measured **4.7 s**
+(budget 30 s); `xtask verify` full measured **5.6 s** warm (budget 120 s), including
+sim S1–S7 verdicts, preview renders, asset validation and cbindgen header freshness.
+M1 shot matrix: 3 directions × {1280×720, 1920×1080, 2560×1440, 3840×2160} ×
+{catalogue, filters, detail, edge} = 36 frames, non-blank asserted per frame.

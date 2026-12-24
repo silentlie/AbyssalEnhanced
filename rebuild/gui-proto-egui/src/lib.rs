@@ -90,6 +90,19 @@ fn render_frame_with_input(
 
     // One egui pass → shapes + texture deltas (fonts).
     let mut output = ctx.run_ui(raw, |root| ui(root));
+    if std::env::var("GUI_PROTO_SHAPES").is_ok() {
+        for cs in &output.shapes {
+            let c = cs.clip_rect;
+            eprintln!(
+                "SHAPE clip=({},{})-({},{}) kind={:?}",
+                c.min.x,
+                c.min.y,
+                c.max.x,
+                c.max.y,
+                std::mem::discriminant(&cs.shape)
+            );
+        }
+    }
     if std::env::var("GUI_PROTO_DEBUG").is_ok() {
         eprintln!(
             "delta: {} texture ids, deltas per id: {:?}",

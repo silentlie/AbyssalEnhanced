@@ -162,7 +162,55 @@ fn verify() -> Result<(), String> {
     test()?;
     simulate()?;
     preview()?;
-    validate_assets()
+    validate_assets()?;
+    build_native()
+}
+
+/// M1 acceptance gate (doc 10 §M1 / doc 06 §1): quick < 30 s, full < 120 s, measured.
+fn budget(name: &str, ms: u128, limit_ms: u128) -> Result<(), String> {
+    println!("[xtask] {name} total {ms} ms (budget {limit_ms} ms)");
+    if ms > limit_ms {
+        return Err(format!("{name} over budget: {ms} ms > {limit_ms} ms"));
+    }
+    Ok(())
+}
+
+fn verify_quick() -> Result<(), String> {
+    let t = Instant::now();
+    check()?;
+    test()?;
+    budget("quick", t.elapsed().as_millis(), 30_000)
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cmd = args.first().map(|s| s.as_str()).unwrap_or("verify");
+    let quick = args.iter().any(|a| a == "--quick");
+    let result = match cmd {
+        "check" => check(),
+        "test" => test(),
+        "simulate" => simulate(),
+        "preview" => preview(),
+        "verify" => {
+            if quick {
+                verify_quick()
+            } else {
+                let t = Instant::now();
+                match verify() {
+                    Ok(()) => budget("full", t.elapsed().as_millis(), 120_000),
+                    Err(e) => Err(e),
+                }
+            }
+        }
+        // CI stage alias: asset/config validation without the GPU-dependent preview.
+        "validate" => validate_assets(),
+        "build-native" => build_native(),
+        other => Err(format!("unknown command: {other}")),
+    };
+    if let Err(e) = result {
+        eprintln!("[xtask] {e}");
+        std::process::exit(1);
+    }
 }
 
 fn build_native() -> Result<(), String> {
@@ -196,24 +244,4 @@ fn build_native() -> Result<(), String> {
     }
     println!("[xtask] build-native: header in sync, staticlib built");
     Ok(())
-}
-
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let cmd = args.first().map(|s| s.as_str()).unwrap_or("verify");
-    let result = match cmd {
-        "check" => check(),
-        "test" => test(),
-        "simulate" => simulate(),
-        "preview" => preview(),
-        "verify" => verify(),
-        // CI stage alias: asset/config validation without the GPU-dependent preview.
-        "validate" => validate_assets(),
-        "build-native" => build_native(),
-        other => Err(format!("unknown command: {other}")),
-    };
-    if let Err(e) = result {
-        eprintln!("[xtask] {e}");
-        std::process::exit(1);
-    }
 }

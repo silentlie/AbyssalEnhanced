@@ -1,10 +1,8 @@
 //! P-G1 measurement binary (doc 08 §8): render A/B specimens, report the four
 //! measurements, write PNGs. Falsifiable gate: delta ≥ 2% and closure green.
 
-mod geometry;
-mod raster;
-
-use geometry::round_brilliant;
+use gem_proto::geometry::round_brilliant;
+use gem_proto::raster;
 
 fn main() {
     let mut gem = round_brilliant();

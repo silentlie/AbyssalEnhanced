@@ -4,6 +4,12 @@
 //! time (docs/rebuild/06-verification-strategy.md §4). No engine dependencies:
 //! production and the offline simulator share this crate unchanged (07 §2).
 
+pub mod catalog;
+pub mod commissions;
+pub mod export;
+pub mod prefs;
+pub mod sources;
+
 // --- Counts: frames are NOT callbacks (Phase 1G defect #1) -------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -63,7 +69,9 @@ impl Money {
 )]
 pub struct MineralId(pub String);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum LicenceLevel {
     None,
     Basic,
@@ -151,6 +159,10 @@ pub struct CatalogRecord {
     pub colour_rgb: (u8, u8, u8),
     pub rank: u32,
     pub value_minor: Money,
+    /// Hidden rows are excluded from the catalogue unless the hidden option is set (#6).
+    pub hidden: bool,
+    /// Availability audit result (#15); `Unknown` is never presented as available.
+    pub availability: catalog::Availability,
 }
 
 /// The ONLY engine-facing surface the application uses. Sim and native adapters both
@@ -403,7 +415,61 @@ pub mod fixtures {
             colour_rgb: rgb,
             rank,
             value_minor: Money(value),
+            hidden: false,
+            availability: catalog::Availability::Confirmed {
+                licence: LicenceLevel::Basic,
+            },
         }
+    }
+
+    /// Deterministic 163-row baseline fixture (FR-2): the documented game baseline is
+    /// 163 mineral rows (doc 01 §baseline counts). The rows here are SYNTHETIC and
+    /// seeded (LCG), matching the baseline COUNT and schema — proprietary DataTable
+    /// bytes are never redistributed (doc 02 §5). Used by filter-algebra tests.
+    pub fn baseline_163() -> Vec<CatalogRecord> {
+        const FAMILIES: [&str; 8] = [
+            "Quartz",
+            "Beryl",
+            "Corundum",
+            "Carbon",
+            "Silicate",
+            "Oxide",
+            "Sulfate",
+            "Phosphate",
+        ];
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        (0..163)
+            .map(|i| {
+                let n = next();
+                let fam = FAMILIES[(n % 8) as usize];
+                CatalogRecord {
+                    id: MineralId(format!("MI_BASE_{i:03}")),
+                    display_name: format!("Baseline Mineral {i:03}"),
+                    family: fam.into(),
+                    colour_rgb: (
+                        (n % 256) as u8,
+                        ((n >> 8) % 256) as u8,
+                        ((n >> 16) % 256) as u8,
+                    ),
+                    rank: ((n >> 24) % 5) as u32,
+                    value_minor: Money(((n >> 32) % 1_000_000) as i64),
+                    hidden: i % 17 == 0,
+                    availability: if i % 5 == 0 {
+                        catalog::Availability::Unknown
+                    } else {
+                        catalog::Availability::Confirmed {
+                            licence: LicenceLevel::Basic,
+                        }
+                    },
+                }
+            })
+            .collect()
     }
 }
 
