@@ -1,0 +1,6 @@
+[workspace]
+members = ["core", "gem-proto", "gui-proto-egui", "sim", "xtask", "native-bridge"]
+resolver = "3"
+
+[profile.release]
+opt-level = 2

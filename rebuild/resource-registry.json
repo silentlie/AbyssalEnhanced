@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "game": { "name": "Abyssal Lapidary", "engine": "UE 5.7.4", "modLoader": "UE4SS 4.0.0" },
+  "resources": [
+    {
+      "id": "gem-cut.round-brilliant",
+      "role": "preview.gem-mesh",
+      "class": "StaticMesh",
+      "objectPath": "/Game/AGCMC/OreAndGem/Meshes/Cuts/SM_Cut_RoundBrilliant.SM_Cut_RoundBrilliant",
+      "level": "L0",
+      "evidence": ["docs/native-resource-audit.md §1"],
+      "notes": "Family of 41 SM_Cut_* meshes; material assignment and mesh-to-mineral mapping unestablished."
+    },
+    {
+      "id": "ui.icon.noble-crystal",
+      "role": "ui.icon.crystal-fallback",
+      "class": "Texture2D",
+      "objectPath": "/Game/AGCMC/UIMisc/Texture/T_Icon_NobleCrystal.T_Icon_NobleCrystal",
+      "level": "L2",
+      "evidence": ["ale_resources.lua paths.nobleGem", "run 50280409368"]
+    },
+    {
+      "id": "rt.show-item",
+      "role": "preview.render-target",
+      "class": "TextureRenderTarget2D",
+      "objectPath": "/Game/AGCMC/UIMisc/Material/RT_ShowItem.RT_ShowItem",
+      "level": "L1",
+      "evidence": ["run 50280409368 ui-native-audit.json"],
+      "notes": "Producer/consumer path unverified; native runs show the game's own BP_ItemCamera_C feeds it via SceneCaptureComponent2D in Map_Game."
+    }
+  ]
+}

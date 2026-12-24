@@ -1,0 +1,288 @@
+# Phase 1H — Ground-up Rust rebuild: consolidated status
+
+Last updated: 2026-12-23 (Phase 1H kickoff). This document is the single source of
+progress truth for the rebuild per directive §15.
+
+## Strategic context
+
+Transitioning from incremental Lua-mod development to a ground-up, Rust-first
+reimplementation of the Abyssal Lapidary workshop/catalogue mod. The existing mod is a
+research prototype and functional reference: exact parity (feature/implementation/visual/
+backward compatibility) is NOT mandatory; valuable discoveries, mechanics, workflows and
+technical knowledge are preserved and everything else is reconsidered on its merits.
+Priorities (§2): fast iteration, compile-time correctness, automated verification before
+expensive native execution, professional visual quality, seamless game integration,
+extensive game-resource reuse, maintainability, runtime reliability, minimal
+dependencies, Rust-first where technically practical.
+
+## Completed investigations
+
+| Deliverable | Status | Notes |
+|---|---|---|
+| 00-status.md | IN PROGRESS | this document |
+| 01-existing-product.md | DONE (commit pending→pushed) | child sa-0-b49e38f4; 894 lines; 44 capabilities classified Retain(14)/Redesign(8)/Consolidate(4)/Remove(6)/Defer(4)/Investigate(5); evidence-cited; classifications flagged for cross-check against 02/03/04/06 before doc 09 treats them as final |
+| 02-game-resource-inventory.md | DONE (commit 3799c08) | evidence-grounded; verification ladder L0–L3; registry design `rebuild/resource-registry.json`; reuse hierarchy T1–T4; discovered vs runtime-resolved vs loaded-confirmed tagging |
+| 03-rust-interop-feasibility.md | DONE (committed) | child sa-0-42351f99; 49 KB; **Architecture A recommended** (Rust staticlib core + minimal handwritten C++ cppmod adapter, cbindgen-hardened) — only option with the boundary shape production-proven inside UE4SS 4.0.0 itself (patternsleuth_bind via Corrosion, UnrealInitializer.cpp:581/622) and full delivery chain proven on this game build; C fails SEI/RO/MI; D fails in-world visual quality; E passes gates but forfeits Rust-first; B rests on archived autocxx upstream; 8 open questions recorded |
+| 04-gui-framework-evaluation.md | DONE (committed) | child sa-0-f0c6e667; 39 KB; no premature commitment — two-track prototype (egui + Slint software renderer) sharing one blit-into-render-target harness; native UMG fallback contingent on a §10 ruling; WARP section critical (wgpu-on-WARP works but pixel-proportional-slow; glow fails GPU-less; egui_kittest open WARP crash #8918); asset-reuse runtime readback UNVERIFIED = strongest UMG argument; 8 open questions for 09 |
+| 05-visual-design-exploration.md | DONE (commit ef23b03) | child sa-0-c45769f1 + parent verification; three named directions (A native game extension / B premium artisan workshop / C contemporary immersive) × 9 mandated scenarios, 31 headless-rendered PNGs (untracked), non-blank green; NO unilateral winner — final choice pending user review per §8; harness fixes: named font families in fallback map, 256B row alignment on readback (old pad broke widths not multiple of 64px) |
+| 06-verification-strategy.md | DONE skeleton (commit 3799c08) | measured warm-build baselines: check 100ms / build 438ms / test 2.2s / clippy 488ms (minimal crate); tool gaps: nextest, deny, llvm-cov, miri MISSING; semantic-type + unsafe policy + xtask command set specified; 9 defect-regression scenarios mapped from Phase 1G |
+| 07-offline-simulation.md | DONE design | domain model + deterministic virtual clock + configurable GC schedules + same-UI-offline mandate + nine regression scenarios + interface contract tests; interface shape provisional pending 09 |
+| 08-gemstone-rendering.md | DONE (commit ef627d8) | child sa-0-ef0c9de1; **recommendation: avoid SceneCapture2D entirely** — independent Rust renderer (procedural cut geometry + approximate material response) blitted into mod-owned UTextureRenderTarget2D; static mineral-tinted icon path as standing fallback until the live path passes the acceptance gate the capture path never passed; deciding evidence in-repo (specimen deltas 0.12–1.34% < 2% floor; leak class measured; production gate OFF); prototype plan P-G1/P-G2/P-G3; 8 open questions for 09 |
+| 09-architecture-decision.md | DONE (this commit) | rulings R1–R5: Architecture A interop; egui primary (track 2 not executed, re-evaluation trigger recorded); SceneCapture2D avoided + P-G1 green; simulation-first verification; reuse discipline carries over; overturn evidence recorded per ruling |
+| 10-product-roadmap.md | DONE (this commit) | §14 spec: vision; features/workflows from doc 01 #ids; IA on core semantic types; design-system placeholder pending doc 05 user review; FR-1..10/NFR-1..7; crate boundaries; M0–M5 milestones w/ acceptance + estimates (29–45 dev-days est.); deferred + explicitly-rejected lists; vertical-slice definition (M0) |
+
+## Prototype status
+
+- **GUI track 1 (egui) PROVEN OFFLINE** — `rebuild/gui-proto-egui` (commit `7d4a66b`):
+  headless offscreen harness (egui 0.38 + egui-wgpu 0.38 + wgpu 30) renders a styled
+  catalogue UI to PNG on this host; non-blank check green. Findings: (a) egui 0.38 default
+  font set renders tofu in headless mode — explicit `FontDefinitions` fixes it;
+  (b) readback needs BGRA→RGBA swap for Bgra8UnormSrgb targets; (c) `forget_lifetime()`
+  is the documented pattern for handing the render pass to egui-wgpu.
+- **Core domain crate** — `rebuild/core`: semantic types (FrameCount/CallbackCount/
+  DurationMs/Money), enforced lifecycle transitions; 5 tests green, clippy `-D warnings` clean.
+- **P-G1 procedural round-brilliant GREEN** — `rebuild/gem-proto` (commit `470a494`):
+  57-facet watertight solid (planar-by-construction topology, 3 unit tests), CPU
+  facet-shaded raster 0.36–0.45 ms/frame at 256×256 / 640×480 single-threaded;
+  A/B tint delta 37.01% / 7.90% — above the 2% silhouette floor; owned math, no deps.
+  Visual check: faceted gem silhouette, per-facet shading, no holes/artifacts.
+- Next: doc 05 visual direction (child sa-0-c45769f1, seeded with prototype
+  screenshots); GUI track 2 (Slint software renderer); doc 09 architecture decision.
+
+## Legacy Phase 1G experiment (COMPLETED 2026-12-23 20:09Z — gates failed, adjudicated below)
+
+- Run **51331124327** (matrix [Ac, E, B, D, C], commit `19378a0`, binary SHA-256
+  `cb0f298a21946c9190dfe3c7091a9257553a6a41297d72ca7d91dbfb0955b5fc`) completed at
+  2026-12-23T20:09:56Z with conclusion=FAILURE: E/B/D NO-VERDICT (impl defects D6/D7,
+  adjudicated in the table below). Artifacts retrieved and preserved locally
+  (`$TMPDIR/poc51331.zip` + extracted tree); single watcher exited on completion; no
+  duplicate watchers created; run environment untouched throughout per §3.
+- **2026-12-23 ~16:30Z check: in_progress at ~4.1 h elapsed** — squarely inside the
+  expected 8–9 h window (earlier "13.2 h" note in this doc was a timezone misread:
+  delegation timestamps are local EAS = UTC+10; runner online+busy is normal mid-job
+  behaviour). Per §3 the run is NOT touched; the single watcher remains attached.
+  Escalation threshold corrected: investigate only if it exceeds ~10.5 h total
+  (560-min job timeout + enforcement margin); do not cancel without user direction.
+- Baseline for comparison: run 51276202063 (Experiment A, PASS-ZERO-ORPHAN in Map_Game).
+- PR #51 and issues #47/#50 stay OPEN pending explicit approval.
+- No additional legacy experiments will be launched; no legacy-specific remediation
+  unless directly relevant to the new architecture (§3).
+
+### Known experimental defects — code-level adjudication (directive §3)
+
+These defects are CONFIRMED against the shipped implementation (dllmain.cpp @ 19378a0)
+and MUST be accounted for when interpreting Phase 1G results:
+
+1. **Frame-based observation counts callbacks, not frames — CONFIRMED.** The OBSERVE
+   phase increments `obsFrameCount` once per `ExecuteInGameThreadAfterFrames` callback
+   (each callback ≈ `kExtendedPollFrames`=10 scheduled frames + polling overhead). The
+   "120-frame" milestone therefore waits ≈1,200 scheduled frames (~80 s at the 15 fps
+   cap), not 120 frames (~8 s). `FRAME-BASED-120` labels overstate precision; read them
+   as callback-count milestones.
+2. **Early timed observations blocked by initial frame waits — PARTIALLY MITIGATED.**
+   The new scheduler fires +60/+120/+300/+600 s windows independently from
+   `finalDestroyTime` (not serialized behind the frame milestone), but the first OBSERVE
+   callback arrives after phase-entry settle plus one polling interval, so early windows
+   can fire up to one polling interval late. Scheduled-vs-actual timestamps are logged,
+   so any lateness is visible in the evidence rather than hidden.
+3. **Experiment D retains references AFTER destruction, not before — CONFIRMED.**
+   `BuildRetainSnippet` executes in cyclePhase 2, after the destroy ladder (cyclePhase 1).
+   D therefore measures whether retaining proxies of already-destroy-requested actors
+   gates reclamation; it CANNOT show whether retention acquired before destruction would
+   prevent destruction or reclamation. Interpret D's verdicts within that limit.
+4. **Final-destruction timestamp is approximate — CONFIRMED.** `finalDestroyTime` is
+   stamped when the last cycle's destroy/release `execute_string` returns (for B/D also
+   after the retention step) and before stage verification — within one step-settle of
+   the true request instant, systematically slightly late. Window offsets inherit this
+   skew; treat window boundaries as ±one settling step.
+5. **Missed-window classification uses cumulative counts — CONFIRMED BUG.**
+   `late = (windowsDone > 1) || (elapsed > threshold + 30)` labels EVERY window after the
+   first MISSED-SCHEDULE even when it fires exactly on time. The four-way tally numbers
+   are unaffected; only the MISSED-SCHEDULE labels are unreliable (except the first
+   window's, which is trustworthy).
+
+### Results compromised by known defects (run 51331124327 — adjudicated 2026-12-24)
+
+Artifacts retrieved (evidence zip 3.0 MB: matrix-summary, per-entry poc-lines + UE4SS logs,
+11 crash dirs). Gate outcome: Ac PASS-ZERO-ORPHAN; C UNSUPPORTED (as designed); E/B/D
+NO-VERDICT → job failure. Per-entry reliability tags:
+
+| Entry | Verdict | Cycles | Reliability tag | Why |
+|---|---|---|---|---|
+| Ac | PASS-ZERO-ORPHAN | 100 | **TRUSTWORTHY** | Verdict rests on orphan counts, not frame timing; defect-1 callback-counting does not compromise it. Native destroy path zero-orphan in Map_Game re-confirmed. |
+| E | NO-VERDICT | 0 | **COMPROMISED — new impl defect D6** | Generated driver snippet embeds a Windows path with unescaped backslashes → `LUA_ERRSYNTAX invalid escape near 'C:\U'` at init (UE4SS.log.E, 00:07:01 local). Driver never ran a cycle; NO evidence on the production `H.release` question either way. |
+| B | NO-VERDICT | 1 | **COMPROMISED — new impl defect D7** | Cycle 0 completed (destroy report `responded=none`, consistent with the known Lua-inert destroy ladder), then `lua_pcall returned string too long` (UE4SS.log.B, 02:08:28) killed the step chain → deadline without verdict. Only cycle-0 data exists. |
+| D | NO-VERDICT | 1 | **COMPROMISED — new impl defect D7** | Same as B (UE4SS.log.D, 04:09:45); cycle 0 incl. RETAIN OK is the only data. |
+| C | UNSUPPORTED | n/a | **AS DESIGNED** (§7 capability evidence recorded) | — |
+
+11 game crashes (ACCESS_VIOLATION at 0x70 / 0xffffffffffffffff / 0x10000020f) are present in
+the evidence but **attribution is UNVERIFIED**: zip did not preserve crash timestamps and no
+time field was found in CrashContext.runtime-xml; they cannot be attributed to entries from
+available evidence.
+
+Rebuild-relevant findings (directive §3): both fatal classes (D6 unescaped escapes, D7
+oversized generated payloads) are runtime-generated-string-payload defects that the Rust
+rebuild's architecture removes by construction — static cbindgen-hardened boundary, no
+engine-facing Lua string generation, and build-time artifact validation (xtask lint:
+loadstring/size-cap check of any generated engine payload before CI). Added to doc 06
+regression-scenario backlog. Legacy remediation NOT performed and no re-run launched
+(§3: no automatic legacy experiments; PR #51 / issues #47/#50 stay open pending approval).
+
+## Decisions
+
+- Phase 1H branch `phase-1h/rust-rebuild` cut from `origin/main` (b647e53); main and the
+  existing Lua mod preserved untouched (§15). PR opened as DRAFT; flipped to ready when
+  deliverables land. No merges without explicit approval.
+- Parallel independent investigations dispatched for 01/02/03/04 (§15 permits parallel
+  work with consistent conclusions); architectural consistency enforced at 09.
+- Proprietary game assets: reference by path/name only; never commit extracted game
+  content or redistribute (§5, §15).
+
+## Open questions
+
+- **Visual direction (user review PENDING)**: doc 05 directions A/B/C presented to user
+  with rendered catalogue screenshots + clarify form 2026-12-24 ~04:20Z; form timed out
+  unanswered. No unilateral winner recorded; doc 10 §4 stays placeholder until answered.
+- Which Rust↔UE4SS integration architecture (A–E) survives the mandatory gates (§13)?
+- Can a Rust-owned UI reach professional visual quality inside/alongside UE 5.7.4 with
+  WARP rendering (§7, §8)? — partially answered: egui offscreen harness proven on host;
+  WARP frame-cost measurement pending (doc 04 P-series, doc 08 P-G3).
+- Is SceneCapture2D avoidable entirely for gemstone presentation (§11)? — **RESOLVED by
+  doc 08: yes, avoid it**; live path gated behind the acceptance gate capture never passed.
+- What is the minimal handwritten-C++ adapter surface for Architecture A (§6)?
+
+## Blockers
+
+None at kickoff. Runner access needed for in-game prototypes (§12) once the native CI
+window is free (Phase 1G run holds it until completion).
+
+## Next actions
+
+1. Retrieve Phase 1G artifacts after run 51331124327 completes; tag results against the
+   defect list above; record rebuild-relevant findings.
+2. Local verification tooling survey (cargo/clippy/nextest availability; warm-build
+   benchmarks for the <30 s quick / <120 s full targets — benchmarked, not claimed).
+3. Ingest dispatched research (01–04) as it lands; cross-check claims against primary
+   sources before accepting them into 09.
+4. Minimal feasibility prototypes (§12) once 03/04 narrow the architecture space.
+5. Visual design exploration (§8) needs GUI prototype screenshots first.
+
+## Relevant commits and CI runs
+
+- Phase 1H branch: `phase-1h/rust-rebuild` (from b647e53, origin/main).
+- Legacy: commit `19378a0` on `phase-1e/cpp-poc`; run 51331124327 (completed FAILURE,
+  adjudicated above); baseline run 51276202063; PR #51, issues #47/#50 open.
+
+## Phase 2A — M0 implementation log (directive of 2026-12-23)
+
+Branch `phase-1h/rust-rebuild`, PR #52 (draft). Commits this phase: `ccf43cd` (sim +
+core boundary), `c2e86b4` (xtask + offline CI + registry), `db793e9`/follow-ups
+(native-bridge ABI surface), `dc5f9e9` (M0 UI + shot matrix).
+
+### Implemented (VERIFIED offline unless tagged otherwise)
+
+- `rebuild/core`: semantic newtypes (FrameCount ≠ CallbackCount), lifecycle state
+  machine, `CatalogRecord`, `EngineAdapter` trait, payload size cap + escape-safe
+  encode/decode (D6/D7 boundary), verdict parse/validate. 8 tests.
+- `rebuild/sim`: deterministic `VirtualClock`, delayed-GC engine, world transitions,
+  capability failures, bounded accounting over 10k cycles; S1–S7 `SIM-VERDICT`
+  harness with completeness enforcement in xtask. 8 tests + harness.
+- `rebuild/native-bridge`: the ONLY C ABI surface — panic-guarded `extern "C"` entries,
+  thread-safe single state, typed `repr(C)` status block with layout asserts, capacity-
+  checked payloads (reject, never truncate), registry-backed resource grants,
+  cbindgen-generated header committed + freshness-checked by `xtask build-native`.
+  7 tests including panic-safety and stale-world signals.
+- `rebuild/gui-proto-egui`: M0 interactive catalogue (open/close, search, family filter,
+  selection, faceted gem swatch painter, empty + error states, resolution-aware layout)
+  driven through `EngineAdapter` — identical code path for sim and native adapters.
+  Injected-keyboard regression tests (arrows move selection, Escape closes, session
+  released). 48-shot matrix bin (`m0_shots`) renders 3 directions × 4 resolutions ×
+  4 scenarios under `rebuild/doc05-shots/m0/` (untracked PNGs, review material).
+- `rebuild/xtask`: check / test / simulate / preview / verify / validate / build-native
+  with per-stage wall-clock ms; warm baselines recorded in commit messages (<2 s typical
+  incremental stages).
+- `.github/workflows/rebuild-offline.yml`: fmt, check, clippy -D warnings, nextest,
+  cbindgen header freshness + staticlib, sim harness, asset validation, cargo-deny.
+  Game-free, GitHub-hosted runners only.
+
+### Regression inventory (directive §4) — detection class per defect
+
+| Defect class | Detection | Where |
+|---|---|---|
+| Windows paths / escaping (D6) | compiler+test | core payload encode/decode tests; no runtime string generation to engine |
+| Oversized / malformed payloads (D7) | test | bridge capacity reject (-1), note_map cap (code 3); never truncated |
+| ABI mismatch / drift | test+CI | `repr(C)` layout asserts; cbindgen header freshness gate |
+| Stale references / world identity | test | sim S3 stale-world; bridge tick world-mismatch signal (2) |
+| Incorrect lifecycle transitions | compiler+test | typed state machine, terminal states; core tests |
+| Double release | test | sim pending-set mirror, S6 |
+| Delayed GC accumulation | test | sim S2/S5 bounded accounting |
+| Callback vs frame confusion | compiler | distinct newtypes FrameCount/CallbackCount |
+| Missing / contradictory verdicts | test+xtask | SIM-VERDICT parse + validate_sim_verdicts |
+| Harness init failure / stall | test+design | simharness exit(2) on FAIL; xtask completeness check |
+| Panic crossing ABI | test | bridge guard test (panic → code 1, no unwind) |
+
+### Native interoperability (§6) — status
+
+- UEPseudo and RE-UE4SS are anonymously cloneable over HTTPS (verified this session);
+  the legacy SSH submodule failure was key-only.
+- **BLOCKED on this host**: no C/C++ compiler installed (no cl/clang/gcc; Rust links via
+  bundled lld), so the cppmod DLL cannot be built locally. Adapter source, CMake recipe
+  and workflow remain ready for a runner that has the MSVC toolchain. Stages 1–9 of §6
+  stay UNVERIFIED until then; no native claim is made from simulation alone.
+
+### M0 acceptance audit (doc 10 §8) — honest gap record
+
+| Acceptance item | Status | Evidence / gap |
+|---|---|---|
+| Offline L1–L2 green | VERIFIED | CI run 51479841468 success; local `xtask verify` green |
+| In-game screenshot of catalogue from live read | **BLOCKED** | needs MSVC toolchain + runner; offline substitute: 48-shot matrix + SIMULATED DATA badge |
+| Zero orphans in native lifecycle soak | **BLOCKED** | native soak impossible without DLL; offline S1/S2/S6 bounded-accounting verdicts green |
+| Degraded-field recorded reason | VERIFIED offline | edge scenario shows honest banner; core availability types carry the honesty label |
+
+Genuine outstanding gaps are therefore native-only (§6 stages 1–9, in-game screenshot,
+native soak). They require a runner with the MSVC toolchain; nothing offline is missing.
+
+## Phase 2B — M1 catalogue core offline-complete (this session)
+
+Implemented per doc 10 §M1 (FR-1…FR-8 against fixtures):
+
+- FR-1 read-only invariant: `EngineAdapter` remains the only engine surface and has no
+  write verbs; domain records are constructed once and cloned by value into filters.
+- FR-2 filter algebra (`core::catalog`): query/family/rank-range/colour-band/
+  sort+direction/availability/hidden/gems-only per doc 01 §6 semantics, deterministic
+  163-row seeded baseline fixture (synthetic rows, documented baseline COUNT; no
+  proprietary bytes), ties broken by id.
+- FR-3 source-finder join (`core::sources`): pools × supply lines × licence gate with
+  direct-merchant and `/OB_` exclusions; non-claims (stock/probability/reputation) are
+  type-level negative via a const constructor — unrepresentable as claimed.
+- FR-4 commission reader (`core::commissions`): journal-vs-offer split preserved,
+  authored quests excluded with a counted report, `is_active` honesty rule.
+- FR-5 inventory scope: character-items-only constructor; no path accepts foreign actors.
+- FR-6 export contract (`core::export`): versioned serde bundle, round-trip + loud
+  version-mismatch error, review-before-sharing gate helper.
+- FR-7 map-transition cleanup (#42): UI observes world identity each frame and closes /
+  clears caches / resets filters on change; regression test included.
+- FR-8 session prefs (#41): two remembered prefs, strict ≤4 KB exact-key-set schema,
+  atomic save with backup, invalid file → defaults never crash; remember_filters stores
+  the filter algebra in a sibling file.
+- Visual (doc 05 §4 ruling): detail hero embeds the full P-G1 procedural raster as an
+  egui texture (tinted per mineral), replacing the painter approximation in production
+  panels; list rows carry availability-honesty labels.
+
+M1 acceptance (doc 10 §8 + doc 06 §1): `xtask verify --quick` measured **4.7 s**
+(budget 30 s); `xtask verify` full measured **5.6 s** warm (budget 120 s), including
+sim S1–S7 verdicts, preview renders, asset validation and cbindgen header freshness.
+M1 shot matrix: 3 directions × {1280×720, 1920×1080, 2560×1440, 3840×2160} ×
+{catalogue, filters, detail, edge} = 36 frames, non-blank asserted per frame.
+
+
+### M2 readiness ruling (doc 08 §8, roadmap §11)
+
+M2 (gem presentation gate: P-G2 native blit slice + P-G3 WARP frame cost inside the
+P-G2 harness) cannot be advanced offline: both prototypes require a built native cppmod
+DLL, and this host has no C/C++ compiler (verified 2026-12-24; Rust links only via the
+bundled lld). The Phase 1G hold that previously blocked runner windows is lifted
+(run 51331124327 adjudicated), but the toolchain gap remains. Per directive §11 no
+native claim may be made from simulation, so M2 stays BLOCKED-until-toolchain rather
+than being silently skipped. M3 (sources/commissions/inventory subsystems, roadmap
+§M3) is offline-capable against fixtures and is the next actionable milestone.
