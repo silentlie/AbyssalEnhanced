@@ -3,9 +3,8 @@
 # OR-expression (e.g. self_cell "Apache-2.0 OR GPL-2.0-only", r-efi likewise), so the
 # permissive allow-list below is sufficient and copyleft stays rejected when sole.
 [licenses]
-# Own workspace crates ship without a license field (private repo; product licensing
-# is the owner's decision) — they must not fail the third-party license gate.
-unlicensed = "warn"
+# Own workspace crates are internal (publish = false) — the gate polices third-party
+# licenses only; product licensing remains the owner's decision.
 allow = [
     "MIT",
     "Apache-2.0",
@@ -22,6 +21,9 @@ allow = [
     "OFL-1.1",
 ]
 confidence-threshold = 0.8
+
+[licenses.private]
+ignore = true
 
 [bans]
 multiple-versions = "warn"

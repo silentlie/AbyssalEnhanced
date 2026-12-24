@@ -2,6 +2,7 @@
 name = "gui_proto_egui"
 version = "0.1.0"
 edition = "2024"
+publish = false
 
 [dependencies]
 egui = "0.38.1"
