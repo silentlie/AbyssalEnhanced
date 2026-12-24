@@ -3,7 +3,6 @@
 # OR-expression (e.g. self_cell "Apache-2.0 OR GPL-2.0-only", r-efi likewise), so the
 # permissive allow-list below is sufficient and copyleft stays rejected when sole.
 [licenses]
-version = 2
 # Own workspace crates ship without a license field (private repo; product licensing
 # is the owner's decision) — they must not fail the third-party license gate.
 unlicensed = "warn"
