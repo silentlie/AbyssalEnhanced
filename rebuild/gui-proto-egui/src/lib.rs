@@ -266,7 +266,7 @@ fn block_on<T>(fut: impl std::future::Future<Output = T>) -> T {
     use std::task::{Context, Poll};
     let waker = std::task::Waker::noop();
     let mut cx = Context::from_waker(waker);
-    let mut fut = Box::pin(fut);
+    let mut fut = std::pin::pin!(fut);
     loop {
         match fut.as_mut().poll(&mut cx) {
             Poll::Ready(v) => return v,
