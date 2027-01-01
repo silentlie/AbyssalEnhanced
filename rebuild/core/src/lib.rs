@@ -175,6 +175,22 @@ pub trait EngineAdapter {
     /// Request a game resource. Returns false when the engine refuses (honest
     /// degradation, capability #2) — never panics, never fabricates.
     fn request_resource(&mut self, handle: &ResourceHandle) -> bool;
+    /// Ore composition configs (#14); empty default when the adapter has not read them.
+    fn ore_compositions(&self) -> Vec<sources::OreComposition> {
+        Vec::new()
+    }
+    /// Supply-line definitions (#12); empty default when unread.
+    fn supply_lines(&self) -> Vec<sources::SupplyLine> {
+        Vec::new()
+    }
+    /// Raw commission journal and offer records (#16); empty default when unread.
+    fn raw_commissions(&self) -> Vec<commissions::RawCommission> {
+        Vec::new()
+    }
+    /// Character-items-only inventory snapshot (#18); empty default when unread.
+    fn inventory(&self) -> commissions::InventorySnapshot {
+        commissions::InventorySnapshot::default()
+    }
 }
 
 // --- Engine-facing payload boundary (Phase 1G defects D6/D7 regression targets) --
@@ -470,6 +486,146 @@ pub mod fixtures {
                 }
             })
             .collect()
+    }
+
+    /// Synthetic ore composition configs (#14) matching the representative catalogue.
+    /// Raw configuration candidates only — never resolved drop probabilities.
+    pub fn sample_ore_compositions() -> Vec<sources::OreComposition> {
+        vec![
+            sources::OreComposition {
+                id: "ore_geode_synth".into(),
+                display_name: "Geode (synthetic)".into(),
+                pools: vec![sources::SourcePool {
+                    id: sources::PoolId("pool_geode_gem".into()),
+                    weight: 4,
+                    mineral_ids: vec![
+                        MineralId("MI_Amethyst".into()),
+                        MineralId("MI_Citrine".into()),
+                    ],
+                }],
+                sdf_configs: vec![sources::SdfGemConfig {
+                    role: "local".into(),
+                    spawn_chance_positive: true,
+                    pool: sources::SourcePool {
+                        id: sources::PoolId("pool_geode_sdf".into()),
+                        weight: 2,
+                        mineral_ids: vec![MineralId("MI_Aquamarine".into())],
+                    },
+                }],
+            },
+            sources::OreComposition {
+                id: "ore_vein_synth".into(),
+                display_name: "Deep Vein (synthetic)".into(),
+                pools: vec![
+                    sources::SourcePool {
+                        id: sources::PoolId("pool_vein_high".into()),
+                        weight: 3,
+                        mineral_ids: vec![
+                            MineralId("MI_Ruby".into()),
+                            MineralId("MI_Sapphire".into()),
+                            MineralId("MI_Emerald".into()),
+                        ],
+                    },
+                    sources::SourcePool {
+                        id: sources::PoolId("pool_vein_apex".into()),
+                        weight: 1,
+                        mineral_ids: vec![MineralId("MI_Diamond".into())],
+                    },
+                ],
+                sdf_configs: vec![],
+            },
+        ]
+    }
+
+    /// Synthetic supply lines (#12/#15) exercising Basic, Advanced, Master, Direct, and Recording.
+    pub fn sample_supply_lines() -> Vec<sources::SupplyLine> {
+        vec![
+            sources::SupplyLine {
+                id: "line_geode_basic".into(),
+                pool: sources::PoolId("pool_geode_gem".into()),
+                merchant_kind: sources::MerchantKind::Merchant,
+                open_license_level: LicenceLevel::Basic,
+            },
+            sources::SupplyLine {
+                id: "line_sdf_adv".into(),
+                pool: sources::PoolId("pool_geode_sdf".into()),
+                merchant_kind: sources::MerchantKind::Merchant,
+                open_license_level: LicenceLevel::Advanced,
+            },
+            sources::SupplyLine {
+                id: "line_vein_adv".into(),
+                pool: sources::PoolId("pool_vein_high".into()),
+                merchant_kind: sources::MerchantKind::Merchant,
+                open_license_level: LicenceLevel::Advanced,
+            },
+            sources::SupplyLine {
+                id: "line_vein_master".into(),
+                pool: sources::PoolId("pool_vein_apex".into()),
+                merchant_kind: sources::MerchantKind::Merchant,
+                open_license_level: LicenceLevel::Master,
+            },
+            sources::SupplyLine {
+                id: "line_direct_crystal".into(),
+                pool: sources::PoolId("pool_vein_high".into()),
+                merchant_kind: sources::MerchantKind::DirectMerchant,
+                open_license_level: LicenceLevel::None,
+            },
+            sources::SupplyLine {
+                id: "OB_recording_skip".into(),
+                pool: sources::PoolId("pool_geode_gem".into()),
+                merchant_kind: sources::MerchantKind::RecordingAsset,
+                open_license_level: LicenceLevel::None,
+            },
+        ]
+    }
+
+    /// Synthetic commission journal & offer records (#16), including one authored quest
+    /// that must be excluded with a visible count.
+    pub fn sample_raw_commissions() -> Vec<commissions::RawCommission> {
+        vec![
+            commissions::RawCommission {
+                source: commissions::CommissionSource::Journal,
+                quest_id: "JRN_SYNTH_001".into(),
+                state_raw: 0,
+                authored_quest: false,
+            },
+            commissions::RawCommission {
+                source: commissions::CommissionSource::Offer,
+                quest_id: "OFF_SYNTH_010".into(),
+                state_raw: 1,
+                authored_quest: false,
+            },
+            commissions::RawCommission {
+                source: commissions::CommissionSource::Offer,
+                quest_id: "OFF_SYNTH_011".into(),
+                state_raw: 2,
+                authored_quest: false,
+            },
+            commissions::RawCommission {
+                source: commissions::CommissionSource::Journal,
+                quest_id: "DA_QUEST_AUTHORED_01".into(),
+                state_raw: 0,
+                authored_quest: true,
+            },
+        ]
+    }
+
+    /// Synthetic character-items-only inventory snapshot (#18).
+    pub fn sample_inventory() -> commissions::InventorySnapshot {
+        commissions::InventorySnapshot::from_character_items(vec![
+            commissions::ItemStack {
+                mineral: MineralId("MI_Amethyst".into()),
+                count: 4,
+            },
+            commissions::ItemStack {
+                mineral: MineralId("MI_Ruby".into()),
+                count: 1,
+            },
+            commissions::ItemStack {
+                mineral: MineralId("MI_Citrine".into()),
+                count: 7,
+            },
+        ])
     }
 }
 

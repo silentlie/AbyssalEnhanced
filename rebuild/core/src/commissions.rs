@@ -79,7 +79,124 @@ pub fn read_commissions(raw: &[RawCommission]) -> CommissionReadReport {
     }
 }
 
+impl CommissionReadReport {
+    pub fn journal_count(&self) -> usize {
+        self.records
+            .iter()
+            .filter(|r| r.source == CommissionSource::Journal)
+            .count()
+    }
+
+    pub fn offer_count(&self) -> usize {
+        self.records
+            .iter()
+            .filter(|r| r.source == CommissionSource::Offer)
+            .count()
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.records.iter().filter(|r| r.is_active()).count()
+    }
+}
+
+// --- Manual commission candidate search (#17) ------------------------------------
+
+/// Honesty label for manual commission candidate matches (#17): matches are NEVER
+/// claimed as engine-verified commission satisfaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CandidateVerification {
+    verified: bool,
+}
+
+impl CandidateVerification {
+    pub const HONESTY_LABEL: &'static str =
+        "Not verified — manual candidate filter only (not native commission matching).";
+
+    /// The ONLY constructor: manual candidate searches cannot claim verification.
+    pub const fn not_verified() -> Self {
+        Self { verified: false }
+    }
+
+    pub const fn is_verified(self) -> bool {
+        self.verified
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommissionCandidateSpec {
+    pub query: String,
+    pub family: Option<String>,
+    pub rank_min: Option<u32>,
+    pub rank_max: Option<u32>,
+    pub colour_band: Option<crate::catalog::ColourBand>,
+    /// Optional licence gate: when set, only rows confirmed at/below this licence match.
+    pub licence_only: Option<crate::LicenceLevel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CandidateMatch {
+    pub record: crate::CatalogRecord,
+    pub verification: CandidateVerification,
+}
+
+/// Filter catalogue rows as manual commission candidates (#17). Reuses the single
+/// `catalog::apply_filters` algebra and tags every result as `not_verified()`.
+pub fn find_commission_candidates(
+    catalog: &[crate::CatalogRecord],
+    spec: &CommissionCandidateSpec,
+) -> Vec<CandidateMatch> {
+    let filter = crate::catalog::FilterSpec {
+        query: spec.query.clone(),
+        family: spec.family.clone(),
+        rank_min: spec.rank_min,
+        rank_max: spec.rank_max,
+        colour_band: spec.colour_band,
+        availability: match spec.licence_only {
+            Some(player_licence) => {
+                crate::catalog::AvailabilityFilter::EligibleOnly { player_licence }
+            }
+            None => crate::catalog::AvailabilityFilter::Any,
+        },
+        sort: crate::catalog::SortKey::Name,
+        direction: crate::catalog::SortDirection::Asc,
+        include_hidden: false,
+        gems_only: false,
+    };
+    crate::catalog::apply_filters(catalog, &filter)
+        .into_iter()
+        .map(|record| CandidateMatch {
+            record,
+            verification: CandidateVerification::not_verified(),
+        })
+        .collect()
+}
+
 // --- Inventory scope (#18): character items only ----------------------------------
+
+/// Type-level scope honesty for inventory snapshots (#18): world storage and live
+/// merchant stock are excluded by construction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InventoryNonClaimSet {
+    pub world_storage_included: bool,
+    pub live_stock_included: bool,
+}
+
+impl InventoryNonClaimSet {
+    pub const HONESTY_LABEL: &'static str =
+        "Character items only — world storage and live merchant stock excluded.";
+
+    /// The ONLY constructor: both excluded scopes are false by construction.
+    pub const fn character_items_only() -> Self {
+        Self {
+            world_storage_included: false,
+            live_stock_included: false,
+        }
+    }
+
+    pub const fn is_strictly_character_only(self) -> bool {
+        !self.world_storage_included && !self.live_stock_included
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemStack {
@@ -104,6 +221,51 @@ impl InventorySnapshot {
 
     pub fn items(&self) -> &[ItemStack] {
         &self.items
+    }
+
+    pub const fn non_claims(&self) -> InventoryNonClaimSet {
+        InventoryNonClaimSet::character_items_only()
+    }
+
+    pub fn total_count(&self) -> u32 {
+        self.items.iter().map(|s| s.count).sum()
+    }
+
+    pub fn quantity_of(&self, mineral: &crate::MineralId) -> u32 {
+        self.items
+            .iter()
+            .filter(|s| &s.mineral == mineral)
+            .map(|s| s.count)
+            .sum()
+    }
+
+    /// Join character inventory stacks against catalogue rows with case-insensitive
+    /// substring search over mineral id, display name, and family.
+    pub fn filter_by_query<'a>(
+        &'a self,
+        query: &str,
+        catalog: &'a [crate::CatalogRecord],
+    ) -> Vec<(&'a ItemStack, Option<&'a crate::CatalogRecord>)> {
+        let q = query.trim().to_ascii_lowercase();
+        self.items
+            .iter()
+            .filter_map(|stack| {
+                let rec = catalog.iter().find(|r| r.id == stack.mineral);
+                if q.is_empty() {
+                    return Some((stack, rec));
+                }
+                let id_match = stack.mineral.0.to_ascii_lowercase().contains(&q);
+                let rec_match = rec.is_some_and(|r| {
+                    r.display_name.to_ascii_lowercase().contains(&q)
+                        || r.family.to_ascii_lowercase().contains(&q)
+                });
+                if id_match || rec_match {
+                    Some((stack, rec))
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 }
 #[cfg(test)]
@@ -165,6 +327,85 @@ mod commission_tests {
             count: 3,
         }]);
         assert_eq!(snap.items().len(), 1);
+        assert!(snap.non_claims().is_strictly_character_only());
+        assert_eq!(snap.total_count(), 3);
         // No constructor accepts foreign actors: the type has no such path.
+    }
+
+    #[test]
+    fn commission_report_counts_journal_offers_and_active() {
+        let raw = vec![
+            RawCommission {
+                source: CommissionSource::Journal,
+                quest_id: "j1".into(),
+                state_raw: 0,
+                authored_quest: false,
+            },
+            RawCommission {
+                source: CommissionSource::Offer,
+                quest_id: "o1".into(),
+                state_raw: 1,
+                authored_quest: false,
+            },
+            RawCommission {
+                source: CommissionSource::Offer,
+                quest_id: "o2".into(),
+                state_raw: 0,
+                authored_quest: false,
+            },
+            RawCommission {
+                source: CommissionSource::Journal,
+                quest_id: "authored".into(),
+                state_raw: 0,
+                authored_quest: true,
+            },
+        ];
+        let report = read_commissions(&raw);
+        assert_eq!(report.journal_count(), 1);
+        assert_eq!(report.offer_count(), 2);
+        assert_eq!(report.active_count(), 2);
+        assert_eq!(report.excluded_authored, 1);
+    }
+
+    #[test]
+    fn manual_candidate_search_is_never_verified() {
+        let cat = crate::fixtures::representative_catalogue();
+        let spec = CommissionCandidateSpec {
+            family: Some("Corundum".into()),
+            rank_min: Some(4),
+            ..Default::default()
+        };
+        let matches = find_commission_candidates(&cat, &spec);
+        assert_eq!(matches.len(), 2);
+        assert!(matches.iter().all(|m| !m.verification.is_verified()));
+        assert!(!CandidateVerification::HONESTY_LABEL.is_empty());
+    }
+
+    #[test]
+    fn inventory_filter_joins_catalogue_and_sums_quantities() {
+        let cat = crate::fixtures::representative_catalogue();
+        let ruby = crate::MineralId("MI_Ruby".into());
+        let snap = InventorySnapshot::from_character_items(vec![
+            ItemStack {
+                mineral: ruby.clone(),
+                count: 2,
+            },
+            ItemStack {
+                mineral: crate::MineralId("MI_Quartz_Unknown".into()),
+                count: 5,
+            },
+            ItemStack {
+                mineral: ruby.clone(),
+                count: 1,
+            },
+        ]);
+        assert_eq!(snap.total_count(), 8);
+        assert_eq!(snap.quantity_of(&ruby), 3);
+        let corundum = snap.filter_by_query("corundum", &cat);
+        assert_eq!(corundum.len(), 2);
+        assert!(corundum.iter().all(|(_, r)| r.is_some()));
+        let unknown = snap.filter_by_query("unknown", &cat);
+        assert_eq!(unknown.len(), 1);
+        assert!(unknown[0].1.is_none());
     }
 }

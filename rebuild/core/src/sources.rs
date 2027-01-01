@@ -120,6 +120,118 @@ pub fn availability_from_join(
         Availability::Unknown
     }
 }
+
+// --- Ore composition & SDF gem configs (#14) --------------------------------------
+
+/// SDF gem spawn config nested inside an ore composition asset (#14).
+/// `spawn_chance_positive` models the `SpawnChance == nil or > 0` gate without
+/// claiming a resolved drop probability.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SdfGemConfig {
+    pub role: String,
+    pub spawn_chance_positive: bool,
+    pub pool: SourcePool,
+}
+
+/// Ore composition config combining raw mineral pools and SDF gem configs (#14).
+/// Pools remain raw configuration candidates, never resolved probabilities.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OreComposition {
+    pub id: String,
+    pub display_name: String,
+    pub pools: Vec<SourcePool>,
+    pub sdf_configs: Vec<SdfGemConfig>,
+}
+
+impl OreComposition {
+    /// Flatten positive-weight raw pools and positive-chance SDF pools.
+    pub fn flatten_pools(&self) -> Vec<SourcePool> {
+        let mut out = Vec::new();
+        for p in &self.pools {
+            if p.weight > 0 {
+                out.push(p.clone());
+            }
+        }
+        for sdf in &self.sdf_configs {
+            if sdf.spawn_chance_positive && sdf.pool.weight > 0 {
+                out.push(sdf.pool.clone());
+            }
+        }
+        out
+    }
+}
+
+/// Full source-finder route row for UI/export (#12/#15), preserving whether the route
+/// is licence-eligible and keeping non-claims negative by construction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceRouteRow {
+    pub mineral: MineralId,
+    pub pool: PoolId,
+    pub line: String,
+    pub merchant_kind: MerchantKind,
+    pub open_license_level: LicenceLevel,
+    pub pool_weight: u32,
+    pub eligible: bool,
+    pub non_claims: NonClaimSet,
+}
+
+/// Source finder joining positive-weight pools to supply lines (#12/#15).
+///
+/// - Zero-weight pools never yield candidates.
+/// - `RecordingAsset` (`/OB_`) entries are always excluded.
+/// - When `include_all` is `false`, only licence-eligible `Merchant` lines are returned.
+/// - When `include_all` is `true`, ineligible `Merchant` lines and `DirectMerchant`
+///   candidates are included with `eligible: false` (never promoting availability).
+/// - Output is deduplicated by `(mineral, pool, line)` and sorted eligible-first,
+///   then licence level, pool id, line id, and mineral id.
+pub fn find_source_routes(
+    pools: &[SourcePool],
+    lines: &[SupplyLine],
+    player_licence: LicenceLevel,
+    include_all: bool,
+) -> Vec<SourceRouteRow> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for pool in pools {
+        if pool.weight == 0 {
+            continue;
+        }
+        for line in lines.iter().filter(|l| l.pool == pool.id) {
+            if line.merchant_kind == MerchantKind::RecordingAsset {
+                continue;
+            }
+            let is_eligible = eligible(line, player_licence);
+            if !include_all && !is_eligible {
+                continue;
+            }
+            for mineral in &pool.mineral_ids {
+                let key = (mineral.clone(), pool.id.clone(), line.id.clone());
+                if !seen.insert(key) {
+                    continue;
+                }
+                out.push(SourceRouteRow {
+                    mineral: mineral.clone(),
+                    pool: pool.id.clone(),
+                    line: line.id.clone(),
+                    merchant_kind: line.merchant_kind,
+                    open_license_level: line.open_license_level,
+                    pool_weight: pool.weight,
+                    eligible: is_eligible,
+                    non_claims: NonClaimSet::unverified(),
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| {
+        b.eligible
+            .cmp(&a.eligible)
+            .then_with(|| a.open_license_level.cmp(&b.open_license_level))
+            .then_with(|| a.pool.cmp(&b.pool))
+            .then_with(|| a.line.cmp(&b.line))
+            .then_with(|| a.mineral.cmp(&b.mineral))
+    });
+    out
+}
 #[cfg(test)]
 mod source_tests {
     use super::*;
@@ -208,5 +320,71 @@ mod source_tests {
             !availability_from_join(&pools(), &lines(), LicenceLevel::Basic, &absent)
                 .is_available()
         );
+    }
+
+    #[test]
+    fn ore_composition_flattens_positive_pools_and_sdf_only() {
+        let comp = OreComposition {
+            id: "ore_geode".into(),
+            display_name: "Geode".into(),
+            pools: vec![
+                SourcePool {
+                    id: PoolId("mother".into()),
+                    weight: 2,
+                    mineral_ids: vec![MineralId("MI_Amethyst".into())],
+                },
+                SourcePool {
+                    id: PoolId("empty".into()),
+                    weight: 0,
+                    mineral_ids: vec![MineralId("MI_Diamond".into())],
+                },
+            ],
+            sdf_configs: vec![
+                SdfGemConfig {
+                    role: "local".into(),
+                    spawn_chance_positive: true,
+                    pool: SourcePool {
+                        id: PoolId("sdf_on".into()),
+                        weight: 1,
+                        mineral_ids: vec![MineralId("MI_Citrine".into())],
+                    },
+                },
+                SdfGemConfig {
+                    role: "external".into(),
+                    spawn_chance_positive: false,
+                    pool: SourcePool {
+                        id: PoolId("sdf_off".into()),
+                        weight: 5,
+                        mineral_ids: vec![MineralId("MI_Emerald".into())],
+                    },
+                },
+            ],
+        };
+        let flat = comp.flatten_pools();
+        let ids: Vec<&str> = flat.iter().map(|p| p.id.0.as_str()).collect();
+        assert_eq!(ids, vec!["mother", "sdf_on"]);
+    }
+
+    #[test]
+    fn find_source_routes_handles_all_routes_dedup_and_recording_exclusion() {
+        let mut p = pools();
+        // Duplicate mineral inside the same pool must deduplicate.
+        p[0].mineral_ids.push(MineralId("MI_Ruby".into()));
+        let only_eligible = find_source_routes(&p, &lines(), LicenceLevel::Basic, false);
+        assert_eq!(only_eligible.len(), 1);
+        assert!(only_eligible[0].eligible);
+        assert_eq!(only_eligible[0].line, "line_basic");
+        assert!(only_eligible[0].non_claims.is_empty());
+
+        let all = find_source_routes(&p, &lines(), LicenceLevel::Basic, true);
+        // RecordingAsset is ALWAYS excluded even when include_all=true.
+        assert!(all
+            .iter()
+            .all(|r| r.merchant_kind != MerchantKind::RecordingAsset));
+        // Deduplicated: basic, direct, master = 3 rows.
+        assert_eq!(all.len(), 3);
+        assert!(all[0].eligible && all[0].line == "line_basic");
+        assert!(all.iter().skip(1).all(|r| !r.eligible));
+        assert!(all.iter().all(|r| r.non_claims.is_empty()));
     }
 }

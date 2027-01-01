@@ -12,9 +12,22 @@ use rebuild_core::{
         AvailabilityFilter, ColourBand, FilterSpec, SortDirection, SortKey, apply_filters,
         classify_record_colour,
     },
+    commissions::{
+        CandidateVerification, CommissionCandidateSpec, InventoryNonClaimSet,
+        find_commission_candidates, read_commissions,
+    },
     prefs::SessionPrefs,
+    sources::{MerchantKind, find_source_routes},
 };
 use rebuild_sim::SimEngine;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Catalogue,
+    Sources,
+    Commissions,
+    Inventory,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -81,6 +94,11 @@ pub struct App {
     pub sort_key: SortKey,
     pub sort_dir: SortDirection,
     pub player_licence: LicenceLevel,
+    // M3 subsystem navigation + view state (#12/#14/#16/#17/#18).
+    pub page: Page,
+    pub sources_include_all: bool,
+    pub commission_query: String,
+    pub inventory_query: String,
     // #42 map-transition cleanup: world identity observed by the UI.
     last_world: WorldId,
     // #41 session preferences + explicit save.
@@ -122,6 +140,10 @@ impl App {
             sort_key: SortKey::Name,
             sort_dir: SortDirection::Asc,
             player_licence: LicenceLevel::Basic,
+            page: Page::Catalogue,
+            sources_include_all: false,
+            commission_query: String::new(),
+            inventory_query: String::new(),
             last_world,
             prefs,
             prefs_path: path,
@@ -166,6 +188,10 @@ impl App {
         self.availability_only = self.prefs.default_licence_only;
         self.sort_key = SortKey::Name;
         self.sort_dir = SortDirection::Asc;
+        self.page = Page::Catalogue;
+        self.sources_include_all = false;
+        self.commission_query.clear();
+        self.inventory_query.clear();
         self.gem_cache = None;
         self.last_world = self.engine.world_identity();
     }
@@ -338,6 +364,16 @@ impl App {
         egui::Panel::top("bar").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.heading(egui::RichText::new("Abyssal Lapidary").font(font_of(&theme)));
+                for (p, label) in [
+                    (Page::Catalogue, "Catalogue"),
+                    (Page::Sources, "Sources"),
+                    (Page::Commissions, "Commissions"),
+                    (Page::Inventory, "Inventory"),
+                ] {
+                    if ui.selectable_label(self.page == p, label).clicked() {
+                        self.page = p;
+                    }
+                }
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut self.search)
                         .hint_text("Search specimens…")
@@ -429,34 +465,36 @@ impl App {
             });
         });
 
-        egui::Panel::left("list")
-            .resizable(true)
-            .default_size(side_w)
-            .show(ui, |ui| {
-                ui.group(|ui| {
-                    ui.set_min_width(side_w - 16.0);
-                    let rows = self.filtered();
-                    if rows.is_empty() {
-                        ui.label(egui::RichText::new("No specimens match.").italics());
-                        if ui.button("Clear search").clicked() {
-                            self.search.clear();
-                            self.family = None;
+        if self.page == Page::Catalogue {
+            egui::Panel::left("list")
+                .resizable(true)
+                .default_size(side_w)
+                .show(ui, |ui| {
+                    ui.group(|ui| {
+                        ui.set_min_width(side_w - 16.0);
+                        let rows = self.filtered();
+                        if rows.is_empty() {
+                            ui.label(egui::RichText::new("No specimens match.").italics());
+                            if ui.button("Clear search").clicked() {
+                                self.search.clear();
+                                self.family = None;
+                            }
                         }
-                    }
-                    for r in &rows {
-                        let selected = self.selected.as_ref() == Some(&r.id);
-                        let mut label = format!("{}  ·  {}", r.display_name, r.family);
-                        if !r.availability.is_available() {
-                            label.push_str("  (availability unverified)");
+                        for r in &rows {
+                            let selected = self.selected.as_ref() == Some(&r.id);
+                            let mut label = format!("{}  ·  {}", r.display_name, r.family);
+                            if !r.availability.is_available() {
+                                label.push_str("  (availability unverified)");
+                            }
+                            let resp = ui.selectable_label(selected, label);
+                            if resp.clicked() {
+                                self.selected = Some(r.id.clone());
+                            }
+                            gem_chip(ui, r);
                         }
-                        let resp = ui.selectable_label(selected, label);
-                        if resp.clicked() {
-                            self.selected = Some(r.id.clone());
-                        }
-                        gem_chip(ui, r);
-                    }
+                    });
                 });
-            });
+        }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).fill(theme.bg))
@@ -467,27 +505,222 @@ impl App {
                         self.error = None;
                     }
                 }
-                match &self.selected {
-                    None => {
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(ui.available_height() / 3.0);
-                            ui.label(
-                                egui::RichText::new("Select a specimen to inspect it.")
-                                    .font(font_of(&theme)),
-                            );
-                            ui.label("(↑/↓ move · Enter selects · Esc closes)");
-                        });
-                    }
-                    Some(id) => {
-                        if let Some(rec) = self.engine.catalog().iter().find(|r| &r.id == id) {
-                            let rec = rec.clone();
-                            details(ui, &rec, theme, viewport_w > 900.0, |ui, rec| {
-                                self.hero_image(ui, rec)
+                match self.page {
+                    Page::Catalogue => match &self.selected {
+                        None => {
+                            ui.vertical_centered(|ui| {
+                                ui.add_space(ui.available_height() / 3.0);
+                                ui.label(
+                                    egui::RichText::new("Select a specimen to inspect it.")
+                                        .font(font_of(&theme)),
+                                );
+                                ui.label("(↑/↓ move · Enter selects · Esc closes)");
                             });
                         }
-                    }
+                        Some(id) => {
+                            if let Some(rec) = self.engine.catalog().iter().find(|r| &r.id == id) {
+                                let rec = rec.clone();
+                                details(ui, &rec, theme, viewport_w > 900.0, |ui, rec| {
+                                    self.hero_image(ui, rec)
+                                });
+                            }
+                        }
+                    },
+                    Page::Sources => self.render_sources_page(ui, &theme),
+                    Page::Commissions => self.render_commissions_page(ui, &theme),
+                    Page::Inventory => self.render_inventory_page(ui, &theme),
                 }
             });
+    }
+
+    fn render_sources_page(&mut self, ui: &mut Ui, theme: &Theme) {
+        ui.heading(egui::RichText::new("Sources & Ore Composition").font(font_of(theme)));
+        ui.label(
+            egui::RichText::new(
+                "Non-claims: stock unverified · probability unverified · reputation unverified.",
+            )
+            .italics()
+            .small(),
+        );
+        ui.horizontal_wrapped(|ui| {
+            egui::ComboBox::from_id_salt("sources_licence")
+                .selected_text(format!("Licence: {:?}", self.player_licence))
+                .show_ui(ui, |ui| {
+                    for lvl in [
+                        LicenceLevel::None,
+                        LicenceLevel::Basic,
+                        LicenceLevel::Advanced,
+                        LicenceLevel::Master,
+                    ] {
+                        if ui
+                            .selectable_label(self.player_licence == lvl, format!("{lvl:?}"))
+                            .clicked()
+                        {
+                            self.player_licence = lvl;
+                        }
+                    }
+                });
+            ui.checkbox(
+                &mut self.sources_include_all,
+                "Include direct & locked routes",
+            );
+        });
+        ui.separator();
+        let compositions = self.engine.ore_compositions();
+        let mut all_pools = Vec::new();
+        for comp in &compositions {
+            all_pools.extend(comp.flatten_pools());
+        }
+        let lines = self.engine.supply_lines();
+        let routes = find_source_routes(
+            &all_pools,
+            &lines,
+            self.player_licence,
+            self.sources_include_all,
+        );
+        let selected_filter = self.selected.clone();
+        let shown: Vec<_> = routes
+            .iter()
+            .filter(|r| match &selected_filter {
+                Some(id) if !self.sources_include_all => &r.mineral == id,
+                _ => true,
+            })
+            .collect();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if shown.is_empty() {
+                ui.label(egui::RichText::new("No matching supply routes.").italics());
+            } else {
+                for r in shown {
+                    let kind = match r.merchant_kind {
+                        MerchantKind::Merchant => "Merchant",
+                        MerchantKind::DirectMerchant => "Direct (not availability)",
+                        MerchantKind::RecordingAsset => "Recording (excluded)",
+                    };
+                    let badge = if r.eligible {
+                        "ELIGIBLE"
+                    } else {
+                        "LOCKED/DIRECT"
+                    };
+                    ui.label(format!(
+                        "[{badge}] {} · pool={} (w={}) · line={} · {kind} · gate={:?}",
+                        r.mineral.0, r.pool.0, r.pool_weight, r.line, r.open_license_level
+                    ));
+                }
+            }
+            ui.separator();
+            ui.label(
+                egui::RichText::new("Ore compositions (raw configuration candidates only):")
+                    .strong(),
+            );
+            for comp in &compositions {
+                ui.label(format!(
+                    "• {} ({}): {} raw pool(s), {} SDF config(s)",
+                    comp.display_name,
+                    comp.id,
+                    comp.pools.len(),
+                    comp.sdf_configs.len()
+                ));
+            }
+        });
+    }
+
+    fn render_commissions_page(&mut self, ui: &mut Ui, theme: &Theme) {
+        ui.heading(egui::RichText::new("Commissions").font(font_of(theme)));
+        ui.label(
+            egui::RichText::new(
+                "Records are not necessarily active commissions; authored quests excluded with count.",
+            )
+            .italics()
+            .small(),
+        );
+        let report = read_commissions(&self.engine.raw_commissions());
+        ui.label(format!(
+            "Journal: {} · Offers: {} · Active: {} · Excluded authored: {}",
+            report.journal_count(),
+            report.offer_count(),
+            report.active_count(),
+            report.excluded_authored
+        ));
+        ui.separator();
+        for rec in &report.records {
+            let active = if rec.is_active() {
+                "active"
+            } else {
+                "not active"
+            };
+            ui.label(format!(
+                "• {:?} · {} · {:?} ({active})",
+                rec.source, rec.quest_id, rec.state
+            ));
+        }
+        ui.separator();
+        ui.label(egui::RichText::new("Manual candidate search (#17)").strong());
+        ui.label(
+            egui::RichText::new(CandidateVerification::HONESTY_LABEL)
+                .italics()
+                .small(),
+        );
+        ui.add(
+            egui::TextEdit::singleline(&mut self.commission_query)
+                .hint_text("Filter candidates by name, id, or family…")
+                .desired_width(280.0),
+        );
+        let spec = CommissionCandidateSpec {
+            query: self.commission_query.clone(),
+            ..Default::default()
+        };
+        let matches = find_commission_candidates(&self.engine.catalog(), &spec);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if matches.is_empty() {
+                ui.label(egui::RichText::new("No candidates match.").italics());
+            } else {
+                for m in matches {
+                    ui.label(format!(
+                        "[NOT VERIFIED] {} · {} · rank {}",
+                        m.record.display_name, m.record.family, m.record.rank
+                    ));
+                }
+            }
+        });
+    }
+
+    fn render_inventory_page(&mut self, ui: &mut Ui, theme: &Theme) {
+        ui.heading(egui::RichText::new("Inventory").font(font_of(theme)));
+        ui.label(
+            egui::RichText::new(InventoryNonClaimSet::HONESTY_LABEL)
+                .italics()
+                .small(),
+        );
+        let inv = self.engine.inventory();
+        let cat = self.engine.catalog();
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.inventory_query)
+                    .hint_text("Search character items…")
+                    .desired_width(240.0),
+            );
+            ui.label(format!("Total character items: {}", inv.total_count()));
+        });
+        ui.separator();
+        let filtered = inv.filter_by_query(&self.inventory_query, &cat);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if filtered.is_empty() {
+                ui.label(egui::RichText::new("No matching character items.").italics());
+            } else {
+                for (stack, rec) in filtered {
+                    match rec {
+                        Some(r) => ui.label(format!(
+                            "• {} ({}) · {} · qty {}",
+                            r.display_name, stack.mineral.0, r.family, stack.count
+                        )),
+                        None => ui.label(format!(
+                            "• {} (unmatched in catalogue) · qty {}",
+                            stack.mineral.0, stack.count
+                        )),
+                    };
+                }
+            }
+        });
     }
 
     /// P-G1 procedural raster (doc 05 §4 / doc 08): the detail hero embeds the full
@@ -770,5 +1003,34 @@ mod tests {
         let rows2 = app.filtered();
         assert!(rows2.iter().all(|r| r.availability.is_available()));
         assert!(rows2.len() <= rows.len());
+    }
+
+    #[test]
+    fn m3_pages_render_and_reset_on_world_transition() {
+        let mut app = App::new(Direction::A);
+        app.open();
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        for page in [
+            Page::Catalogue,
+            Page::Sources,
+            Page::Commissions,
+            Page::Inventory,
+        ] {
+            app.page = page;
+            app.sources_include_all = page == Page::Sources;
+            app.commission_query = "ruby".into();
+            app.inventory_query = "amethyst".into();
+            let mut out = ctx.run_ui(egui::RawInput::default(), |root| app.ui(root));
+            out.textures_delta.clear();
+        }
+        // #42 map transition resets M3 navigation and filter state too.
+        app.engine.switch_world(WorldId(42));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |root| app.ui(root));
+        out.textures_delta.clear();
+        assert_eq!(app.page, Page::Catalogue);
+        assert!(!app.sources_include_all);
+        assert!(app.commission_query.is_empty());
+        assert!(app.inventory_query.is_empty());
     }
 }

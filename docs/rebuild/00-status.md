@@ -286,3 +286,34 @@ bundled lld). The Phase 1G hold that previously blocked runner windows is lifted
 native claim may be made from simulation, so M2 stays BLOCKED-until-toolchain rather
 than being silently skipped. M3 (sources/commissions/inventory subsystems, roadmap
 §M3) is offline-capable against fixtures and is the next actionable milestone.
+
+### M3 offline subsystems (2027-01-01 — PR #52)
+
+Offline-capable M3 slice implemented across `rebuild/core`, `rebuild/sim`, and
+`rebuild/gui-proto-egui` against deterministic synthetic fixtures (`#12`/`#14`/`#16`/`#17`/`#18`):
+
+- **Sources & ore composition (`core::sources`):** added `OreComposition` + `SdfGemConfig`
+  with `flatten_pools()` (positive-weight pools and positive-chance SDF configs only; raw
+  candidates, never resolved probabilities) and `find_source_routes()` (deduplicated,
+  eligible-first, excludes `RecordingAsset` even when `include_all=true`, marks
+  `DirectMerchant` and over-licence lines ineligible, type-level negative `NonClaimSet`).
+- **Commissions & inventory (`core::commissions`):** added `CommissionReadReport` summary
+  counters (`journal_count`, `offer_count`, `active_count`), manual candidate search
+  (`find_commission_candidates` reusing `catalog::apply_filters` with type-level
+  `CandidateVerification::not_verified()`), and `InventoryNonClaimSet::character_items_only()`
+  plus `total_count`/`quantity_of`/`filter_by_query` helpers on `InventorySnapshot`.
+- **Engine boundary & fixtures (`core`, `sim`):** added default-empty read-only M3 methods
+  on `EngineAdapter` (`ore_compositions`, `supply_lines`, `raw_commissions`, `inventory`)
+  and deterministic synthetic fixtures wired through `SimEngine`.
+- **UI (`gui-proto-egui`):** added `Page` tabs (`Catalogue`, `Sources`, `Commissions`,
+  `Inventory`) with honesty banners/badges, licence and `include_all` controls on Sources,
+  journal/offer counts + `[NOT VERIFIED]` manual candidate search on Commissions, and
+  character-items-only search on Inventory; world-transition cleanup (`#42`) resets page
+  and M3 view state.
+- **Verification:** `cargo fmt && cargo run -p xtask -- verify --quick` passed in
+  **7.8 s** warm (budget 30 s); 65/65 workspace tests green (core 40, sim 8, gui 7,
+  native-bridge 7, gem-proto 3), clippy `-D warnings` clean; `simharness` S1–S7 PASS;
+  `xtask validate` OK (3 registry entries). Note: `xtask preview` panics on headless Linux
+  (`No font data found for "arial"`) because `gui_proto_egui` references Windows fonts;
+  `rebuild-offline.yml` CI covers fmt/check/clippy/nextest/cbindgen/simharness/validate/deny.
+

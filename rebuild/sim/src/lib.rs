@@ -256,6 +256,18 @@ impl EngineAdapter for SimEngine {
             }
         }
     }
+    fn ore_compositions(&self) -> Vec<rebuild_core::sources::OreComposition> {
+        fixtures::sample_ore_compositions()
+    }
+    fn supply_lines(&self) -> Vec<rebuild_core::sources::SupplyLine> {
+        fixtures::sample_supply_lines()
+    }
+    fn raw_commissions(&self) -> Vec<rebuild_core::commissions::RawCommission> {
+        fixtures::sample_raw_commissions()
+    }
+    fn inventory(&self) -> rebuild_core::commissions::InventorySnapshot {
+        fixtures::sample_inventory()
+    }
 }
 
 #[cfg(test)]
