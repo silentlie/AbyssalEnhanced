@@ -204,6 +204,48 @@ static auto write_phase(const std::string& s) -> void {
     }
 }
 
+// Build a top-down 32-bit uncompressed BMP (54-byte header + BGRA8 rows, zero zlib/disk I/O).
+static auto build_bgra_bmp(const uint8_t* rgba, uint32_t w, uint32_t h,
+                           std::vector<uint8_t>& out) -> bool {
+    if (!rgba || w == 0 || h == 0) return false;
+    const size_t pixel_bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
+    const size_t total_bytes = 54u + pixel_bytes;
+    out.resize(total_bytes);
+    uint8_t* p = out.data();
+    std::fill_n(p, 54u, uint8_t{0});
+    auto put_u16 = [](uint8_t* d, uint16_t v) {
+        d[0] = static_cast<uint8_t>(v & 0xFFu);
+        d[1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    };
+    auto put_u32 = [](uint8_t* d, uint32_t v) {
+        d[0] = static_cast<uint8_t>(v & 0xFFu);
+        d[1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+        d[2] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+        d[3] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+    };
+    p[0] = 'B';
+    p[1] = 'M';
+    put_u32(p + 2, static_cast<uint32_t>(total_bytes));
+    put_u32(p + 10, 54u);
+    put_u32(p + 14, 40u);
+    put_u32(p + 18, w);
+    // Negative height = top-down scanline order (row 0 first, no flip).
+    put_u32(p + 22, static_cast<uint32_t>(-static_cast<int32_t>(h)));
+    put_u16(p + 26, 1u);
+    put_u16(p + 28, 32u);
+    put_u32(p + 30, 0u);  // BI_RGB
+    put_u32(p + 34, static_cast<uint32_t>(pixel_bytes));
+    uint8_t* dst = p + 54u;
+    const size_t n_px = static_cast<size_t>(w) * static_cast<size_t>(h);
+    for (size_t i = 0; i < n_px; ++i) {
+        dst[i * 4 + 0] = rgba[i * 4 + 2];  // B
+        dst[i * 4 + 1] = rgba[i * 4 + 1];  // G
+        dst[i * 4 + 2] = rgba[i * 4 + 0];  // R
+        dst[i * 4 + 3] = rgba[i * 4 + 3];  // A
+    }
+    return true;
+}
+
 struct ResBenchStats {
     uint32_t width = 0;
     uint32_t height = 0;
@@ -259,6 +301,28 @@ struct LiveMetrics {
     std::string menu_widgets;
     uint64_t gt_import_tex_us = 0;
     uint64_t gt_set_brush_us = 0;
+    // Step 2: Upload API capability probe & zero-file ImportBufferAsTexture2D (BMP) metrics
+    bool api_import_buffer_found = false;
+    bool api_update_tex2d_found = false;
+    bool api_update_tex_regions_found = false;
+    bool api_create_rt2d_found = false;
+    bool api_set_brush_dyn_found = false;
+    bool api_draw_canvas_found = false;
+    bool inmem_frame_a_ok = false;
+    bool inmem_frame_b_ok = false;
+    bool inmem_odd_width_ok = false;
+    bool inmem_same_tex_update = false;
+    uint64_t inmem_bmp_build_us = 0;
+    uint64_t inmem_import_us = 0;
+    uint64_t inmem_brush_us = 0;
+    uint64_t inmem_warm_median_us = 0;
+    uint64_t inmem_warm_p95_us = 0;
+    std::string active_present_backend = "file-import";
+    std::string api_krl_funcs;
+    std::string api_tex2d_funcs;
+    std::string api_texdyn_funcs;
+    std::string api_image_funcs;
+    std::string inmem_error;
     uint64_t egui_cold_us = 0;
     uint64_t egui_warm_p0_us = 0;
     uint64_t egui_warm_p1_us = 0;
@@ -664,6 +728,7 @@ class Adapter : public RC::CppUserModBase {
         }
         if (stage == 2) {
             present_texture_in_game(kEguiPage0, false);
+            probe_upload_apis_and_inmem();
             metrics_.control_found_before = count_control_object(root_widget_);
             write_phase("1");
             stage_.store(3);
@@ -1142,6 +1207,204 @@ class Adapter : public RC::CppUserModBase {
             metrics_.ws_cycle75_mb, metrics_.ws_cycle100_mb, metrics_.ws_after_reset_mb);
     }
 
+    static auto list_class_funcs(UObject* cls_obj, const wchar_t* filter_a,
+                                 const wchar_t* filter_b) -> std::string {
+        if (!cls_obj) return {};
+        std::string out;
+        UObjectGlobals::ForEachUObject([&](UObject* obj, int32, int32) -> LoopAction {
+            if (!obj || !obj->GetClassPrivate()) return LoopAction::Continue;
+            if (obj->GetOuterPrivate() != cls_obj) return LoopAction::Continue;
+            if (obj->GetClassPrivate()->GetName() != L"Function") return LoopAction::Continue;
+            const std::wstring fn = obj->GetName();
+            if (filter_a && fn.find(filter_a) == std::wstring::npos &&
+                (!filter_b || fn.find(filter_b) == std::wstring::npos)) {
+                return LoopAction::Continue;
+            }
+            if (!out.empty()) out += ", ";
+            out += wide_to_utf8(fn);
+            return LoopAction::Continue;
+        });
+        return out;
+    }
+
+    auto make_quadrant_rgba(uint32_t w, uint32_t h, bool invert) -> std::vector<uint8_t> {
+        std::vector<uint8_t> px(static_cast<size_t>(w) * h * 4u, 255);
+        for (uint32_t y = 0; y < h; ++y) {
+            for (uint32_t x = 0; x < w; ++x) {
+                const bool right = (x >= w / 2);
+                const bool bottom = (y >= h / 2);
+                uint8_t r = 0, g = 0, b = 0, a = 255;
+                int q = (bottom ? 2 : 0) + (right ? 1 : 0);
+                if (invert) q = 3 - q;
+                if (q == 0) { r = 230; g = 50; b = 50; }        // Red
+                else if (q == 1) { r = 50; g = 210; b = 90; }   // Green
+                else if (q == 2) { r = 55; g = 115; b = 235; }  // Blue
+                else { r = 240; g = 195; b = 55; }              // Gold
+                // Translucent strip along top 16 rows to test alpha handling.
+                if (y < 16) a = 128;
+                const size_t off = (static_cast<size_t>(y) * w + x) * 4u;
+                px[off + 0] = r;
+                px[off + 1] = g;
+                px[off + 2] = b;
+                px[off + 3] = a;
+            }
+        }
+        return px;
+    }
+
+    auto probe_upload_apis_and_inmem() -> void {
+        UObject* krl = UObjectGlobals::StaticFindObject<UObject*>(
+            nullptr, nullptr, STR("/Script/Engine.Default__KismetRenderingLibrary"));
+        UClass* cls_krl = UObjectGlobals::StaticFindObject<UClass*>(
+            nullptr, nullptr, STR("/Script/Engine.KismetRenderingLibrary"));
+        UClass* cls_tex2d = UObjectGlobals::StaticFindObject<UClass*>(
+            nullptr, nullptr, STR("/Script/Engine.Texture2D"));
+        UClass* cls_texdyn = UObjectGlobals::StaticFindObject<UClass*>(
+            nullptr, nullptr, STR("/Script/Engine.Texture2DDynamic"));
+        UClass* cls_img = UObjectGlobals::StaticFindObject<UClass*>(
+            nullptr, nullptr, STR("/Script/UMG.Image"));
+
+        metrics_.api_krl_funcs = list_class_funcs(cls_krl, L"Texture", L"Import");
+        metrics_.api_tex2d_funcs = list_class_funcs(cls_tex2d, nullptr, nullptr);
+        metrics_.api_texdyn_funcs = list_class_funcs(cls_texdyn, nullptr, nullptr);
+        metrics_.api_image_funcs = list_class_funcs(cls_img, L"Brush", L"Texture");
+
+        if (krl) {
+            metrics_.api_import_buffer_found =
+                krl->GetFunctionByNameInChain(L"ImportBufferAsTexture2D") != nullptr;
+            metrics_.api_create_rt2d_found =
+                krl->GetFunctionByNameInChain(L"CreateRenderTarget2D") != nullptr;
+            metrics_.api_draw_canvas_found =
+                krl->GetFunctionByNameInChain(L"BeginDrawCanvasToRenderTarget") != nullptr;
+        }
+        if (cls_tex2d) {
+            metrics_.api_update_tex2d_found =
+                cls_tex2d->GetFunctionByNameInChain(L"UpdateTexture2D") != nullptr;
+            metrics_.api_update_tex_regions_found =
+                cls_tex2d->GetFunctionByNameInChain(L"UpdateTextureRegions") != nullptr;
+        }
+        if (hero_image_) {
+            metrics_.api_set_brush_dyn_found =
+                hero_image_->GetFunctionByNameInChain(L"SetBrushFromTextureDynamic") != nullptr;
+        }
+
+        Output::send<LogLevel::Warning>(
+            STR("[AleRebuild]: UPLOAD-API import_buf={} upd_tex2d={} upd_reg={} rt2d={} canvas={} brush_dyn={}\n"),
+            metrics_.api_import_buffer_found ? 1 : 0,
+            metrics_.api_update_tex2d_found ? 1 : 0,
+            metrics_.api_update_tex_regions_found ? 1 : 0,
+            metrics_.api_create_rt2d_found ? 1 : 0,
+            metrics_.api_draw_canvas_found ? 1 : 0,
+            metrics_.api_set_brush_dyn_found ? 1 : 0);
+
+        if (!krl || !metrics_.api_import_buffer_found) {
+            metrics_.inmem_error = "ImportBufferAsTexture2D not found";
+            return;
+        }
+        UFunction* fn_import_buf = krl->GetFunctionByNameInChain(L"ImportBufferAsTexture2D");
+        UObject* pc = find_player_controller();
+        if (!fn_import_buf || !pc) {
+            metrics_.inmem_error = "Missing fn_import_buf or PlayerController";
+            return;
+        }
+        struct FScriptArrayPOD {
+            void* Data;
+            int32 ArrayNum;
+            int32 ArrayMax;
+        };
+        struct ImportBufferParams {
+            UObject* WorldContextObject;
+            FScriptArrayPOD Buffer;
+            UObject* ReturnValue;
+        };
+        const auto parms_sz = static_cast<size_t>(fn_import_buf->GetParmsSize());
+        if (parms_sz != sizeof(ImportBufferParams)) {
+            metrics_.inmem_error = "ParmsSize mismatch: got " + std::to_string(parms_sz) +
+                                   " expected " + std::to_string(sizeof(ImportBufferParams));
+            return;
+        }
+
+        auto run_import = [&](const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h,
+                              uint64_t& bmp_us, uint64_t& imp_us) -> UObject* {
+            std::vector<uint8_t> bmp;
+            const auto t0 = std::chrono::steady_clock::now();
+            if (!build_bgra_bmp(rgba.data(), w, h, bmp)) return nullptr;
+            const auto t1 = std::chrono::steady_clock::now();
+            bmp_us = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+            ImportBufferParams p{
+                pc,
+                FScriptArrayPOD{bmp.data(), static_cast<int32>(bmp.size()),
+                                static_cast<int32>(bmp.size())},
+                nullptr};
+            krl->ProcessEvent(fn_import_buf, &p);
+            const auto t2 = std::chrono::steady_clock::now();
+            imp_us = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1).count());
+            return p.ReturnValue;
+        };
+
+        // Two visibly different 1280x720 frames + odd-width 257x128 pitch check!
+        auto q_a = make_quadrant_rgba(1280, 720, false);
+        auto q_b = make_quadrant_rgba(1280, 720, true);
+        auto q_odd = make_quadrant_rgba(257, 128, false);
+        uint64_t b0 = 0, i0 = 0, b1 = 0, i1 = 0, bo = 0, io = 0;
+        UObject* tex_a = run_import(q_a, 1280, 720, b0, i0);
+        UObject* tex_b = run_import(q_b, 1280, 720, b1, i1);
+        UObject* tex_odd = run_import(q_odd, 257, 128, bo, io);
+        metrics_.inmem_frame_a_ok = (tex_a != nullptr);
+        metrics_.inmem_frame_b_ok = (tex_b != nullptr);
+        metrics_.inmem_odd_width_ok = (tex_odd != nullptr);
+        metrics_.inmem_bmp_build_us = b0;
+        metrics_.inmem_import_us = i0;
+
+        // 20 warm-up + 40 timed zero-file ImportBufferAsTexture2D refreshes (1280x720).
+        if (metrics_.inmem_frame_a_ok) {
+            std::vector<uint8_t> bmp;
+            build_bgra_bmp(q_a.data(), 1280, 720, bmp);
+            std::vector<uint64_t> samples;
+            samples.reserve(40);
+            for (int iter = 0; iter < 60; ++iter) {
+                const auto s0 = std::chrono::steady_clock::now();
+                build_bgra_bmp(q_a.data(), 1280, 720, bmp);
+                ImportBufferParams p{
+                    pc,
+                    FScriptArrayPOD{bmp.data(), static_cast<int32>(bmp.size()),
+                                    static_cast<int32>(bmp.size())},
+                    nullptr};
+                krl->ProcessEvent(fn_import_buf, &p);
+                const auto s1 = std::chrono::steady_clock::now();
+                if (iter >= 20) {
+                    samples.push_back(static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(s1 - s0).count()));
+                }
+            }
+            metrics_.inmem_warm_median_us = percentile_us(samples, 0.50);
+            metrics_.inmem_warm_p95_us = percentile_us(samples, 0.95);
+            metrics_.active_present_backend = "inmem-bmp-importbuffer";
+        }
+
+        if (hero_image_ && tex_a && tex_b) {
+            if (UFunction* fn_brush = hero_image_->GetFunctionByNameInChain(L"SetBrushFromTexture")) {
+                struct BrushParams { UObject* Texture; bool bMatchSize; };
+                const auto br0 = std::chrono::steady_clock::now();
+                BrushParams bp{tex_a, false};
+                hero_image_->ProcessEvent(fn_brush, &bp);
+                const auto br1 = std::chrono::steady_clock::now();
+                metrics_.inmem_brush_us = static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(br1 - br0).count());
+                bp.Texture = tex_b;
+                hero_image_->ProcessEvent(fn_brush, &bp);
+            }
+        }
+        Output::send<LogLevel::Warning>(
+            STR("[AleRebuild]: INMEM-BMP a={} b={} odd={} bmp_us={} imp_us={} brush_us={} warm_med={}us p95={}us\n"),
+            metrics_.inmem_frame_a_ok ? 1 : 0, metrics_.inmem_frame_b_ok ? 1 : 0,
+            metrics_.inmem_odd_width_ok ? 1 : 0,
+            metrics_.inmem_bmp_build_us, metrics_.inmem_import_us,
+            metrics_.inmem_brush_us, metrics_.inmem_warm_median_us, metrics_.inmem_warm_p95_us);
+    }
+
     auto present_texture_in_game(const char* png_path, bool second) -> void {
         // Pure C++ UMG presentation using KismetRenderingLibrary::ImportFileAsTexture2D
         // -> UImage::SetBrushFromTexture (zero Lua scripts, zero SceneCapture2D).
@@ -1349,6 +1612,26 @@ class Adapter : public RC::CppUserModBase {
             << ", \"mapCopyMedianUs\": " << metrics_.bench_1920.map_copy_median_us << "},\n"
             << "  \"gtImportTexUs\": " << metrics_.gt_import_tex_us << ",\n"
             << "  \"gtSetBrushUs\": " << metrics_.gt_set_brush_us << ",\n"
+            << "  \"activePresentBackend\": \"" << json_escape(metrics_.active_present_backend) << "\",\n"
+            << "  \"apiImportBufferFound\": " << (metrics_.api_import_buffer_found ? "true" : "false") << ",\n"
+            << "  \"apiUpdateTex2DFound\": " << (metrics_.api_update_tex2d_found ? "true" : "false") << ",\n"
+            << "  \"apiUpdateTexRegionsFound\": " << (metrics_.api_update_tex_regions_found ? "true" : "false") << ",\n"
+            << "  \"apiCreateRt2DFound\": " << (metrics_.api_create_rt2d_found ? "true" : "false") << ",\n"
+            << "  \"apiDrawCanvasFound\": " << (metrics_.api_draw_canvas_found ? "true" : "false") << ",\n"
+            << "  \"apiSetBrushDynFound\": " << (metrics_.api_set_brush_dyn_found ? "true" : "false") << ",\n"
+            << "  \"inmemFrameAOk\": " << (metrics_.inmem_frame_a_ok ? "true" : "false") << ",\n"
+            << "  \"inmemFrameBOk\": " << (metrics_.inmem_frame_b_ok ? "true" : "false") << ",\n"
+            << "  \"inmemOddWidthOk\": " << (metrics_.inmem_odd_width_ok ? "true" : "false") << ",\n"
+            << "  \"inmemBmpBuildUs\": " << metrics_.inmem_bmp_build_us << ",\n"
+            << "  \"inmemImportUs\": " << metrics_.inmem_import_us << ",\n"
+            << "  \"inmemBrushUs\": " << metrics_.inmem_brush_us << ",\n"
+            << "  \"inmemWarmMedianUs\": " << metrics_.inmem_warm_median_us << ",\n"
+            << "  \"inmemWarmP95Us\": " << metrics_.inmem_warm_p95_us << ",\n"
+            << "  \"inmemError\": \"" << json_escape(metrics_.inmem_error) << "\",\n"
+            << "  \"apiKrlFuncs\": \"" << json_escape(metrics_.api_krl_funcs) << "\",\n"
+            << "  \"apiTex2DFuncs\": \"" << json_escape(metrics_.api_tex2d_funcs) << "\",\n"
+            << "  \"apiTexDynFuncs\": \"" << json_escape(metrics_.api_texdyn_funcs) << "\",\n"
+            << "  \"apiImageFuncs\": \"" << json_escape(metrics_.api_image_funcs) << "\",\n"
             << "  \"eguiColdUs\": " << metrics_.egui_cold_us << ",\n"
             << "  \"eguiWarmP0Us\": " << metrics_.egui_warm_p0_us << ",\n"
             << "  \"eguiWarmP1Us\": " << metrics_.egui_warm_p1_us << ",\n"
