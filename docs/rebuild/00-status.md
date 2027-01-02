@@ -353,3 +353,24 @@ Offline-capable M3 slice implemented across `rebuild/core`, `rebuild/sim`, and
   - Lifecycle: `tick=60 frames=60 catalog=8 live=0` … `tick=900` (`{fmt}` verified live, 69 log lines, `responding=true`, `warpModuleLoaded=true`).
   - Only remaining native integration step: game-thread `UTextureRenderTarget2D` upload + UMG display blit.
 
+### M2 visible in-game rendering — PASS (2027-01-02 — run `53252738832`, `afc0d54`)
+
+**Technical uncertainty resolved:** Rust-generated gemstone pixels reliably render **visibly
+inside `GCMC-Win64-Shipping.exe` under WARP** by exporting PNGs via `native-bridge` and
+importing them on the game thread as genuine `UTexture2D` objects via
+`KismetRenderingLibrary:ImportFileAsTexture2D` → `UImage:SetBrushFromTexture(tex, false)`
+(bypassing the broken `UTextureRenderTarget2D` brush draw path, `SceneCapture2D`, and
+absent `FName`). Zero mod-spawned actors; warm CI build + live verification ran in **3m15s**.
+
+- **P-G2 calibration pattern (`shot-pg2-pattern.png`):** all 4 quadrant colours visibly
+  present on screen (`red=true, green=true, blue=true, gold=true`, `matched=4/4`).
+- **P-G3 Amethyst vs Emerald (`shot-pg3-amethyst.png` vs `shot-pg3-emerald.png`):**
+  measured live in-game pixel delta **`46.22%`** (`0.4622` vs `2%` floor — >23× above floor).
+- **Brush read-back:** `brush_readback_ok=true` on all 3 phases (`Texture2D /Engine/Transient.Texture2D_*`).
+- **Timings:** `256×256` render **0.980 ms** (`980 µs`), `640×480` render **2.423 ms**
+  (`2423 µs`), PNG export **0.717–0.725 ms**; `tick=10320 frames=10320 catalog=8 live=0`.
+- **Visual polish notes (non-blocking):** `gem-proto` camera (`elevation_rad=0.9`) shows
+  the pavilion cone rather than the flat octagonal crown/table, and the probe's rectangular
+  anchor stretches 1:1 textures on 16:9 — use a square `SizeBox` + crown-facing elevation
+  during UI integration.
+
