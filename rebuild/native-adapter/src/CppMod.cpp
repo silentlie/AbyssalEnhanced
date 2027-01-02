@@ -608,7 +608,58 @@ class Adapter : public RC::CppUserModBase {
             probe_world_and_menu();
             write_phase("menu_ready");
             install_wndproc();
-            stage_.store(1);
+            if (metrics_.world_name.find("Map_Game") != std::string::npos) {
+                stage_.store(1);
+            } else {
+                gt_wait_until_ = gt_ticks_ + 900;
+                stage_.store(10);  // wait for Continue click to load Map_Game
+            }
+            return;
+        }
+        if (stage == 10) {
+            if (gt_ticks_ % 30 != 0) return;
+            bool in_game_map = false;
+            std::string cur_world;
+            UObjectGlobals::ForEachUObject([&](UObject* obj, int32, int32) -> LoopAction {
+                if (!obj || !obj->GetClassPrivate()) return LoopAction::Continue;
+                if (obj->GetClassPrivate()->GetName() == L"World") {
+                    const std::string wn = wide_to_utf8(obj->GetFullName());
+                    if (wn.find("Map_Game") != std::string::npos) {
+                        cur_world = wn;
+                        in_game_map = true;
+                        return LoopAction::Break;
+                    }
+                }
+                return LoopAction::Continue;
+            });
+            if (in_game_map || gt_ticks_ >= gt_wait_until_) {
+                if (in_game_map) {
+                    metrics_.world_name = cur_world;
+                    // Real map transition: reset Rust state cleanly, then re-read from Map_Game!
+                    ale_rebuild_reset_for_world_change(2);
+                    ++metrics_.world_reset_restores;
+                    metrics_.commissions_read = 0;
+                    metrics_.commissions_journal = 0;
+                    metrics_.commissions_offers = 0;
+                    metrics_.commissions_authored = 0;
+                    metrics_.inventory_items_read = 0;
+                    metrics_.inventory_total_qty = 0;
+                    metrics_.supply_lines_read = 0;
+                    metrics_.supply_lines_errors = 0;
+                    metrics_.ore_pools_read = 0;
+                    metrics_.sample_commission.clear();
+                    metrics_.sample_inventory.clear();
+                    read_live_game_data();
+                    Output::send<LogLevel::Warning>(
+                        STR("[AleRebuild]: ENTERED MAP_GAME={} -> re-read live M3 data\n"),
+                        utf8_to_wide(cur_world));
+                } else {
+                    Output::send<LogLevel::Warning>(
+                        STR("[AleRebuild]: Map_Game wait timed out; continuing on {}\n"),
+                        utf8_to_wide(metrics_.world_name));
+                }
+                stage_.store(1);
+            }
             return;
         }
         if (stage == 2) {

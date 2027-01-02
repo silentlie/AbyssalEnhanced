@@ -246,12 +246,13 @@ jobs:
             $ciSavFixtures = @($fixtureHashesBefore.Keys)
             $captured = @{}
             $inputSent = $false
+            $continueClicked = $false
             $phaseMap = @{
               'menu_ready' = 'shot-menu-clean.png'
               '1' = 'shot-nolua-egui-p0.png'
               'interactive_ready' = 'shot-nolua-egui-p1-cjk.png'
             }
-            $probeDeadline = (Get-Date).AddMinutes(6)
+            $probeDeadline = (Get-Date).AddMinutes(8)
             $phaseError = $null
             $doneReached = $false
             while ((Get-Date) -lt $probeDeadline -and !$doneReached) {
@@ -264,6 +265,26 @@ jobs:
                   Capture-GameClient -hwnd $process.MainWindowHandle -outPath $outPath
                   $captured[$val] = $outPath
                   Write-Host "Captured phase $val -> $outPath"
+                }
+                if ($val -eq 'menu_ready' -and !$continueClicked) {
+                  $continueClicked = $true
+                  $hwnd = $process.MainWindowHandle
+                  $rect = New-Object M2WindowApi+RECT
+                  [M2WindowApi]::GetClientRect($hwnd, [ref]$rect) | Out-Null
+                  $cw = [Math]::Max(1, $rect.Right - $rect.Left)
+                  $ch = [Math]::Max(1, $rect.Bottom - $rect.Top)
+                  $cx = [int]($cw * 0.27)
+                  $cy = [int]($ch * 0.455)
+                  $lpCont = [IntPtr](($cy -shl 16) -bor ($cx -band 0xFFFF))
+                  [M2WindowApi]::ShowWindow($hwnd, 9) | Out-Null
+                  [M2WindowApi]::SetForegroundWindow($hwnd) | Out-Null
+                  Start-Sleep -Milliseconds 500
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0200, [IntPtr]0, $lpCont) | Out-Null
+                  Start-Sleep -Milliseconds 150
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0201, [IntPtr]1, $lpCont) | Out-Null
+                  Start-Sleep -Milliseconds 80
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0202, [IntPtr]0, $lpCont) | Out-Null
+                  Write-Host "Clicked Continue on Map_Menu at ($cx, $cy) in ${cw}x${ch}."
                 }
                 if ($val -eq 'interactive_ready' -and !$inputSent) {
                   $inputSent = $true
