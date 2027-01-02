@@ -29,6 +29,9 @@
 #include <unordered_set>
 #include <vector>
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <Windows.h>
 #include <Psapi.h>
 
@@ -150,7 +153,7 @@ static auto read_text_or_str(FProperty* prop, const void* container) -> std::str
 static auto read_double(FProperty* prop, const void* container, double fallback) -> double {
     if (!prop || !container) return fallback;
     if (auto* np = CastField<FNumericProperty>(prop)) {
-        const void* val_ptr = np->ContainerPtrToValuePtr<void>(container);
+        void* val_ptr = const_cast<void*>(np->ContainerPtrToValuePtr<void>(container));
         if (np->IsFloatingPoint()) {
             return np->GetFloatingPointPropertyValue(val_ptr);
         }
@@ -172,7 +175,8 @@ static auto read_bool(FProperty* prop, const void* container, bool fallback) -> 
 static auto read_obj_fullname(FProperty* prop, const void* container) -> std::string {
     if (!prop || !container) return {};
     if (auto* op = CastField<FObjectPropertyBase>(prop)) {
-        UObject* obj = op->GetObjectPropertyValue_InContainer(container);
+        const void* val_ptr = op->ContainerPtrToValuePtr<void>(container);
+        UObject* obj = val_ptr ? op->GetObjectPropertyValue(val_ptr) : nullptr;
         if (obj) {
             return wide_to_utf8(obj->GetFullName());
         }
@@ -475,7 +479,14 @@ class Adapter : public RC::CppUserModBase {
                 if (arr && inner && inner->GetStruct()) {
                     const int32 elem_size = inner->GetElementSize();
                     const uint8_t* data = static_cast<const uint8_t*>(arr->GetData());
-                    FProperty* p_da = inner->GetStruct()->FindPropertyByName(L"DA_Quest");
+                    FProperty* p_da = nullptr;
+                    for (FProperty* cp = inner->GetStruct()->GetPropertyLink(); cp != nullptr;
+                         cp = cp->GetPropertyLinkNext()) {
+                        if (cp->GetName() == L"DA_Quest") {
+                            p_da = cp;
+                            break;
+                        }
+                    }
                     for (int32 i = 0; i < arr->Num() && data; ++i) {
                         const uint8_t* elem = data + static_cast<size_t>(i) * elem_size;
                         const bool is_authored = !read_obj_fullname(p_da, elem).empty();
