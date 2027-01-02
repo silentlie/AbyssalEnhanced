@@ -19,16 +19,6 @@ struct AleRebuildStatus {
   uint32_t live_count;
 };
 
-/// Per-stage profiling timings (µs) for one offscreen `egui-wgpu` render step.
-struct AleEguiTimings {
-  uint64_t layout_tessellate_us;
-  uint64_t gpu_render_us;
-  uint64_t readback_us;
-  uint64_t png_encode_us;
-  uint64_t total_us;
-  uint8_t skipped_idle;
-};
-
 /// Observable state of the persistent interactive `egui` session.
 struct AleUiState {
   uint8_t open;
@@ -37,6 +27,16 @@ struct AleUiState {
   uint32_t filtered_count;
   uint8_t wants_cursor;
   uint32_t search_len;
+};
+
+/// Per-stage profiling timings (µs) for one offscreen `egui-wgpu` render step.
+struct AleEguiTimings {
+  uint64_t layout_tessellate_us;
+  uint64_t gpu_render_us;
+  uint64_t readback_us;
+  uint64_t png_encode_us;
+  uint64_t total_us;
+  uint8_t skipped_idle;
 };
 
 extern "C" {
@@ -246,7 +246,11 @@ int ale_rebuild_ui_push_pointer_button(uint8_t button, uint8_t pressed, float x,
 int ale_rebuild_ui_push_scroll(float dx, float dy);
 
 /// Forward a Win32 virtual key press/release with modifiers.
-int ale_rebuild_ui_push_key(uint32_t vk_code, uint8_t pressed, uint8_t ctrl, uint8_t shift, uint8_t alt);
+int ale_rebuild_ui_push_key(uint32_t vk_code,
+                            uint8_t pressed,
+                            uint8_t ctrl,
+                            uint8_t shift,
+                            uint8_t alt);
 
 /// Forward UTF-8 text input (from `WM_CHAR` / IME commit) into the focused `egui` widget.
 int ale_rebuild_ui_push_text(const char *utf8_ptr, uintptr_t utf8_len);
