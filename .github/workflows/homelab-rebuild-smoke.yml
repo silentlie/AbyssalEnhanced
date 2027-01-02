@@ -247,6 +247,7 @@ jobs:
             $captured = @{}
             $inputSent = $false
             $phaseMap = @{
+              'menu_ready' = 'shot-menu-clean.png'
               '1' = 'shot-nolua-egui-p0.png'
               'interactive_ready' = 'shot-nolua-egui-p1-cjk.png'
             }

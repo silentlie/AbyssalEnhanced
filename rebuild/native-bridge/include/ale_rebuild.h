@@ -291,6 +291,33 @@ int ale_rebuild_ui_step_render_png(const char *out_path_ptr,
                                    uint8_t force,
                                    AleEguiTimings *out_timings);
 
+/// Step the persistent `egui` session using the pure-CPU software rasterizer
+/// (zero GPU, zero D3D12, zero WARP wait, zero PNG encode, zero filesystem I/O).
+/// Returns bytes written (>0), 0 when skipped idle, -1 on invalid/undersized buffer.
+///
+/// # Safety
+///
+/// `out_rgba` must point to at least `cap` writable bytes; if `out_timings` is non-null
+/// it must point to a valid `AleEguiTimings`.
+int ale_rebuild_ui_step_render_cpu_rgba(uint8_t *out_rgba,
+                                        uint32_t width,
+                                        uint32_t height,
+                                        uintptr_t cap,
+                                        uint8_t force,
+                                        AleEguiTimings *out_timings);
+
+/// Step the persistent `egui` session using the pure-CPU rasterizer and save a PNG.
+///
+/// # Safety
+///
+/// If `out_timings` is non-null it must point to a valid `AleEguiTimings`.
+int ale_rebuild_ui_step_render_cpu_png(const char *out_path_ptr,
+                                       uintptr_t out_path_len,
+                                       uint32_t width,
+                                       uint32_t height,
+                                       uint8_t force,
+                                       AleEguiTimings *out_timings);
+
 /// Test-only entry: proves a panic inside a guarded entry yields the error code and
 /// never unwinds into C++ (ABI panic-safety regression).
 int ale_rebuild_test_panic_guard();

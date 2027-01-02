@@ -1451,6 +1451,174 @@ pub unsafe extern "C" fn ale_rebuild_ui_step_render_png(
     })
 }
 
+fn egui_cpu_renderer() -> &'static Mutex<Option<gui_proto_egui::cpu_raster::CpuRenderer>> {
+    static R: std::sync::OnceLock<Mutex<Option<gui_proto_egui::cpu_raster::CpuRenderer>>> =
+        std::sync::OnceLock::new();
+    R.get_or_init(|| Mutex::new(None))
+}
+
+/// Step the persistent `egui` session using the pure-CPU software rasterizer
+/// (zero GPU, zero D3D12, zero WARP wait, zero PNG encode, zero filesystem I/O).
+/// Returns bytes written (>0), 0 when skipped idle, -1 on invalid/undersized buffer.
+///
+/// # Safety
+///
+/// `out_rgba` must point to at least `cap` writable bytes; if `out_timings` is non-null
+/// it must point to a valid `AleEguiTimings`.
+#[no_mangle]
+pub unsafe extern "C" fn ale_rebuild_ui_step_render_cpu_rgba(
+    out_rgba: *mut u8,
+    width: u32,
+    height: u32,
+    cap: usize,
+    force: u8,
+    out_timings: *mut AleEguiTimings,
+) -> c_int {
+    guarded!(|| {
+        if out_rgba.is_null() || width == 0 || height == 0 {
+            return -1;
+        }
+        let needed = match (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+        {
+            Some(n) if n <= cap && n <= c_int::MAX as usize => n,
+            _ => return -1,
+        };
+        let t_total = std::time::Instant::now();
+        let mut slot = ui_session::session_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(sess) = ensure_ui_session(&mut slot) else {
+            return 1;
+        };
+        let resized = sess.last_size != (width, height);
+        if force == 0 && !sess.dirty && sess.events.is_empty() && !resized {
+            if !out_timings.is_null() {
+                // SAFETY: caller guarantees valid pointer.
+                unsafe {
+                    *out_timings = AleEguiTimings {
+                        skipped_idle: 1,
+                        is_software_adapter: 1,
+                        total_us: t_total.elapsed().as_micros() as u64,
+                        ..Default::default()
+                    };
+                }
+            }
+            return 0;
+        }
+        sess.last_size = (width, height);
+        let raw = sess.build_raw_input(width, height);
+        let ppp = sess.pixels_per_point;
+        sess.dirty = false;
+
+        let mut rguard = egui_cpu_renderer()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let renderer = rguard.get_or_insert_with(gui_proto_egui::cpu_raster::CpuRenderer::new);
+        renderer.set_pixels_per_point(ppp);
+        // SAFETY: caller guarantees [out_rgba, out_rgba+cap) writable and needed <= cap.
+        let dst = unsafe { std::slice::from_raw_parts_mut(out_rgba, needed) };
+        let ft = renderer.render_rgba_into_profiled(width, height, raw, dst, |ui| sess.app.ui(ui));
+        if !out_timings.is_null() {
+            // SAFETY: caller guarantees valid pointer.
+            unsafe {
+                *out_timings = AleEguiTimings {
+                    layout_tessellate_us: ft.layout_tessellate_us,
+                    upload_submit_us: ft.texture_update_us,
+                    gpu_wait_us: 0,
+                    map_copy_us: ft.raster_us,
+                    png_encode_us: 0,
+                    total_us: t_total.elapsed().as_micros() as u64,
+                    skipped_idle: 0,
+                    is_software_adapter: 1,
+                };
+            }
+        }
+        needed as c_int
+    })
+}
+
+/// Step the persistent `egui` session using the pure-CPU rasterizer and save a PNG.
+///
+/// # Safety
+///
+/// If `out_timings` is non-null it must point to a valid `AleEguiTimings`.
+#[no_mangle]
+pub unsafe extern "C" fn ale_rebuild_ui_step_render_cpu_png(
+    out_path_ptr: *const c_char,
+    out_path_len: usize,
+    width: u32,
+    height: u32,
+    force: u8,
+    out_timings: *mut AleEguiTimings,
+) -> c_int {
+    guarded!(|| {
+        if width == 0 || height == 0 {
+            return -1;
+        }
+        let path = match read_cstr(out_path_ptr, out_path_len) {
+            Ok(s) => s,
+            Err(c) => return c,
+        };
+        let t_total = std::time::Instant::now();
+        let mut slot = ui_session::session_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(sess) = ensure_ui_session(&mut slot) else {
+            return 1;
+        };
+        let resized = sess.last_size != (width, height);
+        if force == 0 && !sess.dirty && sess.events.is_empty() && !resized {
+            if !out_timings.is_null() {
+                // SAFETY: caller guarantees valid pointer.
+                unsafe {
+                    *out_timings = AleEguiTimings {
+                        skipped_idle: 1,
+                        is_software_adapter: 1,
+                        total_us: t_total.elapsed().as_micros() as u64,
+                        ..Default::default()
+                    };
+                }
+            }
+            return 0;
+        }
+        sess.last_size = (width, height);
+        let raw = sess.build_raw_input(width, height);
+        let ppp = sess.pixels_per_point;
+        sess.dirty = false;
+
+        let mut rguard = egui_cpu_renderer()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let renderer = rguard.get_or_insert_with(gui_proto_egui::cpu_raster::CpuRenderer::new);
+        renderer.set_pixels_per_point(ppp);
+        let (rgba, ft) = renderer.render_rgba_profiled(width, height, raw, |ui| sess.app.ui(ui));
+        let t_png = std::time::Instant::now();
+        let save_res = write_rgba_png(&path, width, height, rgba);
+        let png_encode_us = t_png.elapsed().as_micros() as u64;
+        if !out_timings.is_null() {
+            // SAFETY: caller guarantees valid pointer.
+            unsafe {
+                *out_timings = AleEguiTimings {
+                    layout_tessellate_us: ft.layout_tessellate_us,
+                    upload_submit_us: ft.texture_update_us,
+                    gpu_wait_us: 0,
+                    map_copy_us: ft.raster_us,
+                    png_encode_us,
+                    total_us: t_total.elapsed().as_micros() as u64,
+                    skipped_idle: 0,
+                    is_software_adapter: 1,
+                };
+            }
+        }
+        match save_res {
+            Ok(()) => 0,
+            Err(code) => code,
+        }
+    })
+}
+
 /// Test-only entry: proves a panic inside a guarded entry yields the error code and
 /// never unwinds into C++ (ABI panic-safety regression).
 #[no_mangle]

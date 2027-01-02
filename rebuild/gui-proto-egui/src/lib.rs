@@ -9,6 +9,7 @@ pub use egui;
 use image::{ImageBuffer, Rgba};
 
 pub mod app;
+pub mod cpu_raster;
 
 /// Independent per-stage timings (µs) for one offscreen `egui-wgpu` render pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -72,6 +72,7 @@ constexpr const char* kEguiPage2 = "C:\\UnrealCI\\Artifacts\\rebuild-smoke\\live
 constexpr const char* kEguiPage3 = "C:\\UnrealCI\\Artifacts\\rebuild-smoke\\live_egui_page3_inv.png";
 constexpr const char* kEguiSel1 = "C:\\UnrealCI\\Artifacts\\rebuild-smoke\\live_egui_sel1.png";
 constexpr const char* kEguiInteractive = "C:\\UnrealCI\\Artifacts\\rebuild-smoke\\live_egui_interactive.png";
+constexpr const char* kEguiCpuP1 = "C:\\UnrealCI\\Artifacts\\rebuild-smoke\\live_egui_cpu_p1_cjk.png";
 
 static auto get_x_lparam(LPARAM lp) -> float {
     return static_cast<float>(static_cast<int>(static_cast<short>(LOWORD(lp))));
@@ -249,6 +250,13 @@ struct LiveMetrics {
     ResBenchStats bench_640{};
     ResBenchStats bench_1280{};
     ResBenchStats bench_1920{};
+    AleEguiTimings t_cpu_cold{};
+    AleEguiTimings t_cpu_warm{};
+    ResBenchStats cpu_bench_640{};
+    ResBenchStats cpu_bench_1280{};
+    ResBenchStats cpu_bench_1920{};
+    std::string world_name;
+    std::string menu_widgets;
     uint64_t gt_import_tex_us = 0;
     uint64_t gt_set_brush_us = 0;
     uint64_t egui_cold_us = 0;
@@ -597,6 +605,8 @@ class Adapter : public RC::CppUserModBase {
                 stage_.store(99);
                 return;
             }
+            probe_world_and_menu();
+            write_phase("menu_ready");
             install_wndproc();
             stage_.store(1);
             return;
@@ -860,6 +870,62 @@ class Adapter : public RC::CppUserModBase {
         }
     }
 
+    auto probe_world_and_menu() -> void {
+        std::string found_widgets;
+        int w_count = 0;
+        UObjectGlobals::ForEachUObject([&](UObject* obj, int32, int32) -> LoopAction {
+            if (!obj || !obj->GetClassPrivate()) return LoopAction::Continue;
+            const std::wstring cls = obj->GetClassPrivate()->GetName();
+            const std::wstring nm = obj->GetName();
+            if (nm.rfind(L"Default__", 0) == 0) return LoopAction::Continue;
+            if (cls == L"World" && metrics_.world_name.empty()) {
+                metrics_.world_name = wide_to_utf8(obj->GetFullName());
+            } else if (w_count < 24 &&
+                       (cls.find(L"Title") != std::wstring::npos ||
+                        cls.find(L"Start") != std::wstring::npos ||
+                        cls.find(L"MainMenu") != std::wstring::npos ||
+                        cls.find(L"SaveSlot") != std::wstring::npos ||
+                        cls.find(L"Continue") != std::wstring::npos ||
+                        cls.find(L"Load") != std::wstring::npos)) {
+                if (!found_widgets.empty()) found_widgets += "; ";
+                found_widgets += wide_to_utf8(cls + L":" + nm);
+                ++w_count;
+            }
+            return LoopAction::Continue;
+        });
+        metrics_.menu_widgets = found_widgets;
+        Output::send<LogLevel::Warning>(
+            STR("[AleRebuild]: WORLD={} menu_widgets={}\n"),
+            utf8_to_wide(metrics_.world_name),
+            utf8_to_wide(metrics_.menu_widgets));
+    }
+
+    auto bench_cpu_resolution(uint32_t w, uint32_t h, int samples) -> ResBenchStats {
+        ResBenchStats stats{};
+        stats.width = w;
+        stats.height = h;
+        std::vector<uint8_t> buf(static_cast<size_t>(w) * h * 4, 0);
+        AleEguiTimings warm{};
+        ale_rebuild_ui_step_render_cpu_rgba(buf.data(), w, h, buf.size(), 1, &warm);
+        std::vector<uint64_t> totals;
+        std::vector<uint64_t> rasters;
+        totals.reserve(static_cast<size_t>(samples));
+        rasters.reserve(static_cast<size_t>(samples));
+        for (int i = 0; i < samples; ++i) {
+            AleEguiTimings t{};
+            if (ale_rebuild_ui_step_render_cpu_rgba(buf.data(), w, h, buf.size(), 1, &t) > 0) {
+                totals.push_back(t.total_us);
+                rasters.push_back(t.map_copy_us);
+            }
+        }
+        stats.median_us = percentile_us(totals, 0.50);
+        stats.p95_us = percentile_us(totals, 0.95);
+        stats.p99_us = percentile_us(totals, 0.99);
+        stats.gpu_wait_median_us = 0;
+        stats.map_copy_median_us = percentile_us(rasters, 0.50);
+        return stats;
+    }
+
     auto bench_resolution(uint32_t w, uint32_t h, int samples) -> ResBenchStats {
         ResBenchStats stats{};
         stats.width = w;
@@ -891,7 +957,7 @@ class Adapter : public RC::CppUserModBase {
     }
 
     auto render_all_live_egui_and_profile() -> void {
-        // Stage-by-stage profiling of persistent LiveUiSession (cold, warm RGBA, idle skip, warm PNG).
+        // Stage-by-stage profiling of persistent LiveUiSession: PURE-CPU vs WARP wgpu!
         constexpr uint32_t kW = 1280;
         constexpr uint32_t kH = 720;
         rgba_buf_.assign(static_cast<size_t>(kW) * kH * 4, 0);
@@ -900,13 +966,25 @@ class Adapter : public RC::CppUserModBase {
         ale_rebuild_ui_set_open(1);
         ale_rebuild_ui_set_dpi(1.0f);
 
-        // Cold render (includes wgpu device + font atlas + shader pipeline init).
+        // 1. Pure-CPU rasterizer cold/warm/multi-res + CJK Sources PNG screenshot!
+        ale_rebuild_ui_step_render_cpu_rgba(
+            rgba_buf_.data(), kW, kH, rgba_buf_.size(), 1, &metrics_.t_cpu_cold);
+        ale_rebuild_ui_step_render_cpu_rgba(
+            rgba_buf_.data(), kW, kH, rgba_buf_.size(), 1, &metrics_.t_cpu_warm);
+        metrics_.cpu_bench_640 = bench_cpu_resolution(640, 360, 7);
+        metrics_.cpu_bench_1280 = bench_cpu_resolution(1280, 720, 7);
+        metrics_.cpu_bench_1920 = bench_cpu_resolution(1920, 1080, 5);
+        ale_rebuild_ui_push_key(0x32u, 1, 0, 0, 0);  // switch to Sources page for CJK check
+        ale_rebuild_ui_step_render_cpu_png(
+            kEguiCpuP1, strlen(kEguiCpuP1), kW, kH, 1, nullptr);
+        ale_rebuild_ui_push_key(0x31u, 1, 0, 0, 0);  // back to Catalogue
+
+        // 2. wgpu/WARP cold/warm/idle/PNG/multi-res for honest head-to-head comparison.
         ale_rebuild_ui_step_render_rgba(
             rgba_buf_.data(), kW, kH, rgba_buf_.size(), 1, &metrics_.t_cold_rgba);
         metrics_.egui_cold_us = metrics_.t_cold_rgba.total_us;
         metrics_.is_software_adapter = (metrics_.t_cold_rgba.is_software_adapter != 0);
 
-        // 4 more warm-up frames to settle WARP shader/buffer caches.
         for (int w = 0; w < 4; ++w) {
             AleEguiTimings tmp{};
             ale_rebuild_ui_step_render_rgba(
@@ -914,19 +992,13 @@ class Adapter : public RC::CppUserModBase {
         }
         metrics_.ws_after_warmup_mb = working_set_mb();
 
-        // Warm raw RGBA (zero PNG encode, zero filesystem I/O!).
         ale_rebuild_ui_step_render_rgba(
             rgba_buf_.data(), kW, kH, rgba_buf_.size(), 1, &metrics_.t_warm_rgba);
-
-        // Idle skip check (no events, no dirty, no resize).
         ale_rebuild_ui_step_render_rgba(
             rgba_buf_.data(), kW, kH, rgba_buf_.size(), 0, &metrics_.t_idle_rgba);
-
-        // Warm PNG (measures png_encode_us separately from layout/submit/wait/copy).
         ale_rebuild_ui_step_render_png(
             kEguiPng, strlen(kEguiPng), kW, kH, 1, &metrics_.t_warm_png);
 
-        // Multi-resolution median/p95/p99 benchmark (keeps WARP flag explicit).
         metrics_.bench_640 = bench_resolution(640, 360, 7);
         metrics_.bench_1280 = bench_resolution(1280, 720, 7);
         metrics_.bench_1920 = bench_resolution(1920, 1080, 5);
@@ -947,14 +1019,10 @@ class Adapter : public RC::CppUserModBase {
         ale_rebuild_ui_set_open(0);
         ui_open_.store(false);
         Output::send<LogLevel::Warning>(
-            STR("[AleRebuild]: EGUI-PROFILE sw={} cold={}us warm_rgba=(lay={} sub={} wait={} copy={} tot={}) idle_skip={} ({}us) warm_png=(png={} tot={})\n"),
-            metrics_.is_software_adapter ? 1 : 0,
-            metrics_.t_cold_rgba.total_us,
-            metrics_.t_warm_rgba.layout_tessellate_us, metrics_.t_warm_rgba.upload_submit_us,
-            metrics_.t_warm_rgba.gpu_wait_us, metrics_.t_warm_rgba.map_copy_us,
-            metrics_.t_warm_rgba.total_us,
-            metrics_.t_idle_rgba.skipped_idle, metrics_.t_idle_rgba.total_us,
-            metrics_.t_warm_png.png_encode_us, metrics_.t_warm_png.total_us);
+            STR("[AleRebuild]: CPU-VS-WARP 1280x720 cpu_cold={}us cpu_warm={}us (med={}us) vs warp_cold={}us warp_warm={}us (med={}us wait={}us)\n"),
+            metrics_.t_cpu_cold.total_us, metrics_.t_cpu_warm.total_us, metrics_.cpu_bench_1280.median_us,
+            metrics_.t_cold_rgba.total_us, metrics_.t_warm_rgba.total_us,
+            metrics_.bench_1280.median_us, metrics_.bench_1280.gpu_wait_median_us);
     }
 
     auto step_interactive_ui_render() -> void {
@@ -962,7 +1030,7 @@ class Adapter : public RC::CppUserModBase {
             rgba_buf_.assign(1280u * 720u * 4u, 0);
         }
         AleEguiTimings t{};
-        ale_rebuild_ui_step_render_rgba(
+        ale_rebuild_ui_step_render_cpu_rgba(
             rgba_buf_.data(), 1280, 720, rgba_buf_.size(), 0, &t);
     }
 
@@ -977,10 +1045,10 @@ class Adapter : public RC::CppUserModBase {
             metrics_.ui_open_after_escape = post_in.open;
         }
         // Save final interactive UI PNG (Sources/Catalogue state after Win32 sequence).
-        ale_rebuild_ui_step_render_png(
+        ale_rebuild_ui_step_render_cpu_png(
             kEguiInteractive, strlen(kEguiInteractive), 1280, 720, 1, nullptr);
 
-        // 100-cycle post-warmup native lifecycle soak via zero-PNG RGBA path with
+        // 100-cycle post-warmup native lifecycle soak via zero-PNG PURE-CPU RGBA path with
         // real resize (640x360 <-> 1280x720), DPI (1.0 <-> 1.5), open/close, and key churn.
         std::vector<uint8_t> soak_buf(1280u * 720u * 4u, 0);
         metrics_.soak_cycles = 0;
@@ -1000,7 +1068,7 @@ class Adapter : public RC::CppUserModBase {
                 ale_rebuild_ui_push_key(0x28u, 1, 0, 0, 0);  // VK_DOWN
             }
             AleEguiTimings t{};
-            const int rc = ale_rebuild_ui_step_render_rgba(
+            const int rc = ale_rebuild_ui_step_render_cpu_rgba(
                 soak_buf.data(), sw, sh, soak_buf.size(), 1, &t);
             ++metrics_.soak_cycles;
             if (rc <= 0) ++metrics_.soak_errors;
@@ -1173,6 +1241,28 @@ class Adapter : public RC::CppUserModBase {
             << "  \"brushUpdatedP1\": " << (metrics_.brush_updated_p1 ? "true" : "false") << ",\n"
             << "  \"transientTexClassFound\": " << (metrics_.transient_tex_class_found ? "true" : "false") << ",\n"
             << "  \"isSoftwareAdapter\": " << (metrics_.is_software_adapter ? "true" : "false") << ",\n"
+            << "  \"worldName\": \"" << json_escape(metrics_.world_name) << "\",\n"
+            << "  \"menuWidgets\": \"" << json_escape(metrics_.menu_widgets) << "\",\n"
+            << "  \"profileCpuCold\": {\"layoutUs\": " << metrics_.t_cpu_cold.layout_tessellate_us
+            << ", \"texUpdateUs\": " << metrics_.t_cpu_cold.upload_submit_us
+            << ", \"rasterUs\": " << metrics_.t_cpu_cold.map_copy_us
+            << ", \"totalUs\": " << metrics_.t_cpu_cold.total_us << "},\n"
+            << "  \"profileCpuWarm\": {\"layoutUs\": " << metrics_.t_cpu_warm.layout_tessellate_us
+            << ", \"texUpdateUs\": " << metrics_.t_cpu_warm.upload_submit_us
+            << ", \"rasterUs\": " << metrics_.t_cpu_warm.map_copy_us
+            << ", \"totalUs\": " << metrics_.t_cpu_warm.total_us << "},\n"
+            << "  \"cpuBench640x360\": {\"medianUs\": " << metrics_.cpu_bench_640.median_us
+            << ", \"p95Us\": " << metrics_.cpu_bench_640.p95_us
+            << ", \"p99Us\": " << metrics_.cpu_bench_640.p99_us
+            << ", \"rasterMedianUs\": " << metrics_.cpu_bench_640.map_copy_median_us << "},\n"
+            << "  \"cpuBench1280x720\": {\"medianUs\": " << metrics_.cpu_bench_1280.median_us
+            << ", \"p95Us\": " << metrics_.cpu_bench_1280.p95_us
+            << ", \"p99Us\": " << metrics_.cpu_bench_1280.p99_us
+            << ", \"rasterMedianUs\": " << metrics_.cpu_bench_1280.map_copy_median_us << "},\n"
+            << "  \"cpuBench1920x1080\": {\"medianUs\": " << metrics_.cpu_bench_1920.median_us
+            << ", \"p95Us\": " << metrics_.cpu_bench_1920.p95_us
+            << ", \"p99Us\": " << metrics_.cpu_bench_1920.p99_us
+            << ", \"rasterMedianUs\": " << metrics_.cpu_bench_1920.map_copy_median_us << "},\n"
             << "  \"profileColdRgba\": {\"layoutUs\": " << metrics_.t_cold_rgba.layout_tessellate_us
             << ", \"submitUs\": " << metrics_.t_cold_rgba.upload_submit_us
             << ", \"gpuWaitUs\": " << metrics_.t_cold_rgba.gpu_wait_us
