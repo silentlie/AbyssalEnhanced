@@ -708,6 +708,47 @@ Both offline and native CI passed on the **exact same commit SHA** (`ab69a354a2d
   - Physical GPU timing remains unavailable on the CPU-only WARP runner.
   - **PR #52 remains draft and unmerged.**
 
+## Phase 2J — Optimized `CpuRenderer`, `720p..4K` E2E benchmarks, screenshot sync & persistent-texture trade-offs (2027-01-02 — `8dd7103`)
+
+- **Same-SHA CI validation on `8dd7103`** (PR #52 kept **draft and unmerged**):
+  - **`rebuild-offline-checks` `53285737776` — PASS (all 3 jobs)**: `offline` (57s), `miri` (47s), `coverage` (37s).
+  - **`homelab-rebuild-smoke` `53285736482` — PASS (6m15s, forced `ALE_PRESENT_BACKEND=inmem`, `presentFileImports=0`, `presentPngEncodes=0`, `luaFilesStaged=0`, `World /Game/AGCMC/Maps/Map_Game.Map_Game`)**.
+- **Priority 1 — `CpuRenderer` optimizations (`rebuild/gui-proto-egui/src/cpu_raster.rs`)**:
+  - Multi-quad axis-aligned solid-rect fast path inside batched meshes (`.fill()` for opaque fills, fixed-point `u8`/`u32` `div255` premul blend for translucent fills).
+  - Multi-quad axis-aligned textured-quad fast path (1:1 exact texel lookup for unscaled glyphs, fixed-point integer bilinear when scaled — eliminates per-pixel barycentric math).
+  - Exact-mesh unchanged-frame skip (`last_frame_digest` of clipped primitives + `tex_generation`).
+  - **Threading discovery (measured honestly):** On Linux (`712fcd5`), `std::thread::scope` 4-thread band-parallel rasterization hit **`2.30 ms` (`720p`) / `2.44 ms` (`1080p`) / `2.74 ms` (`1440p`) / `3.88 ms` (`4K`)**. Inside `Map_Game` on Windows (`53284785297`), spawning fresh OS threads per frame stalled the Windows scheduler (`55.48 ms` at `720p`!). Disabling per-frame thread spawning by default (`8dd7103`, keeping `set_parallel(bool)` opt-in) dropped Windows `720p` CPU render inside `Map_Game` from `55.48 ms` (and pre-opt `31.78 ms`) down to **`9.63 ms` median** (**3.3× faster than pre-opt, 5.8× faster than per-frame threads**).
+- **Priority 2 — Persistent texture feasibility analysis (no hard-coded offsets)**:
+
+| Option | Status / Compatibility | Trade-offs & Cost |
+|---|---|---|
+| **`inmem-bmp-importbuffer` (current baseline)** | **PROVEN** on UE 5.7.4 / UE4SS 4.0.0 (`ProcessEvent`) | Zero-file, zero-PNG, **`7.92 ms`** med (`1280×720`, 3.0× faster than `23.79 ms` `file-import`). Allocates a new transient `UTexture2D` per update; **note GC finding below**. |
+| `CreateRenderTarget2D` + `BeginDrawCanvasToRenderTarget` | Reflected (`true`), **not** arbitrary pixel upload | Canvas draws UE textures/materials/primitives, not raw `RGBA8` byte buffers without first importing a texture or calling `UpdateTextureRegions`. |
+| Native UE engine plugin (`Engine.lib`/`RHI.lib`) | True `UpdateTextureRegions` / single-texture reuse | Best theoretical upload path (zero per-frame `UTexture2D` churn), **but** requires UE 5.7.4 headers/SDK, engine-version-pinned C++ build, and shipping a separate `.uplugin` alongside UE4SS. |
+| Hard-coded vtable/offset calls | **Excluded** | Fragile across minor game patches; violates rebuild safety constraint. |
+
+- **Priority 3 — Multi-resolution interactive E2E benchmarks (`Map_Game`, Windows WARP CPU-only runner, `8dd7103` / `53285736482`)**
+  - Alternating `VK_DOWN`/`VK_UP` every frame so unchanged-frame skip never deflates interactive timings.
+
+| Resolution | Samples | CPU render med | BMP med | `ImportBuffer` med | Brush med | **E2E Total med** | **p95** | **p99** | **30 Hz misses (`33.3 ms`)** | **15 Hz misses (`66.7 ms`)** |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`1280×720`** | **200** (+20 warm) | **`9.63 ms`** | **`0.48 ms`** | **`7.08 ms`** | **`0.004 ms`** | **`17.21 ms` (~58 FPS)** | **`18.92 ms`** | **`19.74 ms`** | **`0 / 200` (TARGET MET)** | **`0 / 200`** |
+| **`1920×1080`** | **50** (+10 warm) | **`13.12 ms`** | **`1.40 ms`** | **`16.06 ms`** | **`0.009 ms`** | **`29.97 ms` (~33 FPS)** | **`33.97 ms`** | **`34.68 ms`** | `4 / 50` | **`0 / 50` (TARGET MET)** |
+| **`2560×1440`** | **20** (+5 warm) | **`18.06 ms`** | **`3.36 ms`** | **`21.93 ms`** | **`0.011 ms`** | **`43.06 ms` (~23 FPS)** | **`63.56 ms`** | **`63.58 ms`** | `20 / 20` | **`0 / 20`** |
+| **`3840×2160` (4K)** | **10** (+3 warm) | **`28.67 ms`** | **`9.16 ms`** | **`88.88 ms`** | **`0.016 ms`** | **`126.32 ms` (~8 FPS)** | **`130.73 ms`** | **`130.73 ms`** | `10 / 10` | `10 / 10` |
+
+  - **Idle skip**: **`0.29 ms`** (`skipped=true`).
+  - **`file-import` baseline** (`1280×720`, n=40): **`23.79 ms`** med vs `inmem-bmp-importbuffer` (n=200): **`7.92 ms`** med (**3.00× faster**, zero PNG, zero disk I/O).
+  - **100-cycle soak working set**: `5819.77 → 5819.79 → 5819.81 → 5819.83 MB` (**+0.06 MB** across cycles 25→100).
+- **Priority 4 — Correctness & visual verification (`53285736482`)**:
+  - **Screenshot sync FIXED**: Added settle frame after `VK_2` + 8-tick Unreal composite settle (`stage 21`/`31`). Verified `p0RenderedPage=0`, `p0PresentedFid=1`, `p1RenderedPage=1`, `p1PresentedFid=2`.
+  - **`shot-nolua-egui-p0.png`**: **PASS** — Page 0 (`Catalogue`) live in `Map_Game` via zero-file `ImportBufferAsTexture2D`, exact RGB channel order, top-down orientation, translucent alpha.
+  - **`shot-nolua-egui-p1-cjk.png`**: **PASS** — Page 1 (`Sources`) live in `Map_Game` via zero-file `ImportBufferAsTexture2D`, crisp CJK (`水晶商人`, `矿工代表`, `集市商人`, `玉石商人`, `通气管样本中间人`, `神秘商人`, `考古学者`), **zero tofu**.
+  - **Honest `UTexture2D` GC lifetime finding**: `tex2dCountBefore=283` → `tex2dCountAfterBench=601` (+318 after 318 benchmark imports) → `tex2dCountAfterGc=601` (`gcTriggered=true` called `CollectGarbage` synchronously within the same tick). Because `ImportBufferAsTexture2D` returns a new transient `UTexture2D` per call and same-tick `CollectGarbage` did not decrement the count immediately, bounded upload-buffer pooling does **not** by itself prove bounded Unreal `UTexture2D` retention under heavy continuous redraw.
+  - **Live M1/M3, cursor, focus, escape, reset, soak**: `mineralsRead=163`, `supplyLinesRead=85`, `commissionsRead=2`, `inventoryTotalQty=10`, `cursorShown=true`, `cursorRestored=true`, `focusLossRestores=1`, `worldResetRestores=1`, `uiOpenAfterEscape=0`, `soakCycles=100`, `soakErrors=0`, `controlFoundBefore=1`/`controlFoundAfter=1`.
+- **Rollback**: Set `ALE_PRESENT_BACKEND=file` (no code change required) to revert to `ImportFileAsTexture2D`.
+
+
 
 
 
