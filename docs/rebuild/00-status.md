@@ -374,3 +374,20 @@ absent `FName`). Zero mod-spawned actors; warm CI build + live verification ran 
   anchor stretches 1:1 textures on 16:9 — use a square `SizeBox` + crown-facing elevation
   during UI integration.
 
+### Direction A live catalogue integration — PASS (2027-01-02 — run `53253925298`, `14a8a54`)
+
+Full vertical slice verified live inside `GCMC-Win64-Shipping.exe` under WARP (**2m52s**):
+Direction A UI (`ale_rebuild_ui.lua`) reads **real `DT_MineralMaterial` game data**,
+picks the two most visually distinct visible gems, sends async `render_req.txt` jobs to
+`AleRebuild.dll`'s event-loop thread, renders them via Rust `gem-proto`, and displays
+them as genuine `UTexture2D` brushes inside a square `SizeBox` hero.
+
+- **Real game data:** `DT_MineralMaterial loaded: total=163 row_errors=0`
+- **Showcase gems:**
+  - `BreathOfHuanyin` (*Breath of Vasternity*, Rank 10, `rgb=(153,196,132)`): Rust render **1.192 ms** (`1192 µs`), `brush_ok=true`.
+  - `FireCoral` (*Fire Coral*, Rank 5, `rgb=(85,0,2)`): Rust render **0.765 ms** (`765 µs`), `brush_ok=true`.
+- **Live hero pixel delta:** **`11.25%`** (`0.1125` vs `2%` floor — >5.6× above floor).
+- **Crown angle polish:** `-0.82 rad` yielded `24` distinct colours (up from `17–18`).
+- **Visual inspection catch:** `OreAsMaterial` displayed raw `UObject: 0x…` pointer text
+  instead of the family name — fixed in `ale_rebuild_ui.lua` via `GetFullName()`.
+

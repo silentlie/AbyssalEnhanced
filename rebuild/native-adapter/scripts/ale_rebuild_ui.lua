@@ -83,6 +83,16 @@ local function valid(obj)
     return ok and v == true
 end
 
+local function obj_name(v)
+    if v == nil then return "" end
+    if type(v) == "string" then return v end
+    local ok, s = pcall(function() return v:GetFullName() end)
+    if ok and type(s) == "string" then return s end
+    local ok2, s2 = pcall(function() return v:GetFName():ToString() end)
+    if ok2 and type(s2) == "string" then return s2 end
+    return tostring(scalar(v) or "")
+end
+
 local function read_minerals()
     local dt = StaticFindObject(DT_PATH)
     if not valid(dt) then
@@ -102,8 +112,8 @@ local function read_minerals()
                 local r = col and lin_to_srgb_u8(scalar(safe_get(col, "R"))) or 160
                 local g = col and lin_to_srgb_u8(scalar(safe_get(col, "G"))) or 160
                 local b = col and lin_to_srgb_u8(scalar(safe_get(col, "B"))) or 160
-                local ore = tostring(scalar(safe_get(row, "OreAsMaterial")) or "")
-                local family = ore:match("Material_([%w_]+)") or (ore ~= "" and ore or "Mineral")
+                local ore = obj_name(safe_get(row, "OreAsMaterial"))
+                local family = ore:match("Material_([%w_]+)") or ore:match("([^./]+)$") or "Mineral"
                 local name = scalar(safe_get(row, "MineralName"))
                 if name == nil or name == "" then name = tostring(id) end
                 return {
