@@ -379,7 +379,7 @@ impl App {
         let side_w = (viewport_w * 0.28).clamp(240.0, 420.0);
 
         egui::Panel::top("bar").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 ui.heading(egui::RichText::new("Abyssal Lapidary").font(font_of(&theme)));
                 for (p, label) in [
                     (Page::Catalogue, "Catalogue"),
@@ -394,9 +394,22 @@ impl App {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut self.search)
                         .hint_text("Search specimens…")
-                        .desired_width(200.0),
+                        .desired_width(180.0),
                 );
                 self.search_focused = resp.has_focus();
+                // Data-source badge: simulated vs native must never be confused (doc 07).
+                ui.label(
+                    egui::RichText::new("SIMULATED DATA")
+                        .color(theme.accent)
+                        .small(),
+                );
+                if ui.button("Close").clicked() {
+                    self.close();
+                }
+            });
+        });
+        egui::Panel::top("filters").show(ui, |ui| {
+            ui.horizontal(|ui| {
                 let families: Vec<String> = {
                     let mut f: Vec<String> = self
                         .engine
@@ -458,13 +471,6 @@ impl App {
                         SortDirection::Asc
                     };
                 }
-                // Data-source badge: simulated vs native must never be confused (doc 07).
-                ui.label(
-                    egui::RichText::new("SIMULATED DATA")
-                        .color(theme.accent)
-                        .small(),
-                );
-                // Filter algebra controls wrap onto further lines as width demands.
                 ui.checkbox(&mut self.availability_only, "Eligible only");
                 ui.checkbox(&mut self.include_hidden, "Show hidden");
                 ui.checkbox(&mut self.gems_only, "Gems only");
@@ -475,9 +481,6 @@ impl App {
                 }
                 if ui.button("Force resource refusal").clicked() {
                     self.simulate_capability_failure();
-                }
-                if ui.button("Close").clicked() {
-                    self.close();
                 }
             });
         });
@@ -503,11 +506,12 @@ impl App {
                             if !r.availability.is_available() {
                                 label.push_str("  (availability unverified)");
                             }
-                            let resp = ui.selectable_label(selected, label);
-                            if resp.clicked() {
-                                self.selected = Some(r.id.clone());
-                            }
-                            gem_chip(ui, r);
+                            ui.horizontal(|ui| {
+                                gem_chip(ui, r);
+                                if ui.selectable_label(selected, label).clicked() {
+                                    self.selected = Some(r.id.clone());
+                                }
+                            });
                         }
                     });
                 });

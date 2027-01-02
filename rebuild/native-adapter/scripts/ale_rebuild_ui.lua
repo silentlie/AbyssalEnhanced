@@ -3,6 +3,11 @@
 -- Zero SceneCapture2D, zero mod-spawned actors, zero FName dependency.
 
 local OUT_DIR = "C:\\UnrealCI\\Artifacts\\rebuild-smoke"
+local INGEST_FILE = OUT_DIR .. "\\catalog_ingest.txt"
+local INGEST_DONE = OUT_DIR .. "\\catalog_done.txt"
+local RUST_JSON = OUT_DIR .. "\\catalog_from_rust.json"
+local RESET_FILE = OUT_DIR .. "\\world_reset.txt"
+local RESET_DONE = OUT_DIR .. "\\world_reset_done.txt"
 local REQ_FILE = OUT_DIR .. "\\render_req.txt"
 local DONE_FILE = OUT_DIR .. "\\render_done.txt"
 local PHASE_FILE = OUT_DIR .. "\\phase.txt"
@@ -113,18 +118,22 @@ local function read_minerals()
                 local g = col and lin_to_srgb_u8(scalar(safe_get(col, "G"))) or 160
                 local b = col and lin_to_srgb_u8(scalar(safe_get(col, "B"))) or 160
                 local ore = obj_name(safe_get(row, "OreAsMaterial"))
-                local family = ore:match("Material_([%w_]+)") or ore:match("([^./]+)$") or "Mineral"
+                ore = ore:gsub("[\t\r\n]+", " ")
                 local name = scalar(safe_get(row, "MineralName"))
                 if name == nil or name == "" then name = tostring(id) end
+                name = tostring(name):gsub("[\t\r\n]+", " ")
+                local rid = tostring(id):gsub("[\t\r\n]+", "_")
+                local price = tonumber(scalar(safe_get(row, "Price"))) or 0
                 return {
-                    id = tostring(id),
-                    name = tostring(name),
-                    family = family,
+                    id = rid,
+                    name = name,
+                    raw_family = ore,
+                    family = "Unknown",
                     rank = tonumber(scalar(safe_get(row, "GemRank"))) or 0,
                     hidden = scalar(safe_get(row, "bHideInCodex")) == true,
                     hardness = tonumber(scalar(safe_get(row, "Hardness"))) or 0,
                     toughness = tonumber(scalar(safe_get(row, "Toughness"))) or 0,
-                    price = tonumber(scalar(safe_get(row, "Price"))) or 0,
+                    price = price,
                     rgb = { r, g, b },
                 }
             end)
@@ -308,14 +317,42 @@ local function update_selection_ui(gem)
         gem.rgb[1], gem.rgb[2], gem.rgb[3])))
 end
 
+local function parse_rust_catalog(json_str)
+    -- Minimal parser for serde_json output of Vec<CatalogRecord>.
+    -- Each record has: "id":"...","display_name":"...","family":"...","colour_rgb":[r,g,b],"rank":N,"value_minor":N,"hidden":true|false
+    local by_id = {}
+    local raw_ptr_hits = 0
+    for obj in json_str:gmatch("%b{}") do
+        local id = obj:match('"id"%s*:%s*"([^"]*)"')
+        local name = obj:match('"display_name"%s*:%s*"([^"]*)"')
+        local fam = obj:match('"family"%s*:%s*"([^"]*)"')
+        local r, g, b = obj:match('"colour_rgb"%s*:%s*%[%s*(%d+)%s*,%s*(%d+)%s*,%s*(%d+)%s*%]')
+        local rank = obj:match('"rank"%s*:%s*(%d+)')
+        local hidden = obj:match('"hidden"%s*:%s*(true)')
+        if fam and (fam:find("UObject:", 1, true) or fam:find("^0x")) then
+            raw_ptr_hits = raw_ptr_hits + 1
+        end
+        if id then
+            by_id[id] = {
+                id = id,
+                name = name or id,
+                family = fam or "Unknown",
+                rgb = { tonumber(r) or 160, tonumber(g) or 160, tonumber(b) or 160 },
+                rank = tonumber(rank) or 0,
+                hidden = (hidden == "true"),
+            }
+        end
+    end
+    return by_id, raw_ptr_hits
+end
+
 local function request_and_show(phase_id, gem, next_fn)
     local out_png = OUT_DIR .. "\\live_gem_" .. phase_id .. ".png"
     pcall(os.remove, DONE_FILE)
     local safe_id = gem.id:gsub("%s+", "_")
-    write_file(REQ_FILE, string.format("%s %d %d %d %s\n",
-        safe_id, gem.rgb[1], gem.rgb[2], gem.rgb[3], out_png))
-    log("phase " .. phase_id .. " requested gem=" .. gem.id .. " rgb=(" ..
-        gem.rgb[1] .. "," .. gem.rgb[2] .. "," .. gem.rgb[3] .. ")")
+    write_file(REQ_FILE, string.format("LIVE %s %s\n", safe_id, out_png))
+    log("phase " .. phase_id .. " requested LIVE gem=" .. gem.id .. " family=" .. gem.family ..
+        " rgb=(" .. gem.rgb[1] .. "," .. gem.rgb[2] .. "," .. gem.rgb[3] .. ")")
 
     local waits = 0
     local function poll_done()
@@ -330,7 +367,14 @@ local function request_and_show(phase_id, gem, next_fn)
             ExecuteInGameThreadAfterFrames(5, poll_done)
             return
         end
-        log("phase " .. phase_id .. " rust render done: " .. done:gsub("[\r\n]+", ""))
+        local trimmed = done:gsub("[\r\n]+", "")
+        local _, rc_str = trimmed:match("^(%S+)%s+(%-?%d+)")
+        local rc_num = tonumber(rc_str) or -99
+        log("phase " .. phase_id .. " rust render done: " .. trimmed)
+        if rc_num ~= 0 then
+            write_file(PHASE_FILE, "error:render_rc:" .. tostring(rc_num) .. ":" .. phase_id)
+            return
+        end
         local ok, err = pcall(function()
             update_selection_ui(gem)
             local tex = S.krl:ImportFileAsTexture2D(S.pc, out_png)
@@ -351,6 +395,39 @@ local function request_and_show(phase_id, gem, next_fn)
         end
     end
     ExecuteInGameThreadAfterFrames(5, poll_done)
+end
+
+local function run_lifecycle_and_reset(g1, g2)
+    -- Exercise 5 open/switch/close visibility toggles and then reset Rust state for world change.
+    local ok, err = pcall(function()
+        for cycle = 1, 5 do
+            S.root:SetVisibility(1) -- Collapsed
+            update_selection_ui((cycle % 2 == 1) and g1 or g2)
+            S.root:SetVisibility(0) -- Visible
+        end
+    end)
+    log("lifecycle_cycles count=5 ok=" .. tostring(ok) .. (err and (" err=" .. tostring(err)) or ""))
+
+    pcall(os.remove, RESET_DONE)
+    write_file(RESET_FILE, "2\n")
+    local waits = 0
+    local function poll_reset()
+        waits = waits + 1
+        local done = read_file(RESET_DONE)
+        if not done then
+            if waits > 60 then
+                log("world_reset FAILED: timed out")
+                write_file(PHASE_FILE, "error:world_reset_timeout")
+                return
+            end
+            ExecuteInGameThreadAfterFrames(5, poll_reset)
+            return
+        end
+        local trimmed = done:gsub("[\r\n]+", "")
+        log("world_reset done: " .. trimmed)
+        write_file(PHASE_FILE, "done")
+    end
+    ExecuteInGameThreadAfterFrames(5, poll_reset)
 end
 
 local function bootstrap()
@@ -374,41 +451,86 @@ local function bootstrap()
 
     S.pc = pc
     S.krl = StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
-    S.rows = rows
+
+    -- Push raw rows into Rust via CppMod so Rust performs family sanitization & owns CatalogRecord.
+    local lines = {}
     for _, r in ipairs(rows) do
-        if not r.hidden then S.visible[#S.visible + 1] = r end
+        local price_int = math.floor(r.price + 0.5)
+        lines[#lines + 1] = string.format("%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d",
+            r.id, r.name, r.raw_family, r.rank, r.hidden and 1 or 0, price_int,
+            r.rgb[1], r.rgb[2], r.rgb[3])
     end
-    if #S.visible == 0 then S.visible = rows end
+    pcall(os.remove, INGEST_DONE)
+    pcall(os.remove, RUST_JSON)
+    write_file(INGEST_FILE, table.concat(lines, "\n") .. "\n")
+    log(string.format("catalog_ingest submitted rows=%d row_errors=%d", #rows, err_count or 0))
 
-    local g1, g2 = pick_two_distinct_gems(rows)
-    -- Ensure both showcase gems appear in the visible sidebar list
-    S.visible[1] = g1
-    if g2 and g2.id ~= g1.id and #S.visible >= 2 then
-        local found = false
-        for i = 1, math.min(#S.visible, 10) do
-            if S.visible[i].id == g2.id then found = true break end
+    local waits = 0
+    local function poll_ingest()
+        waits = waits + 1
+        local done = read_file(INGEST_DONE)
+        if not done then
+            if waits > 80 then
+                log("FAILED: timed out waiting for catalog_done.txt")
+                write_file(PHASE_FILE, "error:ingest_timeout")
+                return
+            end
+            ExecuteInGameThreadAfterFrames(5, poll_ingest)
+            return
         end
-        if not found then S.visible[2] = g2 end
-    end
+        local json_str = read_file(RUST_JSON) or ""
+        local by_id, raw_ptr_hits = parse_rust_catalog(json_str)
+        local merged_count = 0
+        for _, r in ipairs(rows) do
+            local rr = by_id[r.id]
+            if rr then
+                r.name = rr.name
+                r.family = rr.family
+                r.rgb = rr.rgb
+                r.rank = rr.rank
+                r.hidden = rr.hidden
+                merged_count = merged_count + 1
+            end
+        end
+        log(string.format("catalog_ingest rust_ack=%s merged=%d/%d raw_ptr_hits=%d",
+            done:gsub("[\r\n]+", ""), merged_count, #rows, raw_ptr_hits))
 
-    log(string.format("DT_MineralMaterial loaded: total=%d row_errors=%d gem1=%s rgb=(%d,%d,%d) gem2=%s rgb=(%d,%d,%d)",
-        #rows, err_count or 0,
-        g1.id, g1.rgb[1], g1.rgb[2], g1.rgb[3],
-        g2.id, g2.rgb[1], g2.rgb[2], g2.rgb[3]))
+        S.rows = rows
+        S.visible = {}
+        for _, r in ipairs(rows) do
+            if not r.hidden then S.visible[#S.visible + 1] = r end
+        end
+        if #S.visible == 0 then S.visible = rows end
 
-    local ok, berr = pcall(build_ui)
-    if not ok then
-        log("build_ui FAILED: " .. tostring(berr))
-        write_file(PHASE_FILE, "error:build_ui:" .. tostring(berr))
-        return
-    end
+        local g1, g2 = pick_two_distinct_gems(rows)
+        S.visible[1] = g1
+        if g2 and g2.id ~= g1.id and #S.visible >= 2 then
+            local found = false
+            for i = 1, math.min(#S.visible, 10) do
+                if S.visible[i].id == g2.id then found = true break end
+            end
+            if not found then S.visible[2] = g2 end
+        end
 
-    request_and_show("1", g1, function()
-        request_and_show("2", g2, function()
-            log("all live catalogue phases completed")
-            write_file(PHASE_FILE, "done")
+        log(string.format("DT_MineralMaterial loaded: total=%d row_errors=%d rust_merged=%d raw_ptr_hits=%d gem1=%s fam1=%s rgb=(%d,%d,%d) gem2=%s fam2=%s rgb=(%d,%d,%d)",
+            #rows, err_count or 0, merged_count, raw_ptr_hits,
+            g1.id, g1.family, g1.rgb[1], g1.rgb[2], g1.rgb[3],
+            g2.id, g2.family, g2.rgb[1], g2.rgb[2], g2.rgb[3]))
+
+        local ok, berr = pcall(build_ui)
+        if not ok then
+            log("build_ui FAILED: " .. tostring(berr))
+            write_file(PHASE_FILE, "error:build_ui:" .. tostring(berr))
+            return
+        end
+
+        request_and_show("1", g1, function()
+            request_and_show("2", g2, function()
+                run_lifecycle_and_reset(g1, g2)
+            end)
         end)
-    end)
+    end
+    ExecuteInGameThreadAfterFrames(5, poll_ingest)
 end
 
 log("Direction A live catalogue loaded — scheduling game-thread bootstrap")

@@ -26,6 +26,51 @@ impl Availability {
     }
 }
 
+/// Convert a raw Unreal material/asset reference or family string into a safe,
+/// human-readable family name. Raw pointer strings (`UObject: 0x...`, hex addresses)
+/// and empty/null markers are mapped to `"Unknown"` so pointers never reach the UI.
+pub fn sanitize_family_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("nil")
+        || trimmed.eq_ignore_ascii_case("null")
+    {
+        return "Unknown".to_owned();
+    }
+    if trimmed.starts_with("UObject:")
+        || trimmed.starts_with("0x")
+        || trimmed.starts_with("0X")
+        || (trimmed.len() >= 8 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return "Unknown".to_owned();
+    }
+    if let Some(idx) = trimmed.find("Material_") {
+        let rest = &trimmed[idx + "Material_".len()..];
+        let token: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if !token.is_empty() {
+            return token;
+        }
+    }
+    // Strip leading asset path/class prefix, keeping the leaf name.
+    let leaf = trimmed
+        .rsplit(['.', '/', ' '])
+        .next()
+        .unwrap_or(trimmed)
+        .trim();
+    if leaf.is_empty()
+        || leaf.starts_with("0x")
+        || leaf.starts_with("0X")
+        || (leaf.len() >= 8 && leaf.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return "Unknown".to_owned();
+    }
+    leaf.to_owned()
+}
+
 // --- Sort -----------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -428,5 +473,22 @@ mod filter_tests {
             ..Default::default()
         };
         assert_eq!(apply_filters(&a, &all).len(), 163);
+    }
+
+    #[test]
+    fn sanitize_family_name_never_leaks_raw_pointers() {
+        assert_eq!(
+            sanitize_family_name(
+                "MaterialInstanceConstant /Game/AGCMC/OreAndGem/Materials/Material_NobleCrystal.Material_NobleCrystal"
+            ),
+            "NobleCrystal"
+        );
+        assert_eq!(sanitize_family_name("Material_Quartz"), "Quartz");
+        assert_eq!(sanitize_family_name("UObject: 0000019C86108B78"), "Unknown");
+        assert_eq!(sanitize_family_name("0x0000019B04579A78"), "Unknown");
+        assert_eq!(sanitize_family_name("0000019C86108B78"), "Unknown");
+        assert_eq!(sanitize_family_name(""), "Unknown");
+        assert_eq!(sanitize_family_name("None"), "Unknown");
+        assert_eq!(sanitize_family_name("nil"), "Unknown");
     }
 }

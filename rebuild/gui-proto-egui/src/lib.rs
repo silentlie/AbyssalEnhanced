@@ -61,30 +61,63 @@ fn render_frame_with_input(
     // production will bundle an open-license font — doc 02 resource discipline).
     // Named families let each visual direction (doc 05) choose serif/sans per widget.
     let mut fonts = egui::FontDefinitions::default();
-    for (name, path) in [
-        ("arial", "C:/Windows/Fonts/arial.ttf"),
-        ("georgia", "C:/Windows/Fonts/georgia.ttf"),
-        ("calibri", "C:/Windows/Fonts/calibri.ttf"),
+    let mut loaded: Vec<String> = Vec::new();
+    for (name, candidates) in [
+        (
+            "arial",
+            &[
+                "C:/Windows/Fonts/arial.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            ][..],
+        ),
+        (
+            "georgia",
+            &[
+                "C:/Windows/Fonts/georgia.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
+            ][..],
+        ),
+        (
+            "calibri",
+            &[
+                "C:/Windows/Fonts/calibri.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            ][..],
+        ),
     ] {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert(
-                name.to_owned(),
-                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-            );
+        for path in candidates {
+            if let Ok(bytes) = std::fs::read(path) {
+                fonts.font_data.insert(
+                    name.to_owned(),
+                    std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+                );
+                loaded.push(name.to_owned());
+                break;
+            }
         }
     }
-    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-        if let Some(list) = fonts.families.get_mut(&family) {
-            list.insert(0, "arial".to_owned());
+    if let Some(default_font) = loaded.first() {
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            if let Some(list) = fonts.families.get_mut(&family) {
+                list.insert(0, default_font.clone());
+            }
         }
+        // Named families must exist in the families fallback map, else glyphs miss.
+        for name in ["arial", "georgia", "calibri"] {
+            let entry = if loaded.iter().any(|l| l == name) {
+                name.to_owned()
+            } else {
+                default_font.clone()
+            };
+            fonts
+                .families
+                .insert(egui::FontFamily::Name(name.into()), vec![entry]);
+        }
+        ctx.set_fonts(fonts);
     }
-    // Named families must also exist in the families fallback map, else glyphs miss.
-    for name in ["arial", "georgia", "calibri"] {
-        fonts
-            .families
-            .insert(egui::FontFamily::Name(name.into()), vec![name.to_owned()]);
-    }
-    ctx.set_fonts(fonts);
     let mut renderer =
         egui_wgpu::Renderer::new(&device, rt_format, egui_wgpu::RendererOptions::default());
 

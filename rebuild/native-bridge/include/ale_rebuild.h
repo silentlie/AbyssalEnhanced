@@ -110,6 +110,47 @@ int ale_rebuild_write_pg3_png(const char *path_ptr,
                               float scale,
                               uint64_t *out_elapsed_us);
 
+/// Switch bridge state into live mode and clear any synthetic fixture rows.
+/// In live mode, synthetic records are NEVER substituted if the catalogue is empty.
+/// Returns 0 on success, 1 if uninitialised or guarded failure.
+int ale_rebuild_begin_live_catalog();
+
+/// Ingest one live `DT_MineralMaterial` row into the Rust domain model (`CatalogRecord`).
+/// Family names are sanitized via `sanitize_family_name` so raw `UObject:` pointers
+/// never reach the UI; empty display names fall back to `id`.
+/// Returns 0 on success, 1 if uninitialised, 3 on invalid/oversized payload.
+int ale_rebuild_push_live_mineral(const char *id_ptr,
+                                  uintptr_t id_len,
+                                  const char *name_ptr,
+                                  uintptr_t name_len,
+                                  const char *family_ptr,
+                                  uintptr_t family_len,
+                                  uint32_t rank,
+                                  uint8_t hidden,
+                                  int64_t value_minor,
+                                  uint8_t r,
+                                  uint8_t g,
+                                  uint8_t b);
+
+/// Render a mineral already ingested into `BridgeState.catalog` using its real domain
+/// RGB colour at the crown-facing angle (-0.82 rad). Returns 0 on success, -3 if the
+/// mineral id is absent (never fabricates a record), 3 on invalid path.
+///
+/// # Safety
+///
+/// If `out_elapsed_us` is non-null it must point to a valid `uint64_t`.
+int ale_rebuild_render_live_mineral_png(const char *id_ptr,
+                                        uintptr_t id_len,
+                                        const char *out_path_ptr,
+                                        uintptr_t out_path_len,
+                                        uint32_t width,
+                                        uint32_t height,
+                                        uint64_t *out_elapsed_us);
+
+/// Reset caches and owned-resource handles on map transition (#42 / FR-7).
+/// Returns 0 on success, 1 if uninitialised.
+int ale_rebuild_reset_for_world_change(uint32_t new_world_id);
+
 /// Test-only entry: proves a panic inside a guarded entry yields the error code and
 /// never unwinds into C++ (ABI panic-safety regression).
 int ale_rebuild_test_panic_guard();

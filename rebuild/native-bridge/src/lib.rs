@@ -11,7 +11,10 @@
 //! thread while game-thread work arrives on another; per-thread state would split the
 //! accounting. Tests serialize on a dedicated mutex instead.
 
-use rebuild_core::{fixtures, CatalogRecord, MAX_PAYLOAD_BYTES};
+use rebuild_core::{
+    catalog::{sanitize_family_name, Availability},
+    fixtures, CatalogRecord, MineralId, Money, MAX_PAYLOAD_BYTES,
+};
 use std::os::raw::{c_char, c_int};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Mutex, OnceLock};
@@ -36,6 +39,8 @@ struct BridgeState {
     map: String,
     ticks: u64,
     frames: u64,
+    /// When true, `catalog` holds real game-ingested records and NEVER falls back to fixtures.
+    live_mode: bool,
     catalog: Vec<CatalogRecord>,
     /// Owned-resource accounting: handles granted to the engine side.
     live: Vec<String>,
@@ -79,6 +84,7 @@ pub extern "C" fn ale_rebuild_init() -> c_int {
             map: String::new(),
             ticks: 0,
             frames: 0,
+            live_mode: false,
             catalog: fixtures::representative_catalogue(),
             live: Vec::new(),
         });
@@ -439,6 +445,176 @@ pub unsafe extern "C" fn ale_rebuild_write_pg3_png(
     })
 }
 
+/// Switch bridge state into live mode and clear any synthetic fixture rows.
+/// In live mode, synthetic records are NEVER substituted if the catalogue is empty.
+/// Returns 0 on success, 1 if uninitialised or guarded failure.
+#[no_mangle]
+pub extern "C" fn ale_rebuild_begin_live_catalog() -> c_int {
+    guarded!(|| {
+        match lock().as_mut() {
+            None => 1,
+            Some(st) => {
+                st.live_mode = true;
+                st.catalog.clear();
+                0
+            }
+        }
+    })
+}
+
+/// Ingest one live `DT_MineralMaterial` row into the Rust domain model (`CatalogRecord`).
+/// Family names are sanitized via `sanitize_family_name` so raw `UObject:` pointers
+/// never reach the UI; empty display names fall back to `id`.
+/// Returns 0 on success, 1 if uninitialised, 3 on invalid/oversized payload.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub extern "C" fn ale_rebuild_push_live_mineral(
+    id_ptr: *const c_char,
+    id_len: usize,
+    name_ptr: *const c_char,
+    name_len: usize,
+    family_ptr: *const c_char,
+    family_len: usize,
+    rank: u32,
+    hidden: u8,
+    value_minor: i64,
+    r: u8,
+    g: u8,
+    b: u8,
+) -> c_int {
+    guarded!(|| {
+        let id = match read_cstr(id_ptr, id_len) {
+            Ok(s) if !s.trim().is_empty() => s.trim().to_owned(),
+            _ => return 3,
+        };
+        let raw_name = if name_len == 0 || name_ptr.is_null() {
+            String::new()
+        } else {
+            match read_cstr(name_ptr, name_len) {
+                Ok(s) => s.trim().to_owned(),
+                Err(code) => return code,
+            }
+        };
+        let raw_family = if family_len == 0 || family_ptr.is_null() {
+            String::new()
+        } else {
+            match read_cstr(family_ptr, family_len) {
+                Ok(s) => s,
+                Err(code) => return code,
+            }
+        };
+        let display_name = if raw_name.is_empty() {
+            id.clone()
+        } else {
+            raw_name
+        };
+        let family = sanitize_family_name(&raw_family);
+        match lock().as_mut() {
+            None => 1,
+            Some(st) => {
+                if !st.live_mode {
+                    st.live_mode = true;
+                    st.catalog.clear();
+                }
+                st.catalog.push(CatalogRecord {
+                    id: MineralId(id),
+                    display_name,
+                    family,
+                    colour_rgb: (r, g, b),
+                    rank,
+                    value_minor: Money(value_minor),
+                    hidden: hidden != 0,
+                    // Honest default until supply-finder join confirms eligibility.
+                    availability: Availability::Unknown,
+                });
+                0
+            }
+        }
+    })
+}
+
+/// Render a mineral already ingested into `BridgeState.catalog` using its real domain
+/// RGB colour at the crown-facing angle (-0.82 rad). Returns 0 on success, -3 if the
+/// mineral id is absent (never fabricates a record), 3 on invalid path.
+///
+/// # Safety
+///
+/// If `out_elapsed_us` is non-null it must point to a valid `uint64_t`.
+#[no_mangle]
+pub unsafe extern "C" fn ale_rebuild_render_live_mineral_png(
+    id_ptr: *const c_char,
+    id_len: usize,
+    out_path_ptr: *const c_char,
+    out_path_len: usize,
+    width: u32,
+    height: u32,
+    out_elapsed_us: *mut u64,
+) -> c_int {
+    guarded!(|| {
+        if width == 0 || height == 0 {
+            return -1;
+        }
+        let id = match read_cstr(id_ptr, id_len) {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        let path = match read_cstr(out_path_ptr, out_path_len) {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        let rgb = match lock()
+            .as_ref()
+            .and_then(|st| st.catalog.iter().find(|r| r.id.0 == id))
+            .map(|r| r.colour_rgb)
+        {
+            Some(c) => c,
+            None => return -3,
+        };
+        let t0 = std::time::Instant::now();
+        let gem = gem_proto::geometry::round_brilliant();
+        let rgba = gem_proto::raster::render(
+            &gem,
+            gem_proto::raster::Camera {
+                azimuth_rad: 0.55,
+                elevation_rad: -0.82,
+                scale: 110.0,
+            },
+            width,
+            height,
+            [rgb.0, rgb.1, rgb.2],
+        );
+        let elapsed_us = t0.elapsed().as_micros() as u64;
+        if !out_elapsed_us.is_null() {
+            // SAFETY: caller guarantees `out_elapsed_us` is valid when non-null.
+            unsafe { *out_elapsed_us = elapsed_us };
+        }
+        match write_rgba_png(&path, width, height, rgba) {
+            Ok(()) => 0,
+            Err(code) => code,
+        }
+    })
+}
+
+/// Reset caches and owned-resource handles on map transition (#42 / FR-7).
+/// Returns 0 on success, 1 if uninitialised.
+#[no_mangle]
+pub extern "C" fn ale_rebuild_reset_for_world_change(new_world_id: u32) -> c_int {
+    guarded!(|| {
+        match lock().as_mut() {
+            None => 1,
+            Some(st) => {
+                st.world = new_world_id;
+                st.map.clear();
+                st.live.clear();
+                if st.live_mode {
+                    st.catalog.clear();
+                }
+                0
+            }
+        }
+    })
+}
+
 /// Test-only entry: proves a panic inside a guarded entry yields the error code and
 /// never unwinds into C++ (ABI panic-safety regression).
 #[no_mangle]
@@ -679,5 +855,116 @@ mod tests {
         assert_eq!(i2.dimensions(), (64, 64));
         assert_eq!(i3.dimensions(), (64, 64));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_catalog_ingestion_sanitizes_and_resets_cleanly() {
+        serialized!(|| {
+            assert_eq!(ale_rebuild_init(), 0);
+            assert_eq!(ale_rebuild_begin_live_catalog(), 0);
+            let mut st = AleRebuildStatus {
+                world_id: 0,
+                ticks: 0,
+                frames: 0,
+                catalog_count: 99,
+                live_count: 0,
+            };
+            unsafe { ale_rebuild_status(&mut st) };
+            // No synthetic fallback in live mode.
+            assert_eq!(st.catalog_count, 0);
+
+            let id1 = "BreathOfHuanyin";
+            let name1 = "Breath of Vasternity";
+            let fam1 = "Material_NobleCrystal.Material_NobleCrystal";
+            assert_eq!(
+                ale_rebuild_push_live_mineral(
+                    id1.as_ptr() as *const c_char,
+                    id1.len(),
+                    name1.as_ptr() as *const c_char,
+                    name1.len(),
+                    fam1.as_ptr() as *const c_char,
+                    fam1.len(),
+                    10,
+                    0,
+                    1300,
+                    153,
+                    196,
+                    132,
+                ),
+                0
+            );
+            let id2 = "FireCoral";
+            let fam2 = "UObject: 0000019B04579A78";
+            assert_eq!(
+                ale_rebuild_push_live_mineral(
+                    id2.as_ptr() as *const c_char,
+                    id2.len(),
+                    std::ptr::null(),
+                    0,
+                    fam2.as_ptr() as *const c_char,
+                    fam2.len(),
+                    5,
+                    0,
+                    100,
+                    85,
+                    0,
+                    2,
+                ),
+                0
+            );
+
+            let mut buf = vec![0i8; 4096];
+            let n = unsafe { ale_rebuild_catalog_json(buf.as_mut_ptr(), buf.len()) };
+            assert!(n > 0);
+            let json =
+                String::from_utf8(buf[..n as usize].iter().map(|&b| b as u8).collect()).unwrap();
+            assert!(json.contains("\"family\":\"NobleCrystal\""));
+            assert!(json.contains("\"family\":\"Unknown\""));
+            assert!(!json.contains("0000019B04579A78"), "raw pointer leaked");
+            assert!(json.contains("\"display_name\":\"FireCoral\""));
+
+            let dir = std::env::temp_dir().join(format!("ale_live_render_{}", std::process::id()));
+            let out = dir.join("breath.png");
+            let out_s = out.to_str().unwrap();
+            let mut us = 0u64;
+            assert_eq!(
+                unsafe {
+                    ale_rebuild_render_live_mineral_png(
+                        id1.as_ptr() as *const c_char,
+                        id1.len(),
+                        out_s.as_ptr() as *const c_char,
+                        out_s.len(),
+                        64,
+                        64,
+                        &mut us,
+                    )
+                },
+                0
+            );
+            assert!(out.exists());
+            let missing = "DoesNotExist";
+            assert_eq!(
+                unsafe {
+                    ale_rebuild_render_live_mineral_png(
+                        missing.as_ptr() as *const c_char,
+                        missing.len(),
+                        out_s.as_ptr() as *const c_char,
+                        out_s.len(),
+                        64,
+                        64,
+                        std::ptr::null_mut(),
+                    )
+                },
+                -3
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+
+            assert_eq!(ale_rebuild_reset_for_world_change(2), 0);
+            unsafe { ale_rebuild_status(&mut st) };
+            assert_eq!(st.world_id, 2);
+            assert_eq!(st.catalog_count, 0);
+            assert_eq!(st.live_count, 0);
+            assert_eq!(ale_rebuild_shutdown(), 0);
+        });
     }
 }
