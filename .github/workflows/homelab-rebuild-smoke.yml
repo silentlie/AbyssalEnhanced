@@ -131,6 +131,8 @@ jobs:
             [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
             [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
             [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
             [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
           }
           '@
@@ -273,18 +275,22 @@ jobs:
                   [M2WindowApi]::GetClientRect($hwnd, [ref]$rect) | Out-Null
                   $cw = [Math]::Max(1, $rect.Right - $rect.Left)
                   $ch = [Math]::Max(1, $rect.Bottom - $rect.Top)
-                  $cx = [int]($cw * 0.27)
-                  $cy = [int]($ch * 0.455)
-                  $lpCont = [IntPtr](($cy -shl 16) -bor ($cx -band 0xFFFF))
+                  $ptOrigin = New-Object M2WindowApi+POINT
+                  [M2WindowApi]::ClientToScreen($hwnd, [ref]$ptOrigin) | Out-Null
+                  $sx = $ptOrigin.X + [int]($cw * 0.27)
+                  $sy = $ptOrigin.Y + [int]($ch * 0.455)
                   [M2WindowApi]::ShowWindow($hwnd, 9) | Out-Null
                   [M2WindowApi]::SetForegroundWindow($hwnd) | Out-Null
                   Start-Sleep -Milliseconds 500
-                  [M2WindowApi]::PostMessageW($hwnd, 0x0200, [IntPtr]0, $lpCont) | Out-Null
-                  Start-Sleep -Milliseconds 150
-                  [M2WindowApi]::PostMessageW($hwnd, 0x0201, [IntPtr]1, $lpCont) | Out-Null
-                  Start-Sleep -Milliseconds 80
-                  [M2WindowApi]::PostMessageW($hwnd, 0x0202, [IntPtr]0, $lpCont) | Out-Null
-                  Write-Host "Clicked Continue on Map_Menu at ($cx, $cy) in ${cw}x${ch}."
+                  [M2WindowApi]::SetCursorPos($sx, $sy) | Out-Null
+                  Start-Sleep -Milliseconds 300
+                  [M2WindowApi]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+                  Start-Sleep -Milliseconds 120
+                  [M2WindowApi]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+                  Write-Host "Real OS click on Continue at screen ($sx, $sy) in client ${cw}x${ch}."
+                  Start-Sleep -Seconds 3
+                  Capture-GameClient -hwnd $hwnd -outPath (Join-Path $artifactDir 'shot-after-continue.png')
+                  Write-Host "Captured shot-after-continue.png"
                 }
                 if ($val -eq 'interactive_ready' -and !$inputSent) {
                   $inputSent = $true
