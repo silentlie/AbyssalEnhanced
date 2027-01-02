@@ -30,16 +30,21 @@ jobs:
           if (!(Test-Path -LiteralPath 'C:\dev\RE-UE4SS\CMakeLists.txt')) { throw "RE-UE4SS missing or unreadable by $env:USERNAME at C:\dev\RE-UE4SS" }
           if (!(Test-Path -LiteralPath 'C:\build-deps\mincore.lib')) { throw "mincore.lib missing or unreadable by $env:USERNAME at C:\build-deps\mincore.lib" }
 
-          # Locate cargo/rustup (installed for current user or Administrator).
+          # Use ci-runner's own cargo, or bootstrap a runner-local toolchain under C:\UnrealCI\Rust.
           if (!(Get-Command cargo -ErrorAction SilentlyContinue)) {
-            $adminCargo = 'C:\Users\Administrator\.cargo\bin'
-            if (Test-Path -LiteralPath (Join-Path $adminCargo 'cargo.exe')) {
-              $env:PATH = "$adminCargo;$env:PATH"
-              $env:CARGO_HOME = 'C:\Users\Administrator\.cargo'
-              $env:RUSTUP_HOME = 'C:\Users\Administrator\.rustup'
-            } else {
-              throw "cargo not found on PATH for $env:USERNAME"
+            $env:CARGO_HOME = 'C:\UnrealCI\Rust\cargo'
+            $env:RUSTUP_HOME = 'C:\UnrealCI\Rust\rustup'
+            $cargoBin = Join-Path $env:CARGO_HOME 'bin'
+            $cargoExe = Join-Path $cargoBin 'cargo.exe'
+            if (!(Test-Path -LiteralPath $cargoExe)) {
+              Write-Host "Bootstrapping Rust toolchain for $env:USERNAME in C:\UnrealCI\Rust..."
+              New-Item -ItemType Directory -Path $env:CARGO_HOME, $env:RUSTUP_HOME -Force | Out-Null
+              $rustupInit = Join-Path $env:TEMP 'rustup-init.exe'
+              Invoke-WebRequest -Uri 'https://win.rustup.rs/x86_64' -OutFile $rustupInit
+              & $rustupInit -y --default-toolchain stable --profile minimal --no-modify-path
+              if ($LASTEXITCODE -ne 0) { throw "rustup-init failed with exit code $LASTEXITCODE" }
             }
+            $env:PATH = "$cargoBin;$env:PATH"
           }
           if (!(Get-Command cmake -ErrorAction SilentlyContinue)) {
             $cmakeBin = 'C:\Program Files\CMake\bin'
