@@ -1655,11 +1655,11 @@ class Adapter : public RC::CppUserModBase {
             build_bgra_bmp(q_a.data(), 1280, 720, bmp);
             constexpr int kWarmup = 20;
             constexpr int kSamples = 200;
-            std::vector<uint64_t> s_bmp, s_imp, s_br, s_tot;
-            s_bmp.reserve(kSamples);
-            s_imp.reserve(kSamples);
-            s_br.reserve(kSamples);
-            s_tot.reserve(kSamples);
+            std::vector<uint64_t> samples_bmp, samples_imp, samples_br, samples_tot;
+            samples_bmp.reserve(kSamples);
+            samples_imp.reserve(kSamples);
+            samples_br.reserve(kSamples);
+            samples_tot.reserve(kSamples);
             struct BrushParams { UObject* Texture; bool bMatchSize; };
             for (int iter = 0; iter < kWarmup + kSamples; ++iter) {
                 const auto t0 = std::chrono::steady_clock::now();
@@ -1678,22 +1678,22 @@ class Adapter : public RC::CppUserModBase {
                 }
                 const auto t3 = std::chrono::steady_clock::now();
                 if (iter >= kWarmup) {
-                    s_bmp.push_back(static_cast<uint64_t>(
+                    samples_bmp.push_back(static_cast<uint64_t>(
                         std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count()));
-                    s_imp.push_back(static_cast<uint64_t>(
+                    samples_imp.push_back(static_cast<uint64_t>(
                         std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1).count()));
-                    s_br.push_back(static_cast<uint64_t>(
+                    samples_br.push_back(static_cast<uint64_t>(
                         std::chrono::duration_cast<std::chrono::microseconds>(t3 - t2).count()));
-                    s_tot.push_back(static_cast<uint64_t>(
+                    samples_tot.push_back(static_cast<uint64_t>(
                         std::chrono::duration_cast<std::chrono::microseconds>(t3 - t0).count()));
                 }
             }
-            metrics_.inmem_bmp_median_us = percentile_us(s_bmp, 0.50);
-            metrics_.inmem_import_median_us = percentile_us(s_imp, 0.50);
-            metrics_.inmem_brush_median_us = percentile_us(s_br, 0.50);
-            metrics_.inmem_warm_median_us = percentile_us(s_tot, 0.50);
-            metrics_.inmem_warm_p95_us = percentile_us(s_tot, 0.95);
-            metrics_.inmem_warm_p99_us = percentile_us(s_tot, 0.99);
+            metrics_.inmem_bmp_median_us = percentile_us(samples_bmp, 0.50);
+            metrics_.inmem_import_median_us = percentile_us(samples_imp, 0.50);
+            metrics_.inmem_brush_median_us = percentile_us(samples_br, 0.50);
+            metrics_.inmem_warm_median_us = percentile_us(samples_tot, 0.50);
+            metrics_.inmem_warm_p95_us = percentile_us(samples_tot, 0.95);
+            metrics_.inmem_warm_p99_us = percentile_us(samples_tot, 0.99);
             metrics_.inmem_bench_samples = kSamples;
         }
 
@@ -1709,8 +1709,8 @@ class Adapter : public RC::CppUserModBase {
                 const std::wstring wp = utf8_to_wide(kEguiPage0);
                 constexpr int kWarmup = 20;
                 constexpr int kSamples = 40;
-                std::vector<uint64_t> s_tot;
-                s_tot.reserve(kSamples);
+                std::vector<uint64_t> samples_tot;
+                samples_tot.reserve(kSamples);
                 for (int iter = 0; iter < kWarmup + kSamples; ++iter) {
                     const auto t0 = std::chrono::steady_clock::now();
                     FileImportParams fp{pc, FString(wp.c_str()), nullptr};
@@ -1721,13 +1721,13 @@ class Adapter : public RC::CppUserModBase {
                     }
                     const auto t1 = std::chrono::steady_clock::now();
                     if (iter >= kWarmup) {
-                        s_tot.push_back(static_cast<uint64_t>(
+                        samples_tot.push_back(static_cast<uint64_t>(
                             std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count()));
                     }
                 }
-                metrics_.file_warm_median_us = percentile_us(s_tot, 0.50);
-                metrics_.file_warm_p95_us = percentile_us(s_tot, 0.95);
-                metrics_.file_warm_p99_us = percentile_us(s_tot, 0.99);
+                metrics_.file_warm_median_us = percentile_us(samples_tot, 0.50);
+                metrics_.file_warm_p95_us = percentile_us(samples_tot, 0.95);
+                metrics_.file_warm_p99_us = percentile_us(samples_tot, 0.99);
                 metrics_.file_bench_samples = kSamples;
             }
         }
@@ -1738,12 +1738,12 @@ class Adapter : public RC::CppUserModBase {
             std::vector<uint8_t> bmp;
             constexpr int kWarmup = 5;
             constexpr int kSamples = 20;
-            std::vector<uint64_t> s_cpu, s_bmp, s_imp, s_br, s_tot;
-            s_cpu.reserve(kSamples);
-            s_bmp.reserve(kSamples);
-            s_imp.reserve(kSamples);
-            s_br.reserve(kSamples);
-            s_tot.reserve(kSamples);
+            std::vector<uint64_t> samples_cpu, samples_bmp, samples_imp, samples_br, samples_tot;
+            samples_cpu.reserve(kSamples);
+            samples_bmp.reserve(kSamples);
+            samples_imp.reserve(kSamples);
+            samples_br.reserve(kSamples);
+            samples_tot.reserve(kSamples);
             int misses_66ms = 0;
             ale_rebuild_ui_set_open(1);
             ale_rebuild_ui_set_dpi(1.0f);
@@ -1779,22 +1779,22 @@ class Adapter : public RC::CppUserModBase {
                         std::chrono::duration_cast<std::chrono::microseconds>(t4 - t3).count());
                     const uint64_t d_tot = static_cast<uint64_t>(
                         std::chrono::duration_cast<std::chrono::microseconds>(t4 - t0).count());
-                    s_cpu.push_back(d_cpu);
-                    s_bmp.push_back(d_bmp);
-                    s_imp.push_back(d_imp);
-                    s_br.push_back(d_br);
-                    s_tot.push_back(d_tot);
+                    samples_cpu.push_back(d_cpu);
+                    samples_bmp.push_back(d_bmp);
+                    samples_imp.push_back(d_imp);
+                    samples_br.push_back(d_br);
+                    samples_tot.push_back(d_tot);
                     if (d_tot > 66700u) ++misses_66ms;
                 }
             }
             ale_rebuild_ui_set_open(0);
-            metrics_.e2e_cpu_render_median_us = percentile_us(s_cpu, 0.50);
-            metrics_.e2e_bmp_median_us = percentile_us(s_bmp, 0.50);
-            metrics_.e2e_import_median_us = percentile_us(s_imp, 0.50);
-            metrics_.e2e_brush_median_us = percentile_us(s_br, 0.50);
-            metrics_.e2e_total_median_us = percentile_us(s_tot, 0.50);
-            metrics_.e2e_total_p95_us = percentile_us(s_tot, 0.95);
-            metrics_.e2e_total_p99_us = percentile_us(s_tot, 0.99);
+            metrics_.e2e_cpu_render_median_us = percentile_us(samples_cpu, 0.50);
+            metrics_.e2e_bmp_median_us = percentile_us(samples_bmp, 0.50);
+            metrics_.e2e_import_median_us = percentile_us(samples_imp, 0.50);
+            metrics_.e2e_brush_median_us = percentile_us(samples_br, 0.50);
+            metrics_.e2e_total_median_us = percentile_us(samples_tot, 0.50);
+            metrics_.e2e_total_p95_us = percentile_us(samples_tot, 0.95);
+            metrics_.e2e_total_p99_us = percentile_us(samples_tot, 0.99);
             metrics_.e2e_samples = kSamples;
             metrics_.e2e_misses_66ms = misses_66ms;
         }
