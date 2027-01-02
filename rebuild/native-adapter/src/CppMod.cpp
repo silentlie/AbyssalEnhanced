@@ -292,6 +292,21 @@ struct ResBenchStats {
     uint64_t map_copy_median_us = 0;
 };
 
+struct E2eResBench {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    int samples = 0;
+    uint64_t cpu_med_us = 0;
+    uint64_t bmp_med_us = 0;
+    uint64_t imp_med_us = 0;
+    uint64_t brush_med_us = 0;
+    uint64_t tot_med_us = 0;
+    uint64_t tot_p95_us = 0;
+    uint64_t tot_p99_us = 0;
+    int misses_33ms = 0;
+    int misses_66ms = 0;
+};
+
 static auto percentile_us(std::vector<uint64_t> v, double p) -> uint64_t {
     if (v.empty()) return 0;
     std::sort(v.begin(), v.end());
@@ -386,6 +401,18 @@ struct LiveMetrics {
     bool inmem_forced_fail_rejected = false;
     bool inmem_live_p0_presented = false;
     bool inmem_live_p1_presented = false;
+    int p0_rendered_page = -1;
+    int p1_rendered_page = -1;
+    uint64_t p0_presented_fid = 0;
+    uint64_t p1_presented_fid = 0;
+    E2eResBench e2e_720p{};
+    E2eResBench e2e_1080p{};
+    E2eResBench e2e_1440p{};
+    E2eResBench e2e_4k{};
+    int tex2d_count_before = 0;
+    int tex2d_count_after_bench = 0;
+    int tex2d_count_after_gc = 0;
+    bool gc_triggered = false;
     std::string api_krl_funcs;
     std::string api_tex2d_funcs;
     std::string api_texdyn_funcs;
@@ -813,6 +840,7 @@ class Adapter : public RC::CppUserModBase {
                     page0_rgba_.data(), 1280, 720, fid, world_gen_, false, false);
                 if (ok) {
                     metrics_.inmem_live_p0_presented = true;
+                    metrics_.p0_presented_fid = fid;
                     metrics_.active_present_backend = "inmem-bmp-importbuffer";
                     metrics_.brush_updated_p0 = true;
                 } else if (req == PresentBackendMode::Auto) {
@@ -841,6 +869,7 @@ class Adapter : public RC::CppUserModBase {
                     page1_rgba_.data(), 1280, 720, fid, world_gen_, true, false);
                 if (ok) {
                     metrics_.inmem_live_p1_presented = true;
+                    metrics_.p1_presented_fid = fid;
                     metrics_.brush_updated_p1 = true;
                 } else if (req == PresentBackendMode::Auto) {
                     present_texture_in_game(kEguiPage1, true);
@@ -1195,19 +1224,34 @@ class Adapter : public RC::CppUserModBase {
         // 1. Pure-CPU rasterizer cold/warm/multi-res + CJK Sources RGBA/PNG!
         ale_rebuild_ui_step_render_cpu_rgba(
             rgba_buf_.data(), kW, kH, rgba_buf_.size(), 1, &metrics_.t_cpu_cold);
-        page0_rgba_ = rgba_buf_;
+        // Step one settle frame so egui paints final Page 0 layout.
         ale_rebuild_ui_step_render_cpu_rgba(
             rgba_buf_.data(), kW, kH, rgba_buf_.size(), 1, &metrics_.t_cpu_warm);
+        page0_rgba_ = rgba_buf_;
+        {
+            AleUiState st0{};
+            if (ale_rebuild_ui_poll_state(&st0) == 0) metrics_.p0_rendered_page = st0.page;
+        }
         metrics_.cpu_bench_640 = bench_cpu_resolution(640, 360, 7);
         metrics_.cpu_bench_1280 = bench_cpu_resolution(1280, 720, 7);
         metrics_.cpu_bench_1920 = bench_cpu_resolution(1920, 1080, 5);
         ale_rebuild_ui_push_key(0x32u, 1, 0, 0, 0);  // switch to Sources page for CJK check
+        // Settle frame: egui processes VK_2 and commits app.page = Page::Sources.
         page1_rgba_.assign(static_cast<size_t>(kW) * kH * 4, 0);
         ale_rebuild_ui_step_render_cpu_rgba(
             page1_rgba_.data(), kW, kH, page1_rgba_.size(), 1, nullptr);
+        // Second frame: guaranteed rendered Page 1 pixels (Sources + CJK)!
+        ale_rebuild_ui_step_render_cpu_rgba(
+            page1_rgba_.data(), kW, kH, page1_rgba_.size(), 1, nullptr);
+        {
+            AleUiState st1{};
+            if (ale_rebuild_ui_poll_state(&st1) == 0) metrics_.p1_rendered_page = st1.page;
+        }
         ale_rebuild_ui_step_render_cpu_png(
             kEguiCpuP1, strlen(kEguiCpuP1), kW, kH, 1, nullptr);
         ale_rebuild_ui_push_key(0x31u, 1, 0, 0, 0);  // back to Catalogue
+        ale_rebuild_ui_step_render_cpu_rgba(
+            rgba_buf_.data(), kW, kH, rgba_buf_.size(), 1, nullptr);
 
         // 2. wgpu/WARP cold/warm/idle/PNG/multi-res for honest head-to-head comparison.
         ale_rebuild_ui_step_render_rgba(
@@ -1732,80 +1776,135 @@ class Adapter : public RC::CppUserModBase {
             }
         }
 
-        // Phase 5c: Matched end-to-end CPU render -> BMP -> ImportBufferAsTexture2D -> SetBrushFromTexture
+        // Priority 3 & 4: Count live transient Texture2D objects before, after E2E bench, and after GC!
+        auto count_transient_tex2d = []() -> int {
+            int n = 0;
+            UObjectGlobals::ForEachUObject([&](UObject* obj, int32, int32) -> LoopAction {
+                if (!obj || !obj->GetClassPrivate()) return LoopAction::Continue;
+                if (obj->GetClassPrivate()->GetName() == L"Texture2D") {
+                    if (UObject* outer = obj->GetOuterPrivate()) {
+                        const std::wstring on = outer->GetName();
+                        if (on.find(L"Transient") != std::wstring::npos) ++n;
+                    }
+                }
+                return LoopAction::Continue;
+            });
+            return n;
+        };
+        auto try_collect_garbage = []() -> bool {
+            UObject* ksl = UObjectGlobals::StaticFindObject<UObject*>(
+                nullptr, nullptr, STR("/Script/Engine.Default__KismetSystemLibrary"));
+            if (!ksl) return false;
+            UFunction* fn_gc = ksl->GetFunctionByNameInChain(L"CollectGarbage");
+            if (!fn_gc) return false;
+            ksl->ProcessEvent(fn_gc, nullptr);
+            return true;
+        };
+
+        // Phase 5c: Multi-resolution matched interactive E2E benchmarks
+        // (CPU render -> BMP -> ImportBufferAsTexture2D -> SetBrushFromTexture).
+        // Alternates selection every frame so unchanged-frame skip does NOT deflate timings.
         if (metrics_.inmem_frame_a_ok && fn_brush && hero_image_) {
-            std::vector<uint8_t> e2e_rgba(1280u * 720u * 4u, 0);
-            std::vector<uint8_t> bmp;
-            constexpr int kWarmup = 5;
-            constexpr int kSamples = 20;
-            std::vector<uint64_t> samples_cpu, samples_bmp, samples_imp, samples_br, samples_tot;
-            samples_cpu.reserve(kSamples);
-            samples_bmp.reserve(kSamples);
-            samples_imp.reserve(kSamples);
-            samples_br.reserve(kSamples);
-            samples_tot.reserve(kSamples);
-            int misses_66ms = 0;
-            ale_rebuild_ui_set_open(1);
-            ale_rebuild_ui_set_dpi(1.0f);
-            struct BrushParams { UObject* Texture; bool bMatchSize; };
-            for (int iter = 0; iter < kWarmup + kSamples; ++iter) {
-                const auto t0 = std::chrono::steady_clock::now();
-                AleEguiTimings ct{};
-                ale_rebuild_ui_step_render_cpu_rgba(
-                    e2e_rgba.data(), 1280, 720, e2e_rgba.size(), 1, &ct);
-                const auto t1 = std::chrono::steady_clock::now();
-                build_bgra_bmp(e2e_rgba.data(), 1280, 720, bmp);
-                const auto t2 = std::chrono::steady_clock::now();
-                ImportBufferParams p{
-                    pc,
-                    FScriptArrayPOD{bmp.data(), static_cast<int32>(bmp.size()),
-                                    static_cast<int32>(bmp.size())},
-                    nullptr};
-                krl->ProcessEvent(fn_import_buf, &p);
-                const auto t3 = std::chrono::steady_clock::now();
-                if (p.ReturnValue) {
-                    BrushParams bp{p.ReturnValue, false};
-                    hero_image_->ProcessEvent(fn_brush, &bp);
+            metrics_.tex2d_count_before = count_transient_tex2d();
+            auto run_e2e = [&](uint32_t w, uint32_t h, int warmup, int samples) -> E2eResBench {
+                E2eResBench out{};
+                out.width = w;
+                out.height = h;
+                out.samples = samples;
+                std::vector<uint8_t> e2e_rgba(static_cast<size_t>(w) * h * 4u, 0);
+                std::vector<uint8_t> bmp;
+                std::vector<uint64_t> scpu, sbmp, simp, sbr, stot;
+                scpu.reserve(samples);
+                sbmp.reserve(samples);
+                simp.reserve(samples);
+                sbr.reserve(samples);
+                stot.reserve(samples);
+                int misses33 = 0;
+                int misses66 = 0;
+                ale_rebuild_ui_set_open(1);
+                ale_rebuild_ui_set_dpi(1.0f);
+                struct BrushParams { UObject* Texture; bool bMatchSize; };
+                for (int iter = 0; iter < warmup + samples; ++iter) {
+                    // Alternate VK_DOWN / VK_UP so every frame is a real interactive redraw.
+                    ale_rebuild_ui_push_key((iter & 1) ? 0x26u : 0x28u, 1, 0, 0, 0);
+                    const auto t0 = std::chrono::steady_clock::now();
+                    AleEguiTimings ct{};
+                    ale_rebuild_ui_step_render_cpu_rgba(
+                        e2e_rgba.data(), w, h, e2e_rgba.size(), 1, &ct);
+                    const auto t1 = std::chrono::steady_clock::now();
+                    build_bgra_bmp(e2e_rgba.data(), w, h, bmp);
+                    const auto t2 = std::chrono::steady_clock::now();
+                    ImportBufferParams p{
+                        pc,
+                        FScriptArrayPOD{bmp.data(), static_cast<int32>(bmp.size()),
+                                        static_cast<int32>(bmp.size())},
+                        nullptr};
+                    krl->ProcessEvent(fn_import_buf, &p);
+                    const auto t3 = std::chrono::steady_clock::now();
+                    if (p.ReturnValue) {
+                        BrushParams bp{p.ReturnValue, false};
+                        hero_image_->ProcessEvent(fn_brush, &bp);
+                    }
+                    const auto t4 = std::chrono::steady_clock::now();
+                    if (iter >= warmup) {
+                        const uint64_t d_cpu = static_cast<uint64_t>(
+                            std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+                        const uint64_t d_bmp = static_cast<uint64_t>(
+                            std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1).count());
+                        const uint64_t d_imp = static_cast<uint64_t>(
+                            std::chrono::duration_cast<std::chrono::microseconds>(t3 - t2).count());
+                        const uint64_t d_br = static_cast<uint64_t>(
+                            std::chrono::duration_cast<std::chrono::microseconds>(t4 - t3).count());
+                        const uint64_t d_tot = static_cast<uint64_t>(
+                            std::chrono::duration_cast<std::chrono::microseconds>(t4 - t0).count());
+                        scpu.push_back(d_cpu);
+                        sbmp.push_back(d_bmp);
+                        simp.push_back(d_imp);
+                        sbr.push_back(d_br);
+                        stot.push_back(d_tot);
+                        if (d_tot > 33333u) ++misses33;
+                        if (d_tot > 66700u) ++misses66;
+                    }
                 }
-                const auto t4 = std::chrono::steady_clock::now();
-                if (iter >= kWarmup) {
-                    const uint64_t d_cpu = static_cast<uint64_t>(
-                        std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
-                    const uint64_t d_bmp = static_cast<uint64_t>(
-                        std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1).count());
-                    const uint64_t d_imp = static_cast<uint64_t>(
-                        std::chrono::duration_cast<std::chrono::microseconds>(t3 - t2).count());
-                    const uint64_t d_br = static_cast<uint64_t>(
-                        std::chrono::duration_cast<std::chrono::microseconds>(t4 - t3).count());
-                    const uint64_t d_tot = static_cast<uint64_t>(
-                        std::chrono::duration_cast<std::chrono::microseconds>(t4 - t0).count());
-                    samples_cpu.push_back(d_cpu);
-                    samples_bmp.push_back(d_bmp);
-                    samples_imp.push_back(d_imp);
-                    samples_br.push_back(d_br);
-                    samples_tot.push_back(d_tot);
-                    if (d_tot > 66700u) ++misses_66ms;
-                }
-            }
-            ale_rebuild_ui_set_open(0);
-            metrics_.e2e_cpu_render_median_us = percentile_us(samples_cpu, 0.50);
-            metrics_.e2e_bmp_median_us = percentile_us(samples_bmp, 0.50);
-            metrics_.e2e_import_median_us = percentile_us(samples_imp, 0.50);
-            metrics_.e2e_brush_median_us = percentile_us(samples_br, 0.50);
-            metrics_.e2e_total_median_us = percentile_us(samples_tot, 0.50);
-            metrics_.e2e_total_p95_us = percentile_us(samples_tot, 0.95);
-            metrics_.e2e_total_p99_us = percentile_us(samples_tot, 0.99);
-            metrics_.e2e_samples = kSamples;
-            metrics_.e2e_misses_66ms = misses_66ms;
+                ale_rebuild_ui_set_open(0);
+                out.cpu_med_us = percentile_us(scpu, 0.50);
+                out.bmp_med_us = percentile_us(sbmp, 0.50);
+                out.imp_med_us = percentile_us(simp, 0.50);
+                out.brush_med_us = percentile_us(sbr, 0.50);
+                out.tot_med_us = percentile_us(stot, 0.50);
+                out.tot_p95_us = percentile_us(stot, 0.95);
+                out.tot_p99_us = percentile_us(stot, 0.99);
+                out.misses_33ms = misses33;
+                out.misses_66ms = misses66;
+                return out;
+            };
+
+            metrics_.e2e_720p = run_e2e(1280, 720, 20, 200);
+            metrics_.e2e_1080p = run_e2e(1920, 1080, 10, 50);
+            metrics_.e2e_1440p = run_e2e(2560, 1440, 5, 20);
+            metrics_.e2e_4k = run_e2e(3840, 2160, 3, 10);
+
+            metrics_.e2e_cpu_render_median_us = metrics_.e2e_720p.cpu_med_us;
+            metrics_.e2e_bmp_median_us = metrics_.e2e_720p.bmp_med_us;
+            metrics_.e2e_import_median_us = metrics_.e2e_720p.imp_med_us;
+            metrics_.e2e_brush_median_us = metrics_.e2e_720p.brush_med_us;
+            metrics_.e2e_total_median_us = metrics_.e2e_720p.tot_med_us;
+            metrics_.e2e_total_p95_us = metrics_.e2e_720p.tot_p95_us;
+            metrics_.e2e_total_p99_us = metrics_.e2e_720p.tot_p99_us;
+            metrics_.e2e_samples = metrics_.e2e_720p.samples;
+            metrics_.e2e_misses_66ms = metrics_.e2e_720p.misses_66ms;
+
+            metrics_.tex2d_count_after_bench = count_transient_tex2d();
+            metrics_.gc_triggered = try_collect_garbage();
+            metrics_.tex2d_count_after_gc = count_transient_tex2d();
         }
 
         Output::send<LogLevel::Warning>(
-            STR("[AleRebuild]: BENCH 1280x720 inmem_med={}us (bmp={}us imp={}us br={}us, n={}) vs file_med={}us (n={}) | e2e_med={}us misses66={}/{}\n"),
-            metrics_.inmem_warm_median_us, metrics_.inmem_bmp_median_us,
-            metrics_.inmem_import_median_us, metrics_.inmem_brush_median_us,
-            metrics_.inmem_bench_samples, metrics_.file_warm_median_us,
-            metrics_.file_bench_samples, metrics_.e2e_total_median_us,
-            metrics_.e2e_misses_66ms, metrics_.e2e_samples);
+            STR("[AleRebuild]: E2E 720p={}us 1080p={}us 1440p={}us 4k={}us | tex2d_transient before={} after={} after_gc={} (gc={})\n"),
+            metrics_.e2e_720p.tot_med_us, metrics_.e2e_1080p.tot_med_us,
+            metrics_.e2e_1440p.tot_med_us, metrics_.e2e_4k.tot_med_us,
+            metrics_.tex2d_count_before, metrics_.tex2d_count_after_bench,
+            metrics_.tex2d_count_after_gc, metrics_.gc_triggered ? 1 : 0);
     }
 
     auto present_texture_in_game(const char* png_path, bool second) -> void {
@@ -1986,6 +2085,54 @@ class Adapter : public RC::CppUserModBase {
             << "  \"inmemForcedFailRejected\": " << (metrics_.inmem_forced_fail_rejected ? "true" : "false") << ",\n"
             << "  \"inmemLiveP0Presented\": " << (metrics_.inmem_live_p0_presented ? "true" : "false") << ",\n"
             << "  \"inmemLiveP1Presented\": " << (metrics_.inmem_live_p1_presented ? "true" : "false") << ",\n"
+            << "  \"p0RenderedPage\": " << metrics_.p0_rendered_page << ",\n"
+            << "  \"p1RenderedPage\": " << metrics_.p1_rendered_page << ",\n"
+            << "  \"p0PresentedFid\": " << metrics_.p0_presented_fid << ",\n"
+            << "  \"p1PresentedFid\": " << metrics_.p1_presented_fid << ",\n"
+            << "  \"tex2dCountBefore\": " << metrics_.tex2d_count_before << ",\n"
+            << "  \"tex2dCountAfterBench\": " << metrics_.tex2d_count_after_bench << ",\n"
+            << "  \"tex2dCountAfterGc\": " << metrics_.tex2d_count_after_gc << ",\n"
+            << "  \"gcTriggered\": " << (metrics_.gc_triggered ? "true" : "false") << ",\n"
+            << "  \"e2e720p\": {\"samples\": " << metrics_.e2e_720p.samples
+            << ", \"cpuMedUs\": " << metrics_.e2e_720p.cpu_med_us
+            << ", \"bmpMedUs\": " << metrics_.e2e_720p.bmp_med_us
+            << ", \"impMedUs\": " << metrics_.e2e_720p.imp_med_us
+            << ", \"brushMedUs\": " << metrics_.e2e_720p.brush_med_us
+            << ", \"totMedUs\": " << metrics_.e2e_720p.tot_med_us
+            << ", \"totP95Us\": " << metrics_.e2e_720p.tot_p95_us
+            << ", \"totP99Us\": " << metrics_.e2e_720p.tot_p99_us
+            << ", \"misses33ms\": " << metrics_.e2e_720p.misses_33ms
+            << ", \"misses66ms\": " << metrics_.e2e_720p.misses_66ms << "},\n"
+            << "  \"e2e1080p\": {\"samples\": " << metrics_.e2e_1080p.samples
+            << ", \"cpuMedUs\": " << metrics_.e2e_1080p.cpu_med_us
+            << ", \"bmpMedUs\": " << metrics_.e2e_1080p.bmp_med_us
+            << ", \"impMedUs\": " << metrics_.e2e_1080p.imp_med_us
+            << ", \"brushMedUs\": " << metrics_.e2e_1080p.brush_med_us
+            << ", \"totMedUs\": " << metrics_.e2e_1080p.tot_med_us
+            << ", \"totP95Us\": " << metrics_.e2e_1080p.tot_p95_us
+            << ", \"totP99Us\": " << metrics_.e2e_1080p.tot_p99_us
+            << ", \"misses33ms\": " << metrics_.e2e_1080p.misses_33ms
+            << ", \"misses66ms\": " << metrics_.e2e_1080p.misses_66ms << "},\n"
+            << "  \"e2e1440p\": {\"samples\": " << metrics_.e2e_1440p.samples
+            << ", \"cpuMedUs\": " << metrics_.e2e_1440p.cpu_med_us
+            << ", \"bmpMedUs\": " << metrics_.e2e_1440p.bmp_med_us
+            << ", \"impMedUs\": " << metrics_.e2e_1440p.imp_med_us
+            << ", \"brushMedUs\": " << metrics_.e2e_1440p.brush_med_us
+            << ", \"totMedUs\": " << metrics_.e2e_1440p.tot_med_us
+            << ", \"totP95Us\": " << metrics_.e2e_1440p.tot_p95_us
+            << ", \"totP99Us\": " << metrics_.e2e_1440p.tot_p99_us
+            << ", \"misses33ms\": " << metrics_.e2e_1440p.misses_33ms
+            << ", \"misses66ms\": " << metrics_.e2e_1440p.misses_66ms << "},\n"
+            << "  \"e2e4k\": {\"samples\": " << metrics_.e2e_4k.samples
+            << ", \"cpuMedUs\": " << metrics_.e2e_4k.cpu_med_us
+            << ", \"bmpMedUs\": " << metrics_.e2e_4k.bmp_med_us
+            << ", \"impMedUs\": " << metrics_.e2e_4k.imp_med_us
+            << ", \"brushMedUs\": " << metrics_.e2e_4k.brush_med_us
+            << ", \"totMedUs\": " << metrics_.e2e_4k.tot_med_us
+            << ", \"totP95Us\": " << metrics_.e2e_4k.tot_p95_us
+            << ", \"totP99Us\": " << metrics_.e2e_4k.tot_p99_us
+            << ", \"misses33ms\": " << metrics_.e2e_4k.misses_33ms
+            << ", \"misses66ms\": " << metrics_.e2e_4k.misses_66ms << "},\n"
             << "  \"inmemError\": \"" << json_escape(metrics_.inmem_error) << "\",\n"
             << "  \"apiKrlFuncs\": \"" << json_escape(metrics_.api_krl_funcs) << "\",\n"
             << "  \"apiTex2DFuncs\": \"" << json_escape(metrics_.api_tex2d_funcs) << "\",\n"
