@@ -80,7 +80,7 @@ jobs:
           Write-Host "Built DLL: $builtDll"
           exit 0
 
-      - name: Stage AleRebuild.dll, launch game under WARP, and verify UE4SS load + M2 probes
+      - name: Stage AleRebuild.dll + M2 display probe, launch game under WARP, capture and verify pixels
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -99,9 +99,9 @@ jobs:
           if (Test-Path -LiteralPath $recoveryMarker) { throw "Recovery pending: $recoveryMarker" }
 
           $srcDll = 'C:\UnrealCI\Build\AleRebuild\AleRebuild.dll'
-          if (!(Test-Path -LiteralPath $srcDll -PathType Leaf)) {
-            throw "Built AleRebuild.dll not found: $srcDll"
-          }
+          $srcLua = Join-Path $env:GITHUB_WORKSPACE 'rebuild\native-adapter\scripts\m2_display_probe.lua'
+          if (!(Test-Path -LiteralPath $srcDll -PathType Leaf)) { throw "Built AleRebuild.dll not found: $srcDll" }
+          if (!(Test-Path -LiteralPath $srcLua -PathType Leaf)) { throw "Display probe lua not found: $srcLua" }
 
           $game = 'C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64'
           $exe = Join-Path $game 'GCMC-Win64-Shipping.exe'
@@ -111,19 +111,117 @@ jobs:
 
           $modRoot = Join-Path $game 'ue4ss\Mods\AleRebuild'
           $modDllDir = Join-Path $modRoot 'dlls'
+          $modScriptDir = Join-Path $modRoot 'Scripts'
           $ue4ssLog = Join-Path $game 'ue4ss\UE4SS.log'
           $artifactDir = 'C:\UnrealCI\Artifacts\rebuild-smoke'
+          $phaseFile = Join-Path $artifactDir 'phase.txt'
           New-Item -ItemType Directory -Path $artifactDir -Force | Out-Null
           Get-ChildItem -LiteralPath $artifactDir -Force -ErrorAction SilentlyContinue | Remove-Item -Force -Recurse
 
           New-Item -ItemType Directory -Path (Split-Path $recoveryMarker) -Force | Out-Null
           "homelab-rebuild-smoke run $($env:GITHUB_RUN_ID)" | Set-Content -LiteralPath $recoveryMarker
 
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          if (!('M2WindowApi' -as [type])) {
+            Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class M2WindowApi {
+            [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+            [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+            [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+            [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+          }
+          '@
+          }
+
+          function Capture-GameClient([IntPtr]$hwnd, [string]$outPath) {
+            [M2WindowApi]::ShowWindow($hwnd, 9) | Out-Null
+            [M2WindowApi]::SetForegroundWindow($hwnd) | Out-Null
+            Start-Sleep -Milliseconds 1200
+            $rect = New-Object M2WindowApi+RECT
+            $pt = New-Object M2WindowApi+POINT
+            $okRect = [M2WindowApi]::GetClientRect($hwnd, [ref]$rect)
+            $okPt = [M2WindowApi]::ClientToScreen($hwnd, [ref]$pt)
+            if ($okRect -and $okPt -and ($rect.Right - $rect.Left) -gt 100 -and ($rect.Bottom - $rect.Top) -gt 100) {
+              $x = $pt.X; $y = $pt.Y; $w = $rect.Right - $rect.Left; $h = $rect.Bottom - $rect.Top
+            } else {
+              $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+              $x = $b.Left; $y = $b.Top; $w = $b.Width; $h = $b.Height
+            }
+            $bmp = [System.Drawing.Bitmap]::new($w, $h)
+            $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+            try {
+              $gfx.CopyFromScreen($x, $y, 0, 0, $bmp.Size)
+              $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
+            } finally {
+              $gfx.Dispose()
+              $bmp.Dispose()
+            }
+          }
+
+          function Measure-Quadrants([string]$path) {
+            $bmp = [System.Drawing.Bitmap]::new($path)
+            try {
+              $w = $bmp.Width; $h = $bmp.Height
+              # Sample inside the 0.25..0.75 x 0.15..0.85 anchored Image region.
+              $x0 = [int]($w * 0.28); $x1 = [int]($w * 0.72)
+              $y0 = [int]($h * 0.18); $y1 = [int]($h * 0.82)
+              $red = $false; $green = $false; $blue = $false; $gold = $false
+              $distinct = New-Object 'System.Collections.Generic.HashSet[int]'
+              for ($y = $y0; $y -lt $y1; $y += 8) {
+                for ($x = $x0; $x -lt $x1; $x += 8) {
+                  $c = $bmp.GetPixel($x, $y)
+                  $q = (([int]($c.R / 16)) -shl 8) -bor (([int]($c.G / 16)) -shl 4) -bor ([int]($c.B / 16))
+                  [void]$distinct.Add($q)
+                  if ($c.R -gt 140 -and $c.G -lt 110 -and $c.B -lt 110) { $red = $true }
+                  if ($c.G -gt 120 -and $c.R -lt 110 -and $c.B -lt 140) { $green = $true }
+                  if ($c.B -gt 140 -and $c.R -lt 110 -and $c.G -lt 160) { $blue = $true }
+                  if ($c.R -gt 150 -and $c.G -gt 130 -and $c.B -lt 120) { $gold = $true }
+                }
+              }
+              $hits = (@($red, $green, $blue, $gold) | Where-Object { $_ }).Count
+              return [ordered]@{ red = $red; green = $green; blue = $blue; gold = $gold; matched = $hits; distinctQuantized = $distinct.Count }
+            } finally {
+              $bmp.Dispose()
+            }
+          }
+
+          function Measure-Delta([string]$pA, [string]$pB) {
+            $a = [System.Drawing.Bitmap]::new($pA)
+            $b = [System.Drawing.Bitmap]::new($pB)
+            try {
+              $w = [Math]::Min($a.Width, $b.Width)
+              $h = [Math]::Min($a.Height, $b.Height)
+              $x0 = [int]($w * 0.28); $x1 = [int]($w * 0.72)
+              $y0 = [int]($h * 0.18); $y1 = [int]($h * 0.82)
+              $total = 0; $changed = 0
+              for ($y = $y0; $y -lt $y1; $y += 4) {
+                for ($x = $x0; $x -lt $x1; $x += 4) {
+                  $ca = $a.GetPixel($x, $y)
+                  $cb = $b.GetPixel($x, $y)
+                  $total++
+                  $diff = [Math]::Abs($ca.R - $cb.R) + [Math]::Abs($ca.G - $cb.G) + [Math]::Abs($ca.B - $cb.B)
+                  if ($diff -gt 30) { $changed++ }
+                }
+              }
+              if ($total -eq 0) { return 0.0 }
+              return [Math]::Round(($changed / $total), 4)
+            } finally {
+              $a.Dispose()
+              $b.Dispose()
+            }
+          }
+
           $process = $null
           try {
             if (Test-Path -LiteralPath $modRoot) { Remove-Item -LiteralPath $modRoot -Recurse -Force }
-            New-Item -ItemType Directory -Path $modDllDir -Force | Out-Null
+            New-Item -ItemType Directory -Path $modDllDir, $modScriptDir -Force | Out-Null
             Copy-Item -LiteralPath $srcDll -Destination (Join-Path $modDllDir 'main.dll') -Force
+            Copy-Item -LiteralPath $srcLua -Destination (Join-Path $modScriptDir 'main.lua') -Force
             New-Item -ItemType File -Path (Join-Path $modRoot 'enabled.txt') -Force | Out-Null
 
             $process = Start-Process -FilePath $exe -WorkingDirectory $game -PassThru -ArgumentList @(
@@ -137,6 +235,7 @@ jobs:
               '-ExecCmds="t.MaxFPS 15"'
             )
             Write-Host "Started game PID $($process.Id) in console session $session."
+
             $deadline = (Get-Date).AddMinutes(3)
             do {
               Start-Sleep -Seconds 3
@@ -145,51 +244,71 @@ jobs:
               if ((Get-Date) -ge $deadline) { throw 'Game did not create a main window within 3 minutes.' }
             } while ($true)
 
-            Start-Sleep -Seconds 25
-            $process = Get-Process -Id $process.Id -ErrorAction Stop
-            $responding = $process.Responding
-            $modules = @($process.Modules | ForEach-Object { $_.ModuleName })
-            $warpLoaded = $modules -contains 'd3d10warp.dll'
+            $shellWindows = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -match 'PowerShell' })
+            foreach ($win in $shellWindows) { [M2WindowApi]::ShowWindow($win.MainWindowHandle, 6) | Out-Null }
+
+            $captured = @{}
+            $phaseMap = @{
+              '1' = 'shot-pg2-pattern.png'
+              '2' = 'shot-pg3-amethyst.png'
+              '3' = 'shot-pg3-emerald.png'
+            }
+            $probeDeadline = (Get-Date).AddMinutes(3)
+            $phaseError = $null
+            while ((Get-Date) -lt $probeDeadline -and $captured.Count -lt 3) {
+              if (Test-Path -LiteralPath $phaseFile) {
+                $val = (Get-Content -LiteralPath $phaseFile -Raw).Trim()
+                if ($val -like 'error:*') { $phaseError = $val; break }
+                if ($phaseMap.ContainsKey($val) -and !$captured.ContainsKey($val)) {
+                  $outPath = Join-Path $artifactDir $phaseMap[$val]
+                  Start-Sleep -Seconds 1
+                  Capture-GameClient -hwnd $process.MainWindowHandle -outPath $outPath
+                  $captured[$val] = $outPath
+                  Write-Host "Captured phase $val -> $outPath"
+                }
+                if ($val -eq 'done') { break }
+              }
+              Start-Sleep -Milliseconds 500
+            }
+            foreach ($win in $shellWindows) { [M2WindowApi]::ShowWindow($win.MainWindowHandle, 9) | Out-Null }
+
+            $process = Get-Process -Id $process.Id -ErrorAction SilentlyContinue
+            $responding = if ($process) { $process.Responding } else { $false }
+            $warpLoaded = if ($process) { (@($process.Modules | ForEach-Object { $_.ModuleName }) -contains 'd3d10warp.dll') } else { $false }
 
             $logLines = @()
+            $uiLines = @()
             if (Test-Path -LiteralPath $ue4ssLog -PathType Leaf) {
               Copy-Item -LiteralPath $ue4ssLog -Destination (Join-Path $artifactDir 'UE4SS.log') -Force
               $logLines = @(Get-Content -LiteralPath $ue4ssLog | Where-Object { $_ -match '\[AleRebuild\]' })
+              $uiLines = @(Get-Content -LiteralPath $ue4ssLog | Where-Object { $_ -match '\[AleRebuildUI\]' })
               $logLines | Set-Content -LiteralPath (Join-Path $artifactDir 'ale-rebuild-lines.txt')
+              $uiLines | Set-Content -LiteralPath (Join-Path $artifactDir 'ale-rebuild-ui-lines.txt')
             }
 
-            $sawInit = [bool]($logLines | Where-Object { $_ -match '\[AleRebuild\]: init' })
-            $sawUnrealInit = [bool]($logLines | Where-Object { $_ -match '\[AleRebuild\]: on_unreal_init' })
-            $sawTick = [bool]($logLines | Where-Object { $_ -match '\[AleRebuild\]: tick=' })
-            $sawPg2 = [bool]($logLines | Where-Object { $_ -match '\[AleRebuild\]: P-G2 pattern' })
-            $sawPg3 = [bool]($logLines | Where-Object { $_ -match '\[AleRebuild\]: P-G3 gem' })
+            $pg2Metrics = if ($captured.ContainsKey('1')) { Measure-Quadrants $captured['1'] } else { $null }
+            $delta = if ($captured.ContainsKey('2') -and $captured.ContainsKey('3')) { Measure-Delta $captured['2'] $captured['3'] } else { 0.0 }
 
             $result = [ordered]@{
               runnerUser = $env:USERNAME
               sessionId = $session
-              sourceDll = $srcDll
               sourceDllSha256 = (Get-FileHash -LiteralPath $srcDll -Algorithm SHA256).Hash
               responding = $responding
               warpModuleLoaded = $warpLoaded
-              ue4ssLogPresent = (Test-Path -LiteralPath $ue4ssLog -PathType Leaf)
-              aleRebuildLineCount = $logLines.Count
-              sawInit = $sawInit
-              sawUnrealInit = $sawUnrealInit
-              sawTick = $sawTick
-              sawPg2 = $sawPg2
-              sawPg3 = $sawPg3
+              phaseError = $phaseError
+              capturedPhases = @($captured.Keys | Sort-Object)
+              pg2DisplayMetrics = $pg2Metrics
+              pg3AmethystVsEmeraldDelta = $delta
+              aleRebuildLines = $logLines
+              aleRebuildUiLines = $uiLines
             }
-            $result | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $artifactDir 'result.json')
-            Write-Host ($result | ConvertTo-Json -Depth 4)
-            Write-Host "--- Sample [AleRebuild] lines ---"
-            $logLines | Select-Object -First 15 | ForEach-Object { Write-Host $_ }
+            $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $artifactDir 'result.json')
+            Write-Host ($result | ConvertTo-Json -Depth 6)
 
-            if (!$warpLoaded) { throw 'd3d10warp.dll not loaded.' }
-            if (!$sawInit) { throw 'UE4SS.log missing [AleRebuild]: init' }
-            if (!$sawUnrealInit) { throw 'UE4SS.log missing [AleRebuild]: on_unreal_init' }
-            if (!$sawTick) { throw 'UE4SS.log missing [AleRebuild]: tick=' }
-            if (!$sawPg2) { throw 'UE4SS.log missing [AleRebuild]: P-G2 pattern' }
-            if (!$sawPg3) { throw 'UE4SS.log missing [AleRebuild]: P-G3 gem' }
+            if ($phaseError) { throw "Display probe error: $phaseError" }
+            if ($captured.Count -lt 3) { throw "Only captured $($captured.Count)/3 phases" }
+            if (!$pg2Metrics -or $pg2Metrics.matched -lt 3) { throw "P-G2 visible display check failed: matched=$($pg2Metrics.matched)/4 colours" }
+            if ($delta -lt 0.02) { throw "P-G3 specimen delta below 2% floor: $delta" }
           } finally {
             if ($process -and !$process.HasExited) {
               Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue

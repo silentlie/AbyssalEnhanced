@@ -12,6 +12,7 @@
 // only on runners that have the toolchain.
 
 #include <cstdint>
+#include <string>
 #include <unordered_set>
 #include <vector>
 
@@ -97,6 +98,24 @@ class Adapter : public RC::CppUserModBase {
                 STR("[AleRebuild]: P-G3 gem {}x{} bytes={} distinct_colors={} cpu_us={}\n"),
                 c.w, c.h, bytes, bytes > 0 ? count_distinct_rgba(buf) : 0, elapsed_us);
         }
+
+        // Write real Rust-generated PNGs for game-thread UTexture2D import & visible display.
+        const char* p_pg2 = "C:\\UnrealCI\\Artifacts\\rebuild-smoke\\pg2_pattern.png";
+        const char* p_ame = "C:\\UnrealCI\\Artifacts\\rebuild-smoke\\pg3_amethyst.png";
+        const char* p_eme = "C:\\UnrealCI\\Artifacts\\rebuild-smoke\\pg3_emerald.png";
+        const int rc_pg2 = ale_rebuild_write_pg2_png(
+            p_pg2, std::char_traits<char>::length(p_pg2), 256, 256);
+        uint64_t us_ame = 0;
+        const int rc_ame = ale_rebuild_write_pg3_png(
+            p_ame, std::char_traits<char>::length(p_ame), 256, 256,
+            154, 86, 188, 0.6f, 0.9f, 110.0f, &us_ame);
+        uint64_t us_eme = 0;
+        const int rc_eme = ale_rebuild_write_pg3_png(
+            p_eme, std::char_traits<char>::length(p_eme), 256, 256,
+            22, 163, 74, 0.6f, 0.9f, 110.0f, &us_eme);
+        Output::send<LogLevel::Warning>(
+            STR("[AleRebuild]: M2 pngs pg2_rc={} amethyst_rc={} (us={}) emerald_rc={} (us={})\n"),
+            rc_pg2, rc_ame, us_ame, rc_eme, us_eme);
     }
 
     unsigned long long frames_ = 0;

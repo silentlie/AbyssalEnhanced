@@ -84,6 +84,32 @@ int ale_rebuild_pg3_render_gem(uint8_t *out_rgba,
                                float scale,
                                uint64_t *out_elapsed_us);
 
+/// Write the P-G2 4-quadrant opaque calibration PNG to `path`.
+/// Returns 0 on success, negative on error, 3 on invalid/oversized path.
+int ale_rebuild_write_pg2_png(const char *path_ptr,
+                              uintptr_t path_len,
+                              uint32_t width,
+                              uint32_t height);
+
+/// Render the `gem-proto` 57-facet round-brilliant gem and save it as an RGBA8 PNG.
+/// Writes CPU render duration (µs) to `out_elapsed_us` when non-null.
+/// Returns 0 on success, negative on error, 3 on invalid/oversized path.
+///
+/// # Safety
+///
+/// If `out_elapsed_us` is non-null it must point to a valid `uint64_t`.
+int ale_rebuild_write_pg3_png(const char *path_ptr,
+                              uintptr_t path_len,
+                              uint32_t width,
+                              uint32_t height,
+                              uint8_t r,
+                              uint8_t g,
+                              uint8_t b,
+                              float azimuth_rad,
+                              float elevation_rad,
+                              float scale,
+                              uint64_t *out_elapsed_us);
+
 /// Test-only entry: proves a panic inside a guarded entry yields the error code and
 /// never unwinds into C++ (ABI panic-safety regression).
 int ale_rebuild_test_panic_guard();

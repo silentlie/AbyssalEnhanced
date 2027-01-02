@@ -1107,6 +1107,7 @@ name = "native-bridge"
 version = "0.1.0"
 dependencies = [
  "gem-proto",
+ "image",
  "rebuild-core",
  "serde_json",
 ]

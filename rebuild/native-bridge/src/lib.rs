@@ -337,6 +337,108 @@ pub unsafe extern "C" fn ale_rebuild_pg3_render_gem(
     })
 }
 
+fn write_rgba_png(path: &str, width: u32, height: u32, rgba: Vec<u8>) -> Result<(), c_int> {
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let img = image::RgbaImage::from_raw(width, height, rgba).ok_or(-1)?;
+    img.save(path).map_err(|_| -2)
+}
+
+/// Write the P-G2 4-quadrant opaque calibration PNG to `path`.
+/// Returns 0 on success, negative on error, 3 on invalid/oversized path.
+#[no_mangle]
+pub extern "C" fn ale_rebuild_write_pg2_png(
+    path_ptr: *const c_char,
+    path_len: usize,
+    width: u32,
+    height: u32,
+) -> c_int {
+    guarded!(|| {
+        if width == 0 || height == 0 {
+            return -1;
+        }
+        let path = match read_cstr(path_ptr, path_len) {
+            Ok(p) => p,
+            Err(code) => return code,
+        };
+        let hw = width / 2;
+        let hh = height / 2;
+        let mut buf = vec![0u8; (width as usize) * (height as usize) * 4];
+        for y in 0..height {
+            for x in 0..width {
+                let colour: [u8; 4] = match (x < hw, y < hh) {
+                    (true, true) => [220, 48, 48, 255],
+                    (false, true) => [42, 180, 96, 255],
+                    (true, false) => [48, 118, 224, 255],
+                    (false, false) => [224, 184, 68, 255],
+                };
+                let idx = ((y * width + x) * 4) as usize;
+                buf[idx..idx + 4].copy_from_slice(&colour);
+            }
+        }
+        match write_rgba_png(&path, width, height, buf) {
+            Ok(()) => 0,
+            Err(code) => code,
+        }
+    })
+}
+
+/// Render the `gem-proto` 57-facet round-brilliant gem and save it as an RGBA8 PNG.
+/// Writes CPU render duration (µs) to `out_elapsed_us` when non-null.
+/// Returns 0 on success, negative on error, 3 on invalid/oversized path.
+///
+/// # Safety
+///
+/// If `out_elapsed_us` is non-null it must point to a valid `uint64_t`.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn ale_rebuild_write_pg3_png(
+    path_ptr: *const c_char,
+    path_len: usize,
+    width: u32,
+    height: u32,
+    r: u8,
+    g: u8,
+    b: u8,
+    azimuth_rad: f32,
+    elevation_rad: f32,
+    scale: f32,
+    out_elapsed_us: *mut u64,
+) -> c_int {
+    guarded!(|| {
+        if width == 0 || height == 0 {
+            return -1;
+        }
+        let path = match read_cstr(path_ptr, path_len) {
+            Ok(p) => p,
+            Err(code) => return code,
+        };
+        let t0 = std::time::Instant::now();
+        let gem = gem_proto::geometry::round_brilliant();
+        let rgba = gem_proto::raster::render(
+            &gem,
+            gem_proto::raster::Camera {
+                azimuth_rad,
+                elevation_rad,
+                scale,
+            },
+            width,
+            height,
+            [r, g, b],
+        );
+        let elapsed_us = t0.elapsed().as_micros() as u64;
+        if !out_elapsed_us.is_null() {
+            // SAFETY: caller guarantees `out_elapsed_us` is valid when non-null.
+            unsafe { *out_elapsed_us = elapsed_us };
+        }
+        match write_rgba_png(&path, width, height, rgba) {
+            Ok(()) => 0,
+            Err(code) => code,
+        }
+    })
+}
+
 /// Test-only entry: proves a panic inside a guarded entry yields the error code and
 /// never unwinds into C++ (ABI panic-safety regression).
 #[no_mangle]
@@ -539,5 +641,43 @@ mod tests {
             },
             -1
         );
+    }
+
+    #[test]
+    fn write_pg2_and_pg3_pngs_round_trip() {
+        let dir = std::env::temp_dir().join(format!("ale_m2_png_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p2 = dir.join("pg2.png");
+        let p3 = dir.join("pg3.png");
+        let s2 = p2.to_str().unwrap();
+        let s3 = p3.to_str().unwrap();
+        assert_eq!(
+            ale_rebuild_write_pg2_png(s2.as_ptr() as *const c_char, s2.len(), 64, 64),
+            0
+        );
+        let mut us = 0u64;
+        assert_eq!(
+            unsafe {
+                ale_rebuild_write_pg3_png(
+                    s3.as_ptr() as *const c_char,
+                    s3.len(),
+                    64,
+                    64,
+                    154,
+                    86,
+                    188,
+                    0.6,
+                    0.9,
+                    26.0,
+                    &mut us,
+                )
+            },
+            0
+        );
+        let i2 = image::open(&p2).unwrap().to_rgba8();
+        let i3 = image::open(&p3).unwrap().to_rgba8();
+        assert_eq!(i2.dimensions(), (64, 64));
+        assert_eq!(i3.dimensions(), (64, 64));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
