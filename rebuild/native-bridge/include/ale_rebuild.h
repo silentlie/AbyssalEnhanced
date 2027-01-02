@@ -55,6 +55,35 @@ int ale_rebuild_status(AleRebuildStatus *out);
 /// adapter's job; this boundary only refuses what the registry cannot support.
 int ale_rebuild_request_resource(const char *role_ptr, uintptr_t len);
 
+/// P-G2 calibration pattern (doc 08 §8): writes a 4-quadrant RGBA8 test pattern
+/// (Red, Green, Blue, Gold; alpha=255) into `out_rgba`. Returns bytes written, or -1
+/// on invalid/undersized buffer.
+///
+/// # Safety
+///
+/// `out_rgba` must point to at least `cap` writable bytes.
+int ale_rebuild_pg2_test_pattern(uint8_t *out_rgba, uint32_t width, uint32_t height, uintptr_t cap);
+
+/// P-G3 procedural gem render (doc 08 §8): renders the `gem-proto` 57-facet
+/// round-brilliant solid as RGBA8 into `out_rgba` and writes CPU render duration (µs)
+/// to `out_elapsed_us` when non-null. Returns bytes written, or -1 on invalid buffer.
+///
+/// # Safety
+///
+/// `out_rgba` must point to at least `cap` writable bytes; if `out_elapsed_us` is
+/// non-null it must point to a valid `uint64_t`.
+int ale_rebuild_pg3_render_gem(uint8_t *out_rgba,
+                               uint32_t width,
+                               uint32_t height,
+                               uintptr_t cap,
+                               uint8_t r,
+                               uint8_t g,
+                               uint8_t b,
+                               float azimuth_rad,
+                               float elevation_rad,
+                               float scale,
+                               uint64_t *out_elapsed_us);
+
 /// Test-only entry: proves a panic inside a guarded entry yields the error code and
 /// never unwinds into C++ (ABI panic-safety regression).
 int ale_rebuild_test_panic_guard();

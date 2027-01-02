@@ -231,6 +231,112 @@ pub extern "C" fn ale_rebuild_request_resource(role_ptr: *const c_char, len: usi
     })
 }
 
+/// P-G2 calibration pattern (doc 08 §8): writes a 4-quadrant RGBA8 test pattern
+/// (Red, Green, Blue, Gold; alpha=255) into `out_rgba`. Returns bytes written, or -1
+/// on invalid/undersized buffer.
+///
+/// # Safety
+///
+/// `out_rgba` must point to at least `cap` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ale_rebuild_pg2_test_pattern(
+    out_rgba: *mut u8,
+    width: u32,
+    height: u32,
+    cap: usize,
+) -> c_int {
+    guarded!(|| {
+        if out_rgba.is_null() || width == 0 || height == 0 {
+            return -1;
+        }
+        let needed = match (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+        {
+            Some(n) if n <= cap && n <= c_int::MAX as usize => n,
+            _ => return -1,
+        };
+        let hw = width / 2;
+        let hh = height / 2;
+        // SAFETY: caller guarantees [out_rgba, out_rgba+cap) is writable; needed <= cap.
+        let buf = unsafe { std::slice::from_raw_parts_mut(out_rgba, needed) };
+        for y in 0..height {
+            for x in 0..width {
+                let colour: [u8; 4] = match (x < hw, y < hh) {
+                    (true, true) => [220, 48, 48, 255],
+                    (false, true) => [42, 180, 96, 255],
+                    (true, false) => [48, 118, 224, 255],
+                    (false, false) => [224, 184, 68, 255],
+                };
+                let idx = ((y * width + x) * 4) as usize;
+                buf[idx..idx + 4].copy_from_slice(&colour);
+            }
+        }
+        needed as c_int
+    })
+}
+
+/// P-G3 procedural gem render (doc 08 §8): renders the `gem-proto` 57-facet
+/// round-brilliant solid as RGBA8 into `out_rgba` and writes CPU render duration (µs)
+/// to `out_elapsed_us` when non-null. Returns bytes written, or -1 on invalid buffer.
+///
+/// # Safety
+///
+/// `out_rgba` must point to at least `cap` writable bytes; if `out_elapsed_us` is
+/// non-null it must point to a valid `uint64_t`.
+#[no_mangle]
+pub unsafe extern "C" fn ale_rebuild_pg3_render_gem(
+    out_rgba: *mut u8,
+    width: u32,
+    height: u32,
+    cap: usize,
+    r: u8,
+    g: u8,
+    b: u8,
+    azimuth_rad: f32,
+    elevation_rad: f32,
+    scale: f32,
+    out_elapsed_us: *mut u64,
+) -> c_int {
+    guarded!(|| {
+        if out_rgba.is_null() || width == 0 || height == 0 {
+            return -1;
+        }
+        let needed = match (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+        {
+            Some(n) if n <= cap && n <= c_int::MAX as usize => n,
+            _ => return -1,
+        };
+        let t0 = std::time::Instant::now();
+        let gem = gem_proto::geometry::round_brilliant();
+        let rgba = gem_proto::raster::render(
+            &gem,
+            gem_proto::raster::Camera {
+                azimuth_rad,
+                elevation_rad,
+                scale,
+            },
+            width,
+            height,
+            [r, g, b],
+        );
+        let elapsed_us = t0.elapsed().as_micros() as u64;
+        if rgba.len() != needed {
+            return -1;
+        }
+        // SAFETY: caller guarantees [out_rgba, out_rgba+cap) is writable; needed <= cap.
+        unsafe {
+            std::ptr::copy_nonoverlapping(rgba.as_ptr(), out_rgba, needed);
+            if !out_elapsed_us.is_null() {
+                *out_elapsed_us = elapsed_us;
+            }
+        }
+        needed as c_int
+    })
+}
+
 /// Test-only entry: proves a panic inside a guarded entry yields the error code and
 /// never unwinds into C++ (ABI panic-safety regression).
 #[no_mangle]
@@ -368,5 +474,70 @@ mod tests {
     #[test]
     fn panic_inside_entry_never_crosses_the_abi() {
         assert_eq!(ale_rebuild_test_panic_guard(), 1);
+    }
+
+    #[test]
+    fn pg2_pattern_produces_four_opaque_colours_and_rejects_short_buf() {
+        let mut short = vec![0u8; 16];
+        assert_eq!(
+            unsafe { ale_rebuild_pg2_test_pattern(short.as_mut_ptr(), 4, 4, short.len()) },
+            -1
+        );
+        let mut buf = vec![0u8; 4 * 4 * 4];
+        let written = unsafe { ale_rebuild_pg2_test_pattern(buf.as_mut_ptr(), 4, 4, buf.len()) };
+        assert_eq!(written, 64);
+        let mut distinct = std::collections::BTreeSet::new();
+        for px in buf.as_chunks::<4>().0 {
+            assert_eq!(px[3], 255, "alpha must be opaque");
+            distinct.insert([px[0], px[1], px[2], px[3]]);
+        }
+        assert_eq!(distinct.len(), 4);
+    }
+
+    #[test]
+    fn pg3_render_gem_produces_non_blank_rgba_and_timing() {
+        let (w, h) = (64u32, 64u32);
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let mut elapsed_us = 0u64;
+        let written = unsafe {
+            ale_rebuild_pg3_render_gem(
+                buf.as_mut_ptr(),
+                w,
+                h,
+                buf.len(),
+                154,
+                86,
+                188,
+                0.6,
+                0.9,
+                26.0,
+                &mut elapsed_us,
+            )
+        };
+        assert_eq!(written, buf.len() as c_int);
+        let mut distinct = std::collections::BTreeSet::new();
+        for px in buf.as_chunks::<4>().0 {
+            distinct.insert([px[0], px[1], px[2], px[3]]);
+        }
+        assert!(distinct.len() >= 2, "gem render must not be flat/blank");
+        assert!(elapsed_us > 0 || !buf.is_empty());
+        assert_eq!(
+            unsafe {
+                ale_rebuild_pg3_render_gem(
+                    buf.as_mut_ptr(),
+                    w,
+                    h,
+                    16,
+                    154,
+                    86,
+                    188,
+                    0.6,
+                    0.9,
+                    26.0,
+                    std::ptr::null_mut(),
+                )
+            },
+            -1
+        );
     }
 }

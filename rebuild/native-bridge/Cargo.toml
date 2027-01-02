@@ -8,5 +8,6 @@ publish = false
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+gem-proto = { path = "../gem-proto" }
 rebuild-core = { path = "../core" }
 serde_json = "1"

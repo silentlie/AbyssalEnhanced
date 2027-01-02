@@ -11,6 +11,10 @@
 // neither exists on the dev host, so this unit is BUILD-BLOCKED locally and validated
 // only on runners that have the toolchain.
 
+#include <cstdint>
+#include <unordered_set>
+#include <vector>
+
 #include <DynamicOutput/Output.hpp>
 #include <Mod/CppUserModBase.hpp>
 
@@ -22,10 +26,10 @@ class Adapter : public RC::CppUserModBase {
    public:
     Adapter() {
         ModName = STR("AleRebuild");
-        ModVersion = STR("0.1");
+        ModVersion = STR("0.2");
         ModAuthors = STR("AbyssalEnhanced");
         ModDescription =
-            STR("Rust rebuild vertical slice: C ABI bridge to the egui catalogue core.");
+            STR("Rust rebuild vertical slice: C ABI bridge + M2 P-G2/P-G3 probes.");
         Output::send<LogLevel::Warning>(STR("[AleRebuild]: init\n"));
         ale_rebuild_init();
     }
@@ -34,6 +38,7 @@ class Adapter : public RC::CppUserModBase {
 
     auto on_unreal_init() -> void override {
         Output::send<LogLevel::Warning>(STR("[AleRebuild]: on_unreal_init\n"));
+        run_pg2_and_pg3_probes();
     }
 
     auto on_update() -> void override {
@@ -51,6 +56,49 @@ class Adapter : public RC::CppUserModBase {
     }
 
    private:
+    static auto count_distinct_rgba(const std::vector<uint8_t>& buf) -> size_t {
+        std::unordered_set<uint32_t> seen;
+        for (size_t i = 0; i + 3 < buf.size(); i += 4) {
+            const uint32_t px = static_cast<uint32_t>(buf[i]) |
+                                (static_cast<uint32_t>(buf[i + 1]) << 8) |
+                                (static_cast<uint32_t>(buf[i + 2]) << 16) |
+                                (static_cast<uint32_t>(buf[i + 3]) << 24);
+            seen.insert(px);
+        }
+        return seen.size();
+    }
+
+    static auto run_pg2_and_pg3_probes() -> void {
+        // P-G2 calibration buffer: proves >= 2 distinct opaque colours cross the ABI.
+        // GPU upload to a mod-owned UTextureRenderTarget2D must happen on the game thread.
+        constexpr uint32_t kPg2Size = 64;
+        std::vector<uint8_t> pg2(kPg2Size * kPg2Size * 4, 0);
+        const int pg2_bytes = ale_rebuild_pg2_test_pattern(
+            pg2.data(), kPg2Size, kPg2Size, pg2.size());
+        Output::send<LogLevel::Warning>(
+            STR("[AleRebuild]: P-G2 pattern bytes={} distinct_colors={} rt_upload=pending_game_thread\n"),
+            pg2_bytes,
+            pg2_bytes > 0 ? count_distinct_rgba(pg2) : 0);
+
+        // P-G3 CPU raster timing at 256x256 and 640x480 (Amethyst tint 154,86,188).
+        struct Case {
+            uint32_t w;
+            uint32_t h;
+            float scale;
+        };
+        const Case cases[] = {{256, 256, 110.0f}, {640, 480, 180.0f}};
+        for (const auto& c : cases) {
+            std::vector<uint8_t> buf(static_cast<size_t>(c.w) * c.h * 4, 0);
+            uint64_t elapsed_us = 0;
+            const int bytes = ale_rebuild_pg3_render_gem(
+                buf.data(), c.w, c.h, buf.size(),
+                154, 86, 188, 0.6f, 0.9f, c.scale, &elapsed_us);
+            Output::send<LogLevel::Warning>(
+                STR("[AleRebuild]: P-G3 gem {}x{} bytes={} distinct_colors={} cpu_us={}\n"),
+                c.w, c.h, bytes, bytes > 0 ? count_distinct_rgba(buf) : 0, elapsed_us);
+        }
+    }
+
     unsigned long long frames_ = 0;
 };
 
