@@ -14,9 +14,19 @@ pub mod app;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FrameTimings {
     pub layout_tessellate_us: u64,
-    pub gpu_render_us: u64,
-    pub readback_us: u64,
+    pub upload_submit_us: u64,
+    pub gpu_wait_us: u64,
+    pub map_copy_us: u64,
     pub total_us: u64,
+}
+
+/// Summary of the selected `wgpu` adapter so WARP and physical GPU results stay separate.
+#[derive(Clone, Debug, Default)]
+pub struct AdapterReport {
+    pub name: String,
+    pub backend: String,
+    pub device_type: String,
+    pub is_software: bool,
 }
 
 /// Summary of loaded fonts (CJK fallback is stored once in an `Arc`, zero duplication).
@@ -64,6 +74,7 @@ pub struct OffscreenRenderer {
     readback: Option<wgpu::Buffer>,
     row_len: u64,
     font_report: FontLoadReport,
+    adapter_report: AdapterReport,
 }
 
 impl OffscreenRenderer {
@@ -78,6 +89,16 @@ impl OffscreenRenderer {
             apply_limit_buckets: false,
         }))
         .map_err(|e| format!("no wgpu adapter: {e}"))?;
+        let info = adapter.get_info();
+        let adapter_report = AdapterReport {
+            name: info.name.clone(),
+            backend: format!("{:?}", info.backend),
+            device_type: format!("{:?}", info.device_type),
+            is_software: matches!(info.device_type, wgpu::DeviceType::Cpu)
+                || info.name.to_ascii_lowercase().contains("basic render")
+                || info.name.to_ascii_lowercase().contains("warp")
+                || info.name.to_ascii_lowercase().contains("llvmpipe"),
+        };
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("ale-egui-device"),
             required_features: wgpu::Features::empty(),
@@ -104,11 +125,16 @@ impl OffscreenRenderer {
             readback: None,
             row_len: 0,
             font_report,
+            adapter_report,
         })
     }
 
     pub fn font_report(&self) -> &FontLoadReport {
         &self.font_report
+    }
+
+    pub fn adapter_report(&self) -> &AdapterReport {
+        &self.adapter_report
     }
 
     pub fn set_pixels_per_point(&mut self, ppp: f32) {
@@ -286,9 +312,9 @@ impl OffscreenRenderer {
             },
         );
         self.queue.submit([encoder.finish()]);
-        let gpu_render_us = t_gpu.elapsed().as_micros() as u64;
+        let upload_submit_us = t_gpu.elapsed().as_micros() as u64;
 
-        let t_rb = std::time::Instant::now();
+        let t_wait = std::time::Instant::now();
         let (tx, rx) = std::sync::mpsc::channel();
         readback
             .slice(..)
@@ -304,6 +330,9 @@ impl OffscreenRenderer {
         rx.recv()
             .map_err(|e| format!("readback map channel failed: {e}"))?
             .map_err(|e| format!("readback map failed: {e}"))?;
+        let gpu_wait_us = t_wait.elapsed().as_micros() as u64;
+
+        let t_copy = std::time::Instant::now();
         let unpadded = width as usize * 4;
         let pixels = {
             let mapped = readback
@@ -319,7 +348,7 @@ impl OffscreenRenderer {
             out
         };
         readback.unmap();
-        let readback_us = t_rb.elapsed().as_micros() as u64;
+        let map_copy_us = t_copy.elapsed().as_micros() as u64;
         for id in free_ids {
             self.renderer.free_texture(&id);
         }
@@ -327,8 +356,9 @@ impl OffscreenRenderer {
             pixels,
             FrameTimings {
                 layout_tessellate_us,
-                gpu_render_us,
-                readback_us,
+                upload_submit_us,
+                gpu_wait_us,
+                map_copy_us,
                 total_us: t_total.elapsed().as_micros() as u64,
             },
         ))

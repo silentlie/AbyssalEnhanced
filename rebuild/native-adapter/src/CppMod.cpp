@@ -203,6 +203,24 @@ static auto write_phase(const std::string& s) -> void {
     }
 }
 
+struct ResBenchStats {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint64_t median_us = 0;
+    uint64_t p95_us = 0;
+    uint64_t p99_us = 0;
+    uint64_t gpu_wait_median_us = 0;
+    uint64_t map_copy_median_us = 0;
+};
+
+static auto percentile_us(std::vector<uint64_t> v, double p) -> uint64_t {
+    if (v.empty()) return 0;
+    std::sort(v.begin(), v.end());
+    const double idx = p * static_cast<double>(v.size() - 1);
+    const size_t i = static_cast<size_t>(std::lround(idx));
+    return v[std::min(i, v.size() - 1)];
+}
+
 struct LiveMetrics {
     int minerals_read = 0;
     int minerals_errors = 0;
@@ -216,16 +234,21 @@ struct LiveMetrics {
     int inventory_items_read = 0;
     int inventory_total_qty = 0;
     bool inventory_found = false;
+    bool char_subsystem_found = false;
     bool quest_subsystem_found = false;
     bool widget_mounted = false;
     bool brush_updated_p0 = false;
     bool brush_updated_p1 = false;
     bool transient_tex_class_found = false;
     // Stage-by-stage profiling (µs)
+    bool is_software_adapter = true;
     AleEguiTimings t_cold_rgba{};
     AleEguiTimings t_warm_rgba{};
     AleEguiTimings t_idle_rgba{};
     AleEguiTimings t_warm_png{};
+    ResBenchStats bench_640{};
+    ResBenchStats bench_1280{};
+    ResBenchStats bench_1920{};
     uint64_t gt_import_tex_us = 0;
     uint64_t gt_set_brush_us = 0;
     uint64_t egui_cold_us = 0;
@@ -234,7 +257,7 @@ struct LiveMetrics {
     uint64_t egui_warm_p2_us = 0;
     uint64_t egui_warm_p3_us = 0;
     uint64_t egui_warm_sel1_us = 0;
-    // Interactive Win32 input verification
+    // Interactive Win32 input & cursor restoration verification
     bool wndproc_installed = false;
     int wndproc_f8_toggles = 0;
     int wndproc_keys_forwarded = 0;
@@ -243,9 +266,14 @@ struct LiveMetrics {
     int wndproc_wheel_forwarded = 0;
     int wndproc_dpi_events = 0;
     int wndproc_size_events = 0;
+    int wndproc_focus_loss_events = 0;
     bool wndproc_escape_seen = false;
     bool cursor_shown = false;
     bool cursor_restored = false;
+    int cursor_show_count = 0;
+    int cursor_restore_count = 0;
+    int focus_loss_restores = 0;
+    int world_reset_restores = 0;
     int ui_page_after_input = -1;
     int ui_sel_after_input = -1;
     uint32_t ui_search_len_after_input = 0;
@@ -361,6 +389,16 @@ class Adapter : public RC::CppUserModBase {
             ++metrics_.wndproc_size_events;
             return false;
         }
+        if (msg == WM_KILLFOCUS || (msg == WM_ACTIVATE && LOWORD(wp) == WA_INACTIVE)) {
+            ++metrics_.wndproc_focus_loss_events;
+            if (ui_open_.exchange(false)) {
+                ale_rebuild_ui_set_open(0);
+                ReleaseCapture();
+                ++metrics_.focus_loss_restores;
+                interactive_dirty_.store(true);
+            }
+            return false;
+        }
         const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
@@ -371,6 +409,7 @@ class Adapter : public RC::CppUserModBase {
                 const bool next = !ui_open_.load();
                 ui_open_.store(next);
                 ale_rebuild_ui_set_open(next ? 1 : 0);
+                if (!next) ReleaseCapture();
                 ++metrics_.wndproc_f8_toggles;
                 interactive_dirty_.store(true);
                 return true;
@@ -382,11 +421,13 @@ class Adapter : public RC::CppUserModBase {
         switch (msg) {
             case WM_KEYDOWN:
             case WM_SYSKEYDOWN:
-                if (wp == VK_ESCAPE) {
-                    metrics_.wndproc_escape_seen = true;
-                }
                 ale_rebuild_ui_push_key(static_cast<uint32_t>(wp), 1, ctrl, shift, alt);
                 ++metrics_.wndproc_keys_forwarded;
+                if (wp == VK_ESCAPE) {
+                    metrics_.wndproc_escape_seen = true;
+                    ui_open_.store(false);
+                    ReleaseCapture();
+                }
                 interactive_dirty_.store(true);
                 return true;
             case WM_KEYUP:
@@ -492,9 +533,12 @@ class Adapter : public RC::CppUserModBase {
                 saved_show_cursor_ = *p_cur;
                 *p_cur = true;
                 metrics_.cursor_shown = true;
+                ++metrics_.cursor_show_count;
             } else {
                 *p_cur = saved_show_cursor_;
+                ReleaseCapture();
                 metrics_.cursor_restored = true;
+                ++metrics_.cursor_restore_count;
             }
         }
     }
@@ -570,12 +614,14 @@ class Adapter : public RC::CppUserModBase {
             present_texture_in_game(kEguiPage1, true);
             write_phase("interactive_ready");
             stage_.store(4);
-            gt_wait_until_ = gt_ticks_ + 450;  // allow real Win32 PostMessageW sequence
+            gt_wait_until_ = gt_ticks_ + 600;  // allow full Win32 PostMessageW sequence
             return;
         }
         if (stage == 4) {
             sync_cursor_with_ui();
-            if (gt_ticks_ >= gt_wait_until_ || metrics_.wndproc_escape_seen) {
+            const bool done_input =
+                metrics_.wndproc_escape_seen && metrics_.cursor_restore_count >= 1;
+            if (gt_ticks_ >= gt_wait_until_ || done_input) {
                 // Capture final interactive state snapshot after real Win32 input.
                 AleUiState st{};
                 if (ale_rebuild_ui_poll_state(&st) == 0) {
@@ -686,8 +732,8 @@ class Adapter : public RC::CppUserModBase {
             } else if (cls_name == L"BP_QuestSubsystem_C") {
                 metrics_.quest_subsystem_found = true;
                 read_commissions(obj);
-            } else if (cls_name.find(L"Character") != std::wstring::npos &&
-                       !metrics_.inventory_found) {
+            } else if (cls_name == L"BP_CharacterSubsystem_C") {
+                metrics_.char_subsystem_found = true;
                 if (obj->GetPropertyByNameInChain(L"Items")) {
                     read_inventory_items(obj);
                 }
@@ -814,6 +860,36 @@ class Adapter : public RC::CppUserModBase {
         }
     }
 
+    auto bench_resolution(uint32_t w, uint32_t h, int samples) -> ResBenchStats {
+        ResBenchStats stats{};
+        stats.width = w;
+        stats.height = h;
+        std::vector<uint8_t> buf(static_cast<size_t>(w) * h * 4, 0);
+        // 1 warmup frame per resolution to allocate target/staging buffers once.
+        AleEguiTimings warm{};
+        ale_rebuild_ui_step_render_rgba(buf.data(), w, h, buf.size(), 1, &warm);
+        std::vector<uint64_t> totals;
+        std::vector<uint64_t> waits;
+        std::vector<uint64_t> copies;
+        totals.reserve(static_cast<size_t>(samples));
+        waits.reserve(static_cast<size_t>(samples));
+        copies.reserve(static_cast<size_t>(samples));
+        for (int i = 0; i < samples; ++i) {
+            AleEguiTimings t{};
+            if (ale_rebuild_ui_step_render_rgba(buf.data(), w, h, buf.size(), 1, &t) > 0) {
+                totals.push_back(t.total_us);
+                waits.push_back(t.gpu_wait_us);
+                copies.push_back(t.map_copy_us);
+            }
+        }
+        stats.median_us = percentile_us(totals, 0.50);
+        stats.p95_us = percentile_us(totals, 0.95);
+        stats.p99_us = percentile_us(totals, 0.99);
+        stats.gpu_wait_median_us = percentile_us(waits, 0.50);
+        stats.map_copy_median_us = percentile_us(copies, 0.50);
+        return stats;
+    }
+
     auto render_all_live_egui_and_profile() -> void {
         // Stage-by-stage profiling of persistent LiveUiSession (cold, warm RGBA, idle skip, warm PNG).
         constexpr uint32_t kW = 1280;
@@ -828,6 +904,7 @@ class Adapter : public RC::CppUserModBase {
         ale_rebuild_ui_step_render_rgba(
             rgba_buf_.data(), kW, kH, rgba_buf_.size(), 1, &metrics_.t_cold_rgba);
         metrics_.egui_cold_us = metrics_.t_cold_rgba.total_us;
+        metrics_.is_software_adapter = (metrics_.t_cold_rgba.is_software_adapter != 0);
 
         // 4 more warm-up frames to settle WARP shader/buffer caches.
         for (int w = 0; w < 4; ++w) {
@@ -845,9 +922,14 @@ class Adapter : public RC::CppUserModBase {
         ale_rebuild_ui_step_render_rgba(
             rgba_buf_.data(), kW, kH, rgba_buf_.size(), 0, &metrics_.t_idle_rgba);
 
-        // Warm PNG (measures png_encode_us separately from layout/gpu/readback).
+        // Warm PNG (measures png_encode_us separately from layout/submit/wait/copy).
         ale_rebuild_ui_step_render_png(
             kEguiPng, strlen(kEguiPng), kW, kH, 1, &metrics_.t_warm_png);
+
+        // Multi-resolution median/p95/p99 benchmark (keeps WARP flag explicit).
+        metrics_.bench_640 = bench_resolution(640, 360, 7);
+        metrics_.bench_1280 = bench_resolution(1280, 720, 7);
+        metrics_.bench_1920 = bench_resolution(1920, 1080, 5);
 
         // Render all 4 live Direction A egui pages + alternate selection (real live data + CJK!).
         ale_rebuild_render_egui_png(kEguiPage0, strlen(kEguiPage0), 1280, 720,
@@ -865,10 +947,12 @@ class Adapter : public RC::CppUserModBase {
         ale_rebuild_ui_set_open(0);
         ui_open_.store(false);
         Output::send<LogLevel::Warning>(
-            STR("[AleRebuild]: EGUI-PROFILE cold={}us warm_rgba=(lay={} gpu={} rb={} tot={}) idle_skip={} ({}us) warm_png=(png={} tot={})\n"),
+            STR("[AleRebuild]: EGUI-PROFILE sw={} cold={}us warm_rgba=(lay={} sub={} wait={} copy={} tot={}) idle_skip={} ({}us) warm_png=(png={} tot={})\n"),
+            metrics_.is_software_adapter ? 1 : 0,
             metrics_.t_cold_rgba.total_us,
-            metrics_.t_warm_rgba.layout_tessellate_us, metrics_.t_warm_rgba.gpu_render_us,
-            metrics_.t_warm_rgba.readback_us, metrics_.t_warm_rgba.total_us,
+            metrics_.t_warm_rgba.layout_tessellate_us, metrics_.t_warm_rgba.upload_submit_us,
+            metrics_.t_warm_rgba.gpu_wait_us, metrics_.t_warm_rgba.map_copy_us,
+            metrics_.t_warm_rgba.total_us,
             metrics_.t_idle_rgba.skipped_idle, metrics_.t_idle_rgba.total_us,
             metrics_.t_warm_png.png_encode_us, metrics_.t_warm_png.total_us);
     }
@@ -1080,6 +1164,7 @@ class Adapter : public RC::CppUserModBase {
             << "  \"commissionsOffers\": " << metrics_.commissions_offers << ",\n"
             << "  \"commissionsAuthored\": " << metrics_.commissions_authored << ",\n"
             << "  \"questSubsystemFound\": " << (metrics_.quest_subsystem_found ? "true" : "false") << ",\n"
+            << "  \"charSubsystemFound\": " << (metrics_.char_subsystem_found ? "true" : "false") << ",\n"
             << "  \"inventoryFound\": " << (metrics_.inventory_found ? "true" : "false") << ",\n"
             << "  \"inventoryItemsRead\": " << metrics_.inventory_items_read << ",\n"
             << "  \"inventoryTotalQty\": " << metrics_.inventory_total_qty << ",\n"
@@ -1087,21 +1172,40 @@ class Adapter : public RC::CppUserModBase {
             << "  \"brushUpdatedP0\": " << (metrics_.brush_updated_p0 ? "true" : "false") << ",\n"
             << "  \"brushUpdatedP1\": " << (metrics_.brush_updated_p1 ? "true" : "false") << ",\n"
             << "  \"transientTexClassFound\": " << (metrics_.transient_tex_class_found ? "true" : "false") << ",\n"
+            << "  \"isSoftwareAdapter\": " << (metrics_.is_software_adapter ? "true" : "false") << ",\n"
             << "  \"profileColdRgba\": {\"layoutUs\": " << metrics_.t_cold_rgba.layout_tessellate_us
-            << ", \"gpuUs\": " << metrics_.t_cold_rgba.gpu_render_us
-            << ", \"readbackUs\": " << metrics_.t_cold_rgba.readback_us
+            << ", \"submitUs\": " << metrics_.t_cold_rgba.upload_submit_us
+            << ", \"gpuWaitUs\": " << metrics_.t_cold_rgba.gpu_wait_us
+            << ", \"mapCopyUs\": " << metrics_.t_cold_rgba.map_copy_us
             << ", \"totalUs\": " << metrics_.t_cold_rgba.total_us << "},\n"
             << "  \"profileWarmRgba\": {\"layoutUs\": " << metrics_.t_warm_rgba.layout_tessellate_us
-            << ", \"gpuUs\": " << metrics_.t_warm_rgba.gpu_render_us
-            << ", \"readbackUs\": " << metrics_.t_warm_rgba.readback_us
+            << ", \"submitUs\": " << metrics_.t_warm_rgba.upload_submit_us
+            << ", \"gpuWaitUs\": " << metrics_.t_warm_rgba.gpu_wait_us
+            << ", \"mapCopyUs\": " << metrics_.t_warm_rgba.map_copy_us
             << ", \"totalUs\": " << metrics_.t_warm_rgba.total_us << "},\n"
             << "  \"profileIdleSkip\": {\"skipped\": " << (metrics_.t_idle_rgba.skipped_idle ? "true" : "false")
             << ", \"totalUs\": " << metrics_.t_idle_rgba.total_us << "},\n"
             << "  \"profileWarmPng\": {\"layoutUs\": " << metrics_.t_warm_png.layout_tessellate_us
-            << ", \"gpuUs\": " << metrics_.t_warm_png.gpu_render_us
-            << ", \"readbackUs\": " << metrics_.t_warm_png.readback_us
+            << ", \"submitUs\": " << metrics_.t_warm_png.upload_submit_us
+            << ", \"gpuWaitUs\": " << metrics_.t_warm_png.gpu_wait_us
+            << ", \"mapCopyUs\": " << metrics_.t_warm_png.map_copy_us
             << ", \"pngEncodeUs\": " << metrics_.t_warm_png.png_encode_us
             << ", \"totalUs\": " << metrics_.t_warm_png.total_us << "},\n"
+            << "  \"bench640x360\": {\"medianUs\": " << metrics_.bench_640.median_us
+            << ", \"p95Us\": " << metrics_.bench_640.p95_us
+            << ", \"p99Us\": " << metrics_.bench_640.p99_us
+            << ", \"gpuWaitMedianUs\": " << metrics_.bench_640.gpu_wait_median_us
+            << ", \"mapCopyMedianUs\": " << metrics_.bench_640.map_copy_median_us << "},\n"
+            << "  \"bench1280x720\": {\"medianUs\": " << metrics_.bench_1280.median_us
+            << ", \"p95Us\": " << metrics_.bench_1280.p95_us
+            << ", \"p99Us\": " << metrics_.bench_1280.p99_us
+            << ", \"gpuWaitMedianUs\": " << metrics_.bench_1280.gpu_wait_median_us
+            << ", \"mapCopyMedianUs\": " << metrics_.bench_1280.map_copy_median_us << "},\n"
+            << "  \"bench1920x1080\": {\"medianUs\": " << metrics_.bench_1920.median_us
+            << ", \"p95Us\": " << metrics_.bench_1920.p95_us
+            << ", \"p99Us\": " << metrics_.bench_1920.p99_us
+            << ", \"gpuWaitMedianUs\": " << metrics_.bench_1920.gpu_wait_median_us
+            << ", \"mapCopyMedianUs\": " << metrics_.bench_1920.map_copy_median_us << "},\n"
             << "  \"gtImportTexUs\": " << metrics_.gt_import_tex_us << ",\n"
             << "  \"gtSetBrushUs\": " << metrics_.gt_set_brush_us << ",\n"
             << "  \"eguiColdUs\": " << metrics_.egui_cold_us << ",\n"
@@ -1118,9 +1222,14 @@ class Adapter : public RC::CppUserModBase {
             << "  \"wndprocWheelForwarded\": " << metrics_.wndproc_wheel_forwarded << ",\n"
             << "  \"wndprocDpiEvents\": " << metrics_.wndproc_dpi_events << ",\n"
             << "  \"wndprocSizeEvents\": " << metrics_.wndproc_size_events << ",\n"
+            << "  \"wndprocFocusLossEvents\": " << metrics_.wndproc_focus_loss_events << ",\n"
             << "  \"wndprocEscapeSeen\": " << (metrics_.wndproc_escape_seen ? "true" : "false") << ",\n"
             << "  \"cursorShown\": " << (metrics_.cursor_shown ? "true" : "false") << ",\n"
             << "  \"cursorRestored\": " << (metrics_.cursor_restored ? "true" : "false") << ",\n"
+            << "  \"cursorShowCount\": " << metrics_.cursor_show_count << ",\n"
+            << "  \"cursorRestoreCount\": " << metrics_.cursor_restore_count << ",\n"
+            << "  \"focusLossRestores\": " << metrics_.focus_loss_restores << ",\n"
+            << "  \"worldResetRestores\": " << metrics_.world_reset_restores << ",\n"
             << "  \"uiPageAfterInput\": " << metrics_.ui_page_after_input << ",\n"
             << "  \"uiSelAfterInput\": " << metrics_.ui_sel_after_input << ",\n"
             << "  \"uiSearchLenAfterInput\": " << metrics_.ui_search_len_after_input << ",\n"

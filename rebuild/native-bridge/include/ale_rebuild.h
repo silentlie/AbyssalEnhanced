@@ -32,11 +32,13 @@ struct AleUiState {
 /// Per-stage profiling timings (µs) for one offscreen `egui-wgpu` render step.
 struct AleEguiTimings {
   uint64_t layout_tessellate_us;
-  uint64_t gpu_render_us;
-  uint64_t readback_us;
+  uint64_t upload_submit_us;
+  uint64_t gpu_wait_us;
+  uint64_t map_copy_us;
   uint64_t png_encode_us;
   uint64_t total_us;
   uint8_t skipped_idle;
+  uint8_t is_software_adapter;
 };
 
 extern "C" {

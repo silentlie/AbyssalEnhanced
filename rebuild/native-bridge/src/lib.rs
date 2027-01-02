@@ -44,11 +44,13 @@ pub struct AleRebuildStatus {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AleEguiTimings {
     pub layout_tessellate_us: u64,
-    pub gpu_render_us: u64,
-    pub readback_us: u64,
+    pub upload_submit_us: u64,
+    pub gpu_wait_us: u64,
+    pub map_copy_us: u64,
     pub png_encode_us: u64,
     pub total_us: u64,
     pub skipped_idle: u8,
+    pub is_software_adapter: u8,
 }
 
 /// Observable state of the persistent interactive `egui` session.
@@ -1199,6 +1201,9 @@ pub extern "C" fn ale_rebuild_ui_push_key(
             command: ctrl != 0,
         };
         if let Some(key) = ui_session::vk_to_egui_key(vk_code) {
+            if vk_code == 0x1B && pressed != 0 && sess.app.opened {
+                sess.app.close();
+            }
             sess.events.push(gui_proto_egui::egui::Event::Key {
                 key,
                 physical_key: Some(key),
@@ -1328,6 +1333,7 @@ pub unsafe extern "C" fn ale_rebuild_ui_step_render_rgba(
             }
         }
         let renderer = rguard.as_mut().unwrap();
+        let is_sw = u8::from(renderer.adapter_report().is_software);
         renderer.set_pixels_per_point(ppp);
         let (rgba, ft) =
             match renderer.render_rgba_profiled(width, height, raw, |ui| sess.app.ui(ui)) {
@@ -1343,11 +1349,13 @@ pub unsafe extern "C" fn ale_rebuild_ui_step_render_rgba(
             if !out_timings.is_null() {
                 *out_timings = AleEguiTimings {
                     layout_tessellate_us: ft.layout_tessellate_us,
-                    gpu_render_us: ft.gpu_render_us,
-                    readback_us: ft.readback_us,
+                    upload_submit_us: ft.upload_submit_us,
+                    gpu_wait_us: ft.gpu_wait_us,
+                    map_copy_us: ft.map_copy_us,
                     png_encode_us: 0,
                     total_us: t_total.elapsed().as_micros() as u64,
                     skipped_idle: 0,
+                    is_software_adapter: is_sw,
                 };
             }
         }
@@ -1411,6 +1419,7 @@ pub unsafe extern "C" fn ale_rebuild_ui_step_render_png(
             }
         }
         let renderer = rguard.as_mut().unwrap();
+        let is_sw = u8::from(renderer.adapter_report().is_software);
         renderer.set_pixels_per_point(ppp);
         let (rgba, ft) =
             match renderer.render_rgba_profiled(width, height, raw, |ui| sess.app.ui(ui)) {
@@ -1425,11 +1434,13 @@ pub unsafe extern "C" fn ale_rebuild_ui_step_render_png(
             unsafe {
                 *out_timings = AleEguiTimings {
                     layout_tessellate_us: ft.layout_tessellate_us,
-                    gpu_render_us: ft.gpu_render_us,
-                    readback_us: ft.readback_us,
+                    upload_submit_us: ft.upload_submit_us,
+                    gpu_wait_us: ft.gpu_wait_us,
+                    map_copy_us: ft.map_copy_us,
                     png_encode_us,
                     total_us: t_total.elapsed().as_micros() as u64,
                     skipped_idle: 0,
+                    is_software_adapter: is_sw,
                 };
             }
         }
