@@ -4,16 +4,78 @@ on:
     branches: [phase-1h/rust-rebuild]
     paths: ['.github/workflows/homelab-rebuild-smoke.yml']
   workflow_dispatch:
-permissions: {}
+permissions:
+  contents: read
 concurrency:
   group: homelab-native-game-smoke
   cancel-in-progress: false
 jobs:
   rebuild-smoke:
     runs-on: [self-hosted, Windows, X64, homelab, ue574, warp]
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
-      - name: Stage AleRebuild.dll, launch game under WARP, and verify UE4SS load
+      - name: Checkout current branch
+        uses: actions/checkout@v4
+
+      - name: Build native-bridge.lib and AleRebuild.dll on runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vcvars = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat'
+          $ue4ss = 'C:/dev/RE-UE4SS'
+          $mincore = 'C:/build-deps/mincore.lib'
+          $buildDir = 'C:\UnrealCI\Build\AleRebuild'
+
+          if (!(Test-Path -LiteralPath $vcvars)) { throw "Missing vcvars64.bat: $vcvars" }
+          if (!(Test-Path -LiteralPath 'C:\dev\RE-UE4SS\CMakeLists.txt')) { throw "RE-UE4SS missing or unreadable by $env:USERNAME at C:\dev\RE-UE4SS" }
+          if (!(Test-Path -LiteralPath 'C:\build-deps\mincore.lib')) { throw "mincore.lib missing or unreadable by $env:USERNAME at C:\build-deps\mincore.lib" }
+
+          # Locate cargo/rustup (installed for current user or Administrator).
+          if (!(Get-Command cargo -ErrorAction SilentlyContinue)) {
+            $adminCargo = 'C:\Users\Administrator\.cargo\bin'
+            if (Test-Path -LiteralPath (Join-Path $adminCargo 'cargo.exe')) {
+              $env:PATH = "$adminCargo;$env:PATH"
+              $env:CARGO_HOME = 'C:\Users\Administrator\.cargo'
+              $env:RUSTUP_HOME = 'C:\Users\Administrator\.rustup'
+            } else {
+              throw "cargo not found on PATH for $env:USERNAME"
+            }
+          }
+          if (!(Get-Command cmake -ErrorAction SilentlyContinue)) {
+            $cmakeBin = 'C:\Program Files\CMake\bin'
+            if (Test-Path -LiteralPath (Join-Path $cmakeBin 'cmake.exe')) {
+              $env:PATH = "$cmakeBin;$env:PATH"
+            } else {
+              throw "cmake not found on PATH for $env:USERNAME"
+            }
+          }
+
+          Write-Host "Runner user: $env:USERNAME"
+          rustc --version
+          cmake --version
+
+          Push-Location (Join-Path $env:GITHUB_WORKSPACE 'rebuild')
+          try {
+            cargo build -p native-bridge --release
+            if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
+
+          New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
+          $nativeLib = (Join-Path $env:GITHUB_WORKSPACE 'rebuild\target\release\native_bridge.lib') -replace '\\','/'
+          $srcDir = (Join-Path $env:GITHUB_WORKSPACE 'rebuild\native-adapter') -replace '\\','/'
+          $cmdLine = "`"$vcvars`" && cmake -S `"$srcDir`" -B `"$buildDir`" -G `"NMake Makefiles`" -DCMAKE_BUILD_TYPE=Game__Shipping__Win64 -DUE4SS_SOURCE=`"$ue4ss`" -DCMAKE_SHARED_LINKER_FLAGS=`"$mincore`" -DNATIVE_BRIDGE_LIB=`"$nativeLib`" && cmake --build `"$buildDir`" --target AleRebuild"
+          Write-Host "Running: $cmdLine"
+          cmd /c $cmdLine
+          if ($LASTEXITCODE -ne 0) { throw "CMake build failed with exit code $LASTEXITCODE" }
+
+          $builtDll = Join-Path $buildDir 'AleRebuild.dll'
+          if (!(Test-Path -LiteralPath $builtDll -PathType Leaf)) { throw "Built DLL missing: $builtDll" }
+          Write-Host "Built DLL: $builtDll"
+          exit 0
+
+      - name: Stage AleRebuild.dll, launch game under WARP, and verify UE4SS load + M2 probes
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -31,9 +93,9 @@ jobs:
           $recoveryMarker = 'C:\UnrealCI\Recovery\active-native-run'
           if (Test-Path -LiteralPath $recoveryMarker) { throw "Recovery pending: $recoveryMarker" }
 
-          $srcDll = 'C:\dev\AbyssalEnhanced\build\AleRebuild.dll'
+          $srcDll = 'C:\UnrealCI\Build\AleRebuild\AleRebuild.dll'
           if (!(Test-Path -LiteralPath $srcDll -PathType Leaf)) {
-            throw "Built AleRebuild.dll not found or unreadable by ci-runner: $srcDll"
+            throw "Built AleRebuild.dll not found: $srcDll"
           }
 
           $game = 'C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64'
@@ -94,6 +156,8 @@ jobs:
             $sawInit = [bool]($logLines | Where-Object { $_ -match '\[AleRebuild\]: init' })
             $sawUnrealInit = [bool]($logLines | Where-Object { $_ -match '\[AleRebuild\]: on_unreal_init' })
             $sawTick = [bool]($logLines | Where-Object { $_ -match '\[AleRebuild\]: tick=' })
+            $sawPg2 = [bool]($logLines | Where-Object { $_ -match '\[AleRebuild\]: P-G2 pattern' })
+            $sawPg3 = [bool]($logLines | Where-Object { $_ -match '\[AleRebuild\]: P-G3 gem' })
 
             $result = [ordered]@{
               runnerUser = $env:USERNAME
@@ -107,14 +171,20 @@ jobs:
               sawInit = $sawInit
               sawUnrealInit = $sawUnrealInit
               sawTick = $sawTick
+              sawPg2 = $sawPg2
+              sawPg3 = $sawPg3
             }
             $result | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $artifactDir 'result.json')
             Write-Host ($result | ConvertTo-Json -Depth 4)
+            Write-Host "--- Sample [AleRebuild] lines ---"
+            $logLines | Select-Object -First 15 | ForEach-Object { Write-Host $_ }
 
             if (!$warpLoaded) { throw 'd3d10warp.dll not loaded.' }
             if (!$sawInit) { throw 'UE4SS.log missing [AleRebuild]: init' }
             if (!$sawUnrealInit) { throw 'UE4SS.log missing [AleRebuild]: on_unreal_init' }
             if (!$sawTick) { throw 'UE4SS.log missing [AleRebuild]: tick=' }
+            if (!$sawPg2) { throw 'UE4SS.log missing [AleRebuild]: P-G2 pattern' }
+            if (!$sawPg3) { throw 'UE4SS.log missing [AleRebuild]: P-G3 gem' }
           } finally {
             if ($process -and !$process.HasExited) {
               Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
@@ -128,6 +198,7 @@ jobs:
             }
           }
           exit 0
+
       - name: Upload AleRebuild smoke logs and verdict
         if: always()
         uses: actions/upload-artifact@v4
