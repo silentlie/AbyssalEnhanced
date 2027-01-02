@@ -23,3 +23,16 @@ add_subdirectory(${UE4SS_SOURCE} ${CMAKE_BINARY_DIR}/ue4ss EXCLUDE_FROM_ALL)
 add_library(AleRebuild SHARED src/CppMod.cpp)
 target_link_libraries(AleRebuild PRIVATE UE4SS)
 target_include_directories(AleRebuild PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../native-bridge/include)
+
+# Link the Rust staticlib (built via `cargo build -p native-bridge --release`).
+set(NATIVE_BRIDGE_LIB "${CMAKE_CURRENT_SOURCE_DIR}/../target/release/native_bridge.lib"
+    CACHE FILEPATH "Path to native_bridge.lib")
+if(NOT EXISTS "${NATIVE_BRIDGE_LIB}")
+    message(FATAL_ERROR
+        "native_bridge.lib not found at '${NATIVE_BRIDGE_LIB}'. "
+        "Run 'cargo build -p native-bridge --release' in rebuild/ or pass -DNATIVE_BRIDGE_LIB=...")
+endif()
+target_link_libraries(AleRebuild PRIVATE "${NATIVE_BRIDGE_LIB}")
+if(WIN32)
+    target_link_libraries(AleRebuild PRIVATE ws2_32 userenv ntdll bcrypt advapi32)
+endif()
