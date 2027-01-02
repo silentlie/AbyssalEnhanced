@@ -391,3 +391,56 @@ them as genuine `UTexture2D` brushes inside a square `SizeBox` hero.
 - **Visual inspection catch:** `OreAsMaterial` displayed raw `UObject: 0x…` pointer text
   instead of the family name — fixed in `ale_rebuild_ui.lua` via `GetFullName()`.
 
+## Phase 2C — End-to-end Rust ingestion, M4 sweep fix & honest evidence matrix (2027-01-02 — `ac0c6e0`)
+
+Commit `ac0c6e0` wired live `DT_MineralMaterial` ingestion through the C ABI
+(`ale_rebuild_begin_live_catalog`, `ale_rebuild_push_live_mineral`,
+`ale_rebuild_render_live_mineral_png`, `ale_rebuild_reset_for_world_change`) with
+`sanitize_family_name` in `rebuild/core`, added Linux DejaVu font fallbacks for headless
+`egui` rendering, fixed `1280×720` toolbar clipping + inline swatch layout in
+`rebuild/gui-proto-egui/src/app.rs` (verified visually across `m1_shots`), and ran all
+CI suites green:
+
+- **`rebuild-offline-checks` run `53255530779` — PASS (40 s):** `fmt`, `check`,
+  `clippy -D warnings`, `nextest`, **`cbindgen` header freshness + staticlib**,
+  `simharness` S1–S7, asset validation, `cargo-deny`.
+- **`Lua checks` runs `53255530785` / `53255535765` — PASS.**
+- **`GUI simulator` runs `53255530781` / `53255535736` — PASS.**
+- **`homelab-rebuild-smoke` run `53255530776` — PASS (3m37s, WARP, `ci-runner` session 1):**
+  - DLL SHA-256: `886C41B1F5F4F9F5C179F13CD9515554E299E134C9E487084B85D0E967820F7D`
+  - `catalog_ingest submitted rows=163 row_errors=0`
+  - `catalog_ingest rust_ack=163 0 26174 merged=163/163 raw_ptr_hits=0`
+  - `gem1=BreathOfHuanyin fam1=Organic rgb=(153,196,132)` — Rust render `778 µs`, `brush_ok=true`
+  - `gem2=FireCoral fam2=Organic rgb=(85,0,2)` — Rust render `766 µs`, `brush_ok=true`
+  - Hero pixel delta: **`11.25%`** (`0.1125` vs `2%` floor)
+  - Visual confirmation: `shot-dirA-gem1.png` / `shot-dirA-gem2.png` display clean human-readable family names (`Organic`, `NobleCrystal`, `Diamond`, `Corundum`, `Crystal`) with **zero** raw `UObject:` pointers.
+  - Lifecycle: `lifecycle_cycles count=5 ok=true`, `world_reset done: 0 2 0 0` (`rc=0`, `world=2`, `catalog=0`, `live=0`).
+  - Process working set: `1722.3 MB` (window init) → `3425.7 MB` (post-warmup + cycles; includes full UE 5.7.4 + WARP level warmup).
+
+### Requirement & milestone evidence matrix (`ac0c6e0`)
+
+| ID | Description | Verdict | Evidence / honest gap |
+|---|---|---|---|
+| FR-1 | Read-only invariant (no gameplay/save writes) | **PASS** | `EngineAdapter` has zero write verbs; `ale_rebuild_ui.lua` only reads `DT_MineralMaterial` and mounts a mod-owned overlay widget |
+| FR-2 | Catalogue filter algebra & 163-row baseline | **PASS** | `core::catalog` tests + `m1_shots` (48 frames); live `DT_MineralMaterial` 163/163 rows ingested into Rust `CatalogRecord` (`53255530776`) |
+| FR-3 | Source-finder join & ore composition | **PASS (offline)** / **UNVERIFIED (live)** | `core::sources` tests + `Sources` UI page verified offline; live Unreal supply/pool table reads not yet wired |
+| FR-4 | Commission reader & journal/offer split | **PASS (offline)** / **UNVERIFIED (live)** | `core::commissions` tests + `Commissions` UI page verified offline; live commission table reads not yet wired |
+| FR-5 | Inventory scope (character items only) | **PASS (offline)** / **UNVERIFIED (live)** | `InventoryNonClaimSet::character_items_only()` + `Inventory` UI page verified offline; live inventory reads not yet wired |
+| FR-6 | Versioned export contract | **PASS (offline)** | `core::export` round-trip, version mismatch error, and review gate unit tests green |
+| FR-7 | Map-transition cleanup (#42) | **PASS** | Sim S3 + `app.rs` regression test + live `ale_rebuild_reset_for_world_change(2)` returned `0 2 0 0` (`53255530776`) |
+| FR-8 | Session prefs (#41) | **PASS (offline)** | `core::prefs` strict ≤4 KB schema, atomic backup save, invalid-file default recovery tests green |
+| FR-9 | Panic-safe, bounded C ABI | **PASS** | `native-bridge` 11/11 tests (panic guard, capacity reject, live mode, reset) + CI `cbindgen` freshness check (`53255530779`) |
+| FR-10 | Honest degradation & non-claims | **PASS** | Unverified availability labels, `SIMULATED DATA` badge offline, `Display colour approx.` live, zero raw pointers (`raw_ptr_hits=0`) |
+| NFR-1 | Fast feedback (<30 s quick / <120 s full) | **PASS** | Offline CI `40 s`; local `xtask verify` full stages green (only `cbindgen` missing on dev VM, verified in Linux CI) |
+| NFR-2 | Zero clippy warnings / clean fmt | **PASS** | `cargo fmt --check` + `clippy -D warnings` green (`53255530779`) |
+| NFR-3 | Bounded resource accounting | **PASS** | Sim S1–S7 10k cycles (`live=0 pending=0 alloc=10000 free=10000 peak=4`); live 5× visibility cycles + reset `catalog=0 live=0` |
+| NFR-4 | WARP frame-cost budget (<66.7 ms @ 15 fps) | **PASS** | Live P-G3 `256×256` `0.766–1.011 ms`, `640×480` `2.184 ms` (`53255530776`) |
+| NFR-5 | No proprietary assets in Git | **PASS** | Only code, synthetic fixtures, and documentation committed; live screenshots kept in CI artifacts / session artifacts |
+| NFR-6 | Multi-resolution visual sweep | **PASS (offline)** | `m1_shots` 48 frames (`1280×720`–`3840×2160`); fixed toolbar clipping + inline swatches and visually re-verified `1280×720` & `1920×1080` |
+| NFR-7 | Miri / LLVM coverage / pure-C++ `ForEachRow` | **UNVERIFIED** | `miri` & `llvm-cov` require nightly (not enabled in CI); direct C++ `UEPseudo` `ForEachRow`/UMG and offscreen `egui-wgpu` in-game blit remain unimplemented (current proven live path uses `CppMod` + `ale_rebuild_ui.lua` + PNG→`UTexture2D`) |
+| M0 | Foundation & vertical slice | **PASS** | Offline L1–L2 + live DLL load + ticks + `AleRebuild.dll` verified |
+| M1 | Catalogue core (offline) | **PASS** | 48-frame `m1_shots` + `core::catalog` 163-row baseline + tests green |
+| M2 | Gem presentation gate (P-G2 / P-G3) | **PASS** | P-G2 4/4 colours, P-G3 `46.22%` delta (`53252738832`), live Direction A `11.25%` delta (`53255530776`) |
+| M3 | Sources / Commissions / Inventory | **PASS (offline)** | Synthetic fixtures & UI tabs verified offline; live game-table readers for M3 remain **UNVERIFIED** |
+| M4 | Visual design (Direction A) | **PASS** | Locked Direction A; live Direction A widget verified in-game with clean family names; offline `m1_shots` sweep defects fixed |
+| M5 | Hardening & release candidate | **PASS (with noted gaps)** | Keyboard shortcuts, error injection, CI + WARP smoke green; PR #52 kept in **draft & unmerged** awaiting owner review |
