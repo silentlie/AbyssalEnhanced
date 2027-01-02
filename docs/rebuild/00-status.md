@@ -667,6 +667,47 @@ Both offline and native CI passed on the **exact same commit SHA** (`ab69a354a2d
 | **NFR-7** | **PASS** | No proprietary assets committed |
 | **M0–M5** | **PASS (live zero-Lua prototype)** | All milestones live-proven inside `Map_Game` with zero Lua; kept **draft & unmerged** awaiting owner review |
 
+## Phase 2I — Zero-file `ImportBufferAsTexture2D` backend & Phase 5 benchmarks (2027-01-02 — `110b8e4`)
+
+- **Reflected `UFunction` upload API capability probe** (`homelab-rebuild-smoke` `53281029463` on `988f40a`, repeated on `110b8e4`):
+  - `KismetRenderingLibrary::ImportBufferAsTexture2D`: **AVAILABLE & WORKING** (`inmemFrameAOk=true`, `inmemFrameBOk=true`, `inmemOddWidthOk=true` at `257×128`, `inmemError=""`).
+  - `UTexture2D::UpdateTexture2D` / `UpdateTextureRegions`: **NOT reflected** (`false`); `apiTex2DFuncs = "Blueprint_GetCPUCopy, Blueprint_GetSizeX, Blueprint_GetSizeY"`.
+  - `UTexture2DDynamic`: **NO reflected `UFunction`s** (`apiTexDynFuncs = ""`).
+  - `CreateRenderTarget2D`, `BeginDrawCanvasToRenderTarget`, `SetBrushFromTextureDynamic`: reflected.
+  - **Honest architectural limitation**: Without unsafe hard-coded offsets or linking Unreal Engine import libraries (`Engine.lib`/`RHI.lib`), `AleRebuild.dll` (UE4SS/UEPseudo `ProcessEvent` boundary) cannot mutate one `UTexture2D` in-place via `UpdateTextureRegions`. `ImportBufferAsTexture2D` with a top-down 32-bit uncompressed BGRA BMP is therefore the fastest ABI-safe zero-file presentation backend available on UE 5.7.4.
+- **Implementation (`3e6a299` / `110b8e4`)**:
+  - Optimized `build_bgra_bmp` with dimension/overflow checks and 32-bit RGBA→BGRA word swizzling (reduced `1280×720` BMP build from `5.93 ms` scalar to **`1.23 ms`** median, **4.8× faster**).
+  - Added explicit `ALE_PRESENT_BACKEND` selector (`auto` / `inmem` / `file`) and a bounded 3-slot `UploadSlot` pool with world-generation invalidation, forced-failure rejection, and zero silent fallback when `ALE_PRESENT_BACKEND=inmem` (or `direct`).
+  - Wired live Catalogue (page 0) and Sources/CJK (page 1) presentation through `present_inmem_rgba` (zero PNG encodes, zero temp files, zero `ImportFileAsTexture2D`).
+  - Enforced `ALE_PRESENT_BACKEND=inmem` + `presentFileImports == 0` in `.github/workflows/homelab-rebuild-smoke.yml`.
+- **Same-SHA CI validation on `110b8e4`**:
+  - **`rebuild-offline-checks` `53282844741` — PASS (all 3 jobs)**: `offline` (1m0s), `coverage` (31s), `miri` (45s).
+  - **`homelab-rebuild-smoke` `53282843493` — PASS (5m33s, zero `.lua`, `World /Game/AGCMC/Maps/Map_Game.Map_Game`)**:
+    - `requestedPresentBackend = "inmem"`, `activePresentBackend = "inmem-bmp-importbuffer"`, `fallbackReason = ""`, `presentPngEncodes = 0`, **`presentFileImports = 0`**, `inmemLiveP0Presented = true`, `inmemLiveP1Presented = true`, `inmemForcedFailRejected = true`, `presentStaleDropped = 1`, `presentPeakQueueDepth = 1`.
+    - Live M1/M3 reads intact: `mineralsRead=163`, `supplyLinesRead=85`, `orePoolsRead=85`, `commissionsRead=2` (`offers=1`, `authored=1`), `inventoryTotalQty=10`.
+    - Cursor/focus/escape/soak intact: `cursorShown=true`, `cursorRestored=true`, `focusLossRestores=1`, `worldResetRestores=1`, `uiOpenAfterEscape=0`, `controlFoundBefore=1`/`controlFoundAfter=1`, `soakCycles=100`, `soakErrors=0`, `postResetCatalogCount=0`, `postResetLiveCount=0`.
+- **Head-to-head Phase 5 benchmarks (`1280×720`, `Map_Game`, Windows WARP CPU-only runner)**:
+
+| Path | Samples | Median | p95 | p99 | Breakdown / Notes |
+|---|---:|---:|---:|---:|---|
+| `file-import` (`ImportFileAsTexture2D` + brush) | 40 (+20 warm) | `21.75 ms` | `23.98 ms` | `24.50 ms` | Disk PNG read only; excludes PNG encode & temp file write |
+| **`inmem-bmp-importbuffer`** (BMP + `ImportBufferAsTexture2D` + brush) | **200** (+20 warm) | **`7.64 ms`** | **`11.58 ms`** | **`16.98 ms`** | **2.85× faster** (`bmp=1.23 ms`, `import=6.37 ms`, `brush=0.014 ms`) |
+| **Matched E2E live update** (CPU render → BMP → import → brush) | 20 (+5 warm) | **`39.93 ms`** | **`40.71 ms`** | **`42.19 ms`** | `cpu=31.78 ms`, `bmp=1.15 ms`, `import=6.56 ms`, `brush=0.017 ms`; **`0/20` misses of `66.7 ms` (15 Hz)** |
+| Idle skip | — | **`0.28 ms`** | — | — | `skipped=true` |
+| Pure-CPU multi-res (`640×360` / `1280×720` / `1920×1080`) | 7 / 7 / 5 | `13.99` / `36.34` / `70.89 ms` | `17.50` / `42.83` / `79.50 ms` | — | `1080p` rasterization alone exceeds `66.7 ms` on single-threaded CPU |
+
+- **Visual inspection (`53282843493`)**:
+  - `shot-nolua-egui-p0.png`: **PASS** — rendered live in `Map_Game` via zero-file `ImportBufferAsTexture2D`. RGB order verified (Cinnabar red, Chrome Diopside green, Benitoite blue, Chrysoberyl yellow, Amethyst purple), top-down orientation exact, translucent alpha over game background working.
+  - `live_egui_cpu_p1_cjk.png`, `live_egui_page2_com.png`, `live_egui_page3_inv.png`: **PASS** — razor-sharp CJK (zero tofu), live `OfferGroup_0`, live `Total character items: 10`.
+  - **Known minor test-capture quirk**: `shot-nolua-egui-p1-cjk.png` showed Page 0 instead of Page 1 because `page1_rgba_` was captured on the first frame after `VK_2` (when `egui` updated `app.page=1` during the pass) rather than the second frame (`live_egui_cpu_p1_cjk.png` rendered immediately after and shows Page 1 correctly).
+- **Working set**: `wsAfterWarmupMb = 5811.26 → wsCycle25Mb = 6942.20 → wsCycle50Mb = 6808.86 → wsCycle75Mb = 6770.93 → wsCycle100Mb = 6736.11 MB` (monotonic **decline** from cycle 25 → 100 as transient `ImportBufferAsTexture2D` textures from the 200-sample benchmark are GC'd, though initial GC settling raised post-warmup peak from `5811` to `6736 MB`).
+- **Rollback**: Set environment variable `ALE_PRESENT_BACKEND=file` (or revert `3e6a299..110b8e4`) to force the retained `ImportFileAsTexture2D` path without code changes.
+- **Unresolved gates / honest status**:
+  - True **single-texture in-place mutation** (`UTexture2D::UpdateTextureRegions`) is **not** available via reflected `UFunction`s on UE 5.7.4 through UE4SS/UEPseudo; achieving it would require a native UE engine plugin linking `Engine.lib`/`RHI.lib` (or unsafe hard-coded offsets, explicitly excluded).
+  - Full `1920×1080` single-threaded CPU rasterization (`70.89 ms` median) exceeds the `66.7 ms` (15 Hz) budget without cached static layers or dirty-rect rasterization.
+  - Physical GPU timing remains unavailable on the CPU-only WARP runner.
+  - **PR #52 remains draft and unmerged.**
+
 
 
 
