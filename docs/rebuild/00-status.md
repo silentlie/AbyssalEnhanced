@@ -624,6 +624,50 @@ Both offline and native CI passed on the **exact same commit SHA** (`ab69a354a2d
   - Repeated confirmation of pure-CPU speedup: cold `138.55 ms` vs `2,589.48 ms` (**18.7×**), `640×360` `13.54 ms` vs `276.33 ms` (**20.4×**), `1280×720` `38.95 ms` vs `290.20 ms` (**7.5×**), `1920×1080` `73.38 ms` vs `290.29 ms` (**4.0×**), idle skip `0.27 ms`.
   - `PostMessageW` left-click on `Map_Menu`'s `Continue` button `(0.27, 0.455)` did **not** trigger Unreal Slate's transition to `Map_Game` (`Map_Game wait timed out; continuing on World /Game/AGCMC/Maps/Map_Menu.Map_Menu`). Next step for populated M3 live verification is real OS cursor input (`ClientToScreen` + `SetCursorPos` + `mouse_event`/`SendInput`) on `Continue`.
 
+## Phase 2H — Live `Map_Game` transition, populated M3 Commissions & Inventory & real map-reset verification (2027-01-02 — `6a33b08`)
+
+- **`homelab-rebuild-smoke` `53275859561` (`6a33b08`) — PASS (5m3s, zero `.lua` files, `World /Game/AGCMC/Maps/Map_Game.Map_Game`):**
+  - Replaced `PostMessageW` click on `Map_Menu`'s `Continue` button with real OS cursor input (`ClientToScreen` + `SetCursorPos` + `mouse_event`).
+  - `shot-after-continue.png` confirmed the real loading screen; `shot-nolua-egui-p0.png` confirmed the Direction A workshop mounted **directly over `Map_Game`**.
+  - **Real map-transition reset**: `worldName = "World /Game/AGCMC/Maps/Map_Game.Map_Game"`, `worldResetRestores = 1`.
+  - **Disposable CI save fixture integrity**: `fixtureStaged = true`, **`fixtureHashesUnchanged = true`** (all 4 original `.sav` SHA-256 hashes under `C:\UnrealCI\Fixtures\Workshop\SaveGames\` identical before & after).
+  - **Populated live M1/M3 reads (zero synthetic fallback, zero Lua)**:
+    - `mineralsRead = 163 (err=0)` — sample: `Cinnabar ... rank=2 rgb=(255,25,0)`.
+    - `supplyLinesRead = 85 (err=0)`, `orePoolsRead = 85` — sample: `OSL_玉石商人_R2 lic=2` (crisp CJK, zero tofu).
+    - **`commissionsRead = 2`** (`commissionsJournal = 1`, `commissionsOffers = 1`, `commissionsAuthored = 1` — sample: `Journal_0 authored=true`; `live_egui_page2_com.png` displays *"Journal: 0 · Offers: 1 · Active: 0 · Excluded authored: 1"*).
+    - **`charSubsystemFound = true`**, **`inventoryFound = true`**, **`inventoryItemsRead = 1`**, **`inventoryTotalQty = 10`** (sample: `CharacterItemsMap(10)`; `live_egui_page3_inv.png` displays *"Total character items: 10"*).
+  - **Cursor & focus-loss restoration**: `wndprocInstalled=true`, `wndprocF8Toggles=2`, `wndprocFocusLossEvents=1`, `focusLossRestores=1`, `wndprocEscapeSeen=true`, **`cursorShown=true`**, **`cursorRestored=true`**, `uiPageAfterInput=1`, `uiOpenAfterEscape=0`.
+  - **Pure-CPU vs WARP timings inside `Map_Game` (`1280×720`)**:
+    - Pure-CPU `CpuRenderer`: cold **`155.27 ms`**, warm median **`35.92 ms`** (`p95 = 46.00 ms`); `640×360` median **`13.77 ms`**, `1920×1080` median **`69.11 ms`**.
+    - Idle skip: **`1.29 ms`** (`skipped_idle = true`).
+    - Game-thread upload: `gtImportTexUs = 21.57 ms`, `gtSetBrushUs = 0.002 ms`.
+  - **Calibrated 100-cycle soak inside `Map_Game`**: `controlFoundBefore=1`, `controlFoundAfter=1`, `soakCycles=100`, `soakErrors=0`, `soakResets=1`, `postResetCatalogCount=0`, `postResetLiveCount=0`, working set **`5802.14 → 5802.08 MB` (net −0.06 MB)**.
+- **`rebuild-offline-checks` `53270372680` (`e628997`, unchanged Rust code) — PASS (all 3 jobs):** `offline` (58s), `coverage` (38s, stable `cargo-llvm-cov`), `miri` (41s, nightly `rebuild-core`).
+
+### Final reconciled exact-definition status (PR #52 kept draft & unmerged)
+
+| ID | Status | Evidence |
+|---|---|---|
+| **FR-1** | **PASS** | Read-only invariant (`EngineAdapter` has zero write verbs) |
+| **FR-2** | **PASS** | `163/163` live `DT_MineralMaterial` rows in `Map_Game` (`53275859561`) |
+| **FR-3** | **PASS** | `85/85` supply lines & `85` ore pools; CJK renders crisply on both `wgpu` & pure-CPU (`live_egui_cpu_p1_cjk.png`) |
+| **FR-4** | **PASS** | **Populated live in `Map_Game`**: `BP_QuestSubsystem_C` → `commissionsRead=2` (`journal=1` authored excluded, `offers=1`; `live_egui_page2_com.png`) |
+| **FR-5** | **PASS (map count)** | **Populated live in `Map_Game`**: `BP_CharacterSubsystem_C` → `inventoryTotalQty=10` (`CharacterItemsMap(10)`; `live_egui_page3_inv.png`); note: per-item nested `ItemName` expansion remains a clean polish improvement |
+| **FR-6** | **PASS (offline)** | `core::export` round-trip & review-gate tests green (`53270372680`) |
+| **FR-7** | **PASS** | Real `Map_Menu → Map_Game` reset (`worldResetRestores=1`) + post-soak reset (`postResetCatalogCount=0`, `postResetLiveCount=0`) |
+| **FR-8** | **PASS (offline + Miri)** | `core::prefs` passes nightly Miri (`53270372680`) |
+| **FR-9** | **PASS** | Crown-facing 57-facet gem proven live; honest `rc=-4` fallback without adapter |
+| **FR-10** | **PASS** | Structured `native_report.json` + panic-guarded C ABI |
+| **NFR-1** | **PASS** | `rebuild-offline-checks` `53270372680` green (fmt, clippy, nextest, `cbindgen`, `simharness`, `cargo-deny`, `llvm-cov`, `miri`) |
+| **NFR-2** | **PASS** | `controlFoundBefore=1`/`controlFoundAfter=1`, `100/100` soak `0` errors, `5802.14 → 5802.08 MB` (**−0.06 MB**) |
+| **NFR-3** | **PASS (CPU path) / PARTIAL (GPU)** | Pure-CPU `CpuRenderer` beats WARP by **4×–23×** (`13.77 ms` @ `640×360`, `35.92 ms` @ `1280×720`, `69.11 ms` @ `1920×1080`, `idle=1.29 ms`). Direct `UTexture2D` memory upload (replacing `21.57 ms` `ImportFileAsTexture2D`) & physical-GPU timing remain future optimization |
+| **NFR-4** | **PASS** | Zero extra crates added for `CpuRenderer`; `cargo-deny` green |
+| **NFR-5** | **PASS** | Zero production Lua scripts (`luaFilesStaged=0`, `luaHelperUsed=false`) |
+| **NFR-6** | **PASS** | Offline 48-shot matrix (`1280×720`–`3840×2160`) + live `Map_Game` Direction A screenshots |
+| **NFR-7** | **PASS** | No proprietary assets committed |
+| **M0–M5** | **PASS (live zero-Lua prototype)** | All milestones live-proven inside `Map_Game` with zero Lua; kept **draft & unmerged** awaiting owner review |
+
+
 
 
 
