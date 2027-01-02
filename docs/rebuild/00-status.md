@@ -570,4 +570,42 @@ Commits `100b2b3` / `a15c813` / `0c2935f` completed and verified the following a
 | **M4** | **PASS** | **Upgraded**: CJK fallback verified live inside `GCMC-Win64-Shipping.exe` with zero tofu |
 | **M5** | **PARTIAL / BLOCKED** | `GWLP_WNDPROC` + `PostMessageW`, `cargo-llvm-cov` (stable), and `miri` (nightly) are **now PASS**; remaining gaps: `cursorRestored=false` race on `Escape` exit, populated-save M3 run, direct `UTexture2D` memory transfer (eliminating `26.20 ms` `ImportFileAsTexture2D`), and hardware-GPU frame timing |
 
+## Phase 2F — Cursor restoration fix, split GPU wait/copy profiling, multi-res benchmarks & disposable CI save fixture run (2027-01-02 — `ab69a35`)
+
+Both offline and native CI passed on the **exact same commit SHA** (`ab69a354a2db05932430e4635193b156759e32a7`):
+- **`rebuild-offline-checks` `53267715814` — PASS (all 3 jobs):** `offline` (55s), `coverage` (33s, stable `cargo-llvm-cov`), `miri` (44s, nightly `rebuild-core`).
+- **`homelab-rebuild-smoke` `53267715739` — PASS (5m17s, zero `.lua` files, WARP):**
+
+1. **Cursor & focus-loss restoration — VERIFIED (`cursorRestored=true`):**
+   - Production fix in `native-bridge/src/lib.rs` (immediate `sess.app.close()` on `VK_ESCAPE` key-down) and `CppMod.cpp` (`WM_KILLFOCUS` / `WA_INACTIVE` close + `ReleaseCapture()`, `cursor_show_count` / `cursor_restore_count`, `stage == 4` awaits `cursor_restore_count >= 1`).
+   - Verified live via repeated `PostMessageW` cycles (`F8 → WM_KILLFOCUS → F8 → click/wheel → VK_2 → ArrowDown → WM_CHAR → Escape`):
+     `wndprocF8Toggles=2`, `wndprocFocusLossEvents=1`, `focusLossRestores=1`, `wndprocEscapeSeen=true`,
+     `cursorShown=true` (`cursorShowCount=2`), **`cursorRestored=true` (`cursorRestoreCount=2`)**,
+     `uiPageAfterInput=1`, `uiOpenAfterEscape=0`.
+2. **Disposable CI save fixture verification (`C:\UnrealCI\Fixtures\Workshop\SaveGames\`):**
+   - Staged a disposable copy into `%LOCALAPPDATA%\GCMC\Saved\SaveGames` (backing up & restoring the runner directory in `finally`).
+   - `fixtureStaged=true`, **`fixtureHashesUnchanged=true`** (all 4 original `.sav` SHA-256 hashes verified identical before & after).
+   - `questSubsystemFound=true`, **`charSubsystemFound=true`** (explicit `BP_CharacterSubsystem_C` match), `inventoryFound=true`.
+   - `commissionsRead=0`, `inventoryItemsRead=0` because the smoke run launches without entering a loaded gameplay save slot (remains an external/gameplay-navigation dependency for non-zero populated M3 live reads).
+3. **Fine-grained rendering performance (`isSoftwareAdapter=true` / WARP):**
+   - Cold `1280×720`: `layout=290.33 ms`, `submit=288.04 ms`, `gpuWait=0.28 ms`, `mapCopy=11.11 ms`, `total=2309.00 ms`.
+   - Warm `1280×720` zero-PNG RGBA: `layout=2.88 ms`, `submit=4.54 ms`, **`gpuWait=280.51 ms`**, **`mapCopy=7.88 ms`**, `total=299.06 ms`.
+   - Idle skip: `skipped=true`, **`0.41 ms`**.
+   - Warm `1280×720` PNG: adds **`24.36 ms`** `pngEncodeUs` (eliminated by raw RGBA path).
+   - Game-thread blocking: `gtImportTexUs=25.51 ms`, `gtSetBrushUs=0.005 ms`.
+   - Multi-resolution warm benchmarks (WARP, median / p95 / p99):
+     - `640×360`: `291.19 ms` / `304.96 ms` / `304.96 ms` (`gpuWait=11.22 ms`, `mapCopy=0.80 ms`)
+     - `1280×720`: `303.15 ms` / `314.40 ms` / `314.40 ms` (`gpuWait=286.73 ms`, `mapCopy=8.79 ms`)
+     - `1920×1080`: `599.97 ms` / `604.63 ms` / `604.63 ms` (`gpuWait=301.17 ms`, `mapCopy=14.80 ms`)
+   - Key insight: pure CPU BGRA→RGBA copy is only **0.80–14.80 ms**; **~94%** of frame time at `1280×720` is `gpuWaitUs` (WARP command execution + sync wait).
+4. **Calibrated 100-cycle soak & screenshots:**
+   - `controlFoundBefore=1`, `controlFoundAfter=1`, `soakCycles=100`, `soakErrors=0`, `soakResets=1`, `postResetCatalogCount=0`, `postResetLiveCount=0`.
+   - Working set (`MB`): `3444.14` (pre-warmup) → `3501.04` (post-warmup) → `3518.05` (c25) → `3518.15` (c50) → `3518.25` (c75) → `3519.46` (c100) → `3519.46` (post-reset).
+   - Visually inspected `shot-nolua-egui-p0.png` and `shot-nolua-egui-p1-cjk.png` (`heroDeltaP0VsP1=7.42%`).
+
+### Remaining genuine external / architectural dependencies (PR #52 stays `BLOCKED`, draft & unmerged)
+- **Populated in-game save session (`FR-4`, `FR-5`, `M3`)**: loading a save slot into active gameplay so `BP_QuestSubsystem_C` and `BP_CharacterSubsystem_C` contain non-zero commissions/items (fixture hashes verified clean; readers & classes verified).
+- **Physical GPU timing & direct DX11/`UTexture2D` texture sharing (`NFR-3`)**: runner is WARP-only (`isSoftwareAdapter=true`); eliminating the `25.51 ms` `ImportFileAsTexture2D` upload requires either a direct `UTexture2D` bulk lock/RHI update or DX11 shared-surface interop.
+
+
 
