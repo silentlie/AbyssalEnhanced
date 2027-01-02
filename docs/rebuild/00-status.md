@@ -327,4 +327,9 @@ Offline-capable M3 slice implemented across `rebuild/core`, `rebuild/sim`, and
   `[100%] Built target AleRebuild` (`C:\dev\AbyssalEnhanced\build\AleRebuild.dll`).
 - Added `.github/workflows/homelab-rebuild-smoke.yml` to stage `AleRebuild.dll` on the
   Windows WARP runner, verify UE4SS load/ticks in `UE4SS.log`, upload artifacts, and clean up.
+- **First live UE 5.7.4 WARP smoke run (`53243997120`)** verified end-to-end:
+  `AleRebuild.dll` (SHA-256 `522DDED0…BA7C`) loaded inside `GCMC-Win64-Shipping.exe`
+  with `d3d10warp.dll`, `sawInit=true`, `sawUnrealInit=true`, `sawTick=true`,
+  63 `[AleRebuild]` log lines, `responding=true`. Caught and fixed `printf`-style
+  `%llu`/`%u` placeholders in `CppMod.cpp` (`Output::send` uses `{fmt}` `{}`).
 

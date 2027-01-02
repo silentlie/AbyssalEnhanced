@@ -43,8 +43,8 @@ class Adapter : public RC::CppUserModBase {
         if (frames_ % 60 == 0) {
             AleRebuildStatus st{};
             if (ale_rebuild_status(&st) == 0) {
-                Output::send<LogLevel::Warning>(STR(
-                    "[AleRebuild]: tick=%llu frames=%llu catalog=%u live=%u\n"),
+                Output::send<LogLevel::Warning>(
+                    STR("[AleRebuild]: tick={} frames={} catalog={} live={}\n"),
                     st.ticks, st.frames, st.catalog_count, st.live_count);
             }
         }

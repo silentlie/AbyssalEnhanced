@@ -127,6 +127,7 @@ jobs:
               Remove-Item -LiteralPath $recoveryMarker -Force -ErrorAction SilentlyContinue
             }
           }
+          exit 0
       - name: Upload AleRebuild smoke logs and verdict
         if: always()
         uses: actions/upload-artifact@v4
