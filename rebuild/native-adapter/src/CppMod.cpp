@@ -250,11 +250,12 @@ class Adapter : public RC::CppUserModBase {
         run_pg2_and_pg3_probes();
 
         // Pure C++ game-thread tick hook — ZERO Lua scripts required.
+        // Note: first bool is one-shot (must be false for persistent per-frame tick!).
         Unreal::Hook::RegisterEngineTickPreCallback(
             [this](auto&, Unreal::UEngine*, float, bool) { this->on_game_thread_tick(); },
-            {true, true, STR("AleRebuild"), STR("GameThreadTick")});
+            {false, true, STR("AleRebuild"), STR("GameThreadTick")});
         Output::send<LogLevel::Warning>(
-            STR("[AleRebuild]: registered C++ EngineTickPreCallback (zero Lua)\n"));
+            STR("[AleRebuild]: registered persistent C++ EngineTickPreCallback (zero Lua)\n"));
     }
 
     auto on_update() -> void override {
@@ -281,23 +282,28 @@ class Adapter : public RC::CppUserModBase {
    private:
     auto on_game_thread_tick() -> void {
         ++gt_ticks_;
+        if (gt_ticks_ == 1 || gt_ticks_ == 90) {
+            Output::send<LogLevel::Warning>(
+                STR("[AleRebuild]: game_thread_tick gt={} stage={}\n"),
+                gt_ticks_, stage_.load());
+        }
         // Wait ~90 engine ticks for world, player controller, and DataTables to settle.
         if (gt_ticks_ < 90) {
             return;
         }
         const int stage = stage_.load();
         if (stage == 0) {
+            if (gt_ticks_ % 30 != 0) {
+                return;
+            }
             if (!read_live_game_data()) {
-                // Retry every 30 ticks until DT_MineralMaterial is ready (up to ~600 ticks).
-                if (gt_ticks_ < 600 && gt_ticks_ % 30 == 0) {
+                if (gt_ticks_ < 1200) {
                     return;
                 }
-                if (gt_ticks_ >= 600) {
-                    metrics_.error = "DT_MineralMaterial not found within 600 engine ticks";
-                    write_report();
-                    write_phase("error:dt_not_found");
-                    stage_.store(99);
-                }
+                metrics_.error = "DT_MineralMaterial not found within 1200 engine ticks";
+                write_report();
+                write_phase("error:dt_not_found");
+                stage_.store(99);
                 return;
             }
             stage_.store(1);
