@@ -495,3 +495,79 @@ ran a 100-cycle post-warmup soak:
 | **M4** | Visual direction + polish (Direction A) | **PARTIAL** | Direction A locked & rendered live; crown orientation & `1280×720` clipping fixed. Gap: CJK fallback font needed for `OSL_*` supply-line names |
 | **M5** | Accessibility + hardening | **BLOCKED (interactive input + nightly tools)** | Offline keyboard nav/error injection/100-cycle soak green. Gaps: live game-window mouse/keyboard forwarding into `egui::RawInput` not wired; `miri` and `llvm-cov` unavailable on stable CI |
 
+## Phase 2E — Interactive Win32 input, CJK fallback, stage profiling, calibrated soak, `llvm-cov` & Miri (2027-01-02 — `0c2935f`)
+
+Commits `100b2b3` / `a15c813` / `0c2935f` completed and verified the following against both
+`rebuild-offline-checks` (`53266896576` — **PASS**) and `homelab-rebuild-smoke`
+(`53266370211` — **PASS**, 4m44s, zero `.lua` files):
+
+- **Interactive Win32 input (`GWLP_WNDPROC` + `PostMessageW`)**:
+  - `wndprocInstalled=true`, `wndprocF8Toggles=1`, `wndprocKeysForwarded=7`,
+    `wndprocCharsForwarded=3`, `wndprocMouseForwarded=3`, `wndprocWheelForwarded=1`,
+    `wndprocEscapeSeen=true`, `cursorShown=true`.
+  - Real `VK_2` keystroke switched the persistent `LiveUiSession` to Sources
+    (`uiPageAfterInput=1`).
+  - Real `VK_ESCAPE` closed the workshop (`uiOpenAfterEscape=0`; `live_egui_interactive.png`
+    displays *"Workshop closed — no engine resources held."*).
+  - Remaining timing defect: `cursorRestored=false` because `stage == 4` exited on the same
+    tick `wndprocEscapeSeen` flipped `true`, before `step_interactive_ui_render()` cleared
+    `wants_cursor`.
+- **CJK + Vietnamese font fallback (verified live & offline)**:
+  - Single-copy `Arc` `cjk_fallback` font (`msyh.ttc` / `simsun.ttc` / `simhei.ttf` on
+    Windows; `NotoSansCJK-Regular.ttc` index 2 on Linux).
+  - Visually inspected `shot-nolua-egui-p1-cjk.png` and `live_egui_page1_src.png`:
+    `OSL_玉石商人_R2`, `OSL_通气管样本中间人_R7`, `OSL_神秘商人_R3`, and `OSL_考古学者_R8`
+    render razor-sharp inside `GCMC-Win64-Shipping.exe` with **zero tofu**.
+- **Stage-by-stage rendering profile (`1280×720`, WARP, `native_report.json`)**:
+  - Cold raw RGBA: `layout=284.35 ms`, `gpu=290.24 ms`, `readback=291.58 ms`, `total=3148.41 ms`.
+  - Warm zero-PNG RGBA: `layout=2.29 ms`, `gpu=3.99 ms`, **`readback=281.67 ms`**
+    (**97.5%** — WARP CPU-staging readback), `total=288.75 ms`.
+  - Idle skip: `skipped=true`, **`0.28 ms`**.
+  - Warm PNG: `layout=2.42 ms`, `gpu=1.89 ms`, `readback=276.67 ms`,
+    **`pngEncode=48.65 ms`** (eliminated by `ale_rebuild_ui_step_render_rgba`), `total=331.10 ms`.
+  - Game-thread upload: `gtImportTexUs=26.20 ms`, `gtSetBrushUs=0.003 ms`,
+    `transientTexClassFound=true` (direct `UTexture2D` memory transfer not yet implemented).
+- **Calibrated 100-cycle soak (`ale_rebuild_ui_step_render_rgba`)**:
+  - Control-object calibration: `controlFoundBefore=1`, `controlFoundAfter=1`.
+  - `soakCycles=100`, `soakErrors=0`, `soakResets=1` (alternating `640×360 ↔ 1280×720`,
+    DPI `1.0 ↔ 1.5`, open/close, page keys `'1'..'4'`, `ArrowDown`).
+  - `postResetCatalogCount=0`, `postResetLiveCount=0`.
+  - Working set (`MB`): `3446.99` (pre-warmup) → `3501.77` (post-warmup) → `3546.78` (c25)
+    → `3507.25` (c50) → `3503.84` (c75) → **`3504.75` (c100, net `+2.98 MB`)** → `3504.75` (post-reset).
+- **Verification & hardening (`rebuild-offline-checks` `53266896576` — ALL 3 JOBS PASS)**:
+  - `offline` (1m07s): fmt, check, `clippy -D warnings`, `nextest`, **`cbindgen` freshness + staticlib**, `simharness` S1–S7, asset validation, `cargo-deny`.
+  - `coverage` (35s, **stable** `cargo-llvm-cov`): **64.34%** workspace lines (`core/sources` 100%, `core/commissions` 99.19%, `gem-proto/geometry` 97.53%, `core/export` 96.72%, `core/lib` 94.51%, `sim/lib` 94.51%, `core/catalog` 90.18%, `core/prefs` 89.00%, `gui-proto-egui/app` 84.83%, `native-bridge/lib` 80.62%).
+  - `miri` (41s, nightly `cargo +nightly miri test -p rebuild-core` with `-Zmiri-disable-isolation`): **PASS**.
+- **Read-only CI save fixture scan**:
+  - Found 4 existing `.sav` files under `C:\UnrealCI\Fixtures\Workshop\SaveGames\` (matches
+    `docs/rebuild/02-game-resource-inventory.md:64`). No personal saves were touched.
+
+### Reconciled exact-definition matrix (`0c2935f` / `53266370211` / `53266896576`)
+
+| ID | Status | Delta vs Phase 2D |
+|---|---|---|
+| **FR-1** | **PASS** | Unchanged (read-only invariant) |
+| **FR-2** | **PASS** | Unchanged (`163/163` live `DT_MineralMaterial` rows) |
+| **FR-3** | **PASS** | **Upgraded**: CJK supply-line names (`OSL_玉石商人_R2`, etc.) now render crisply in-game with zero tofu (`shot-nolua-egui-p1-cjk.png`) |
+| **FR-4** | **UNVERIFIED (populated live)** | Live `BP_QuestSubsystem_C` resolved (`0` on fresh CI save). Authorized fixtures discovered at `C:\UnrealCI\Fixtures\Workshop\SaveGames\` for a follow-up populated-save run |
+| **FR-5** | **UNVERIFIED (populated live)** | Live character `Items` map resolved (`0` on fresh CI save); same fixture path available |
+| **FR-6** | **PASS (offline)** | Unchanged |
+| **FR-7** | **PASS** | Re-verified post-input/profiling (`postResetCatalogCount=0`, `postResetLiveCount=0`) |
+| **FR-8** | **PASS (offline + Miri)** | `rebuild-core` `prefs.rs` now passes nightly **Miri** (`53266896576`) |
+| **FR-9** | **PASS** | Unchanged |
+| **FR-10** | **PASS** | Expanded `native_report.json` with per-stage timings, Win32 input counters, control calibration |
+| **NFR-1** | **PASS** | All 3 jobs (`offline`, `coverage`, `miri`) green on `0c2935f` (`53266896576`) |
+| **NFR-2** | **PASS (mod-owned calibration)** | `controlFoundBefore=1`/`controlFoundAfter=1`, `100/100` soak `0` errors, `+2.98 MB` net delta |
+| **NFR-3** | **PARTIAL** | Warm `egui` `layout=2.29 ms`, `gpu=3.99 ms`, `idle=0.28 ms`, `pngEncode=48.65 ms` eliminated via RGBA; **`readback=281.67 ms` under WARP** dominates total frame time |
+| **NFR-4** | **PASS** | Unchanged |
+| **NFR-5** | **PASS** | Unchanged (`luaFilesStaged=0`, `luaHelperUsed=false`) |
+| **NFR-6** | **PASS (offline)** | Live panel rendered at `1280×720` in `960×540` window; `48` offline shots across `1280×720`–`3840×2160` |
+| **NFR-7** | **PASS** | Unchanged |
+| **M0** | **PASS** | Unchanged |
+| **M1** | **PASS** | Unchanged |
+| **M2** | **PASS** | Unchanged |
+| **M3** | **BLOCKED (populated live run)** | Authorized fixtures found at `C:\UnrealCI\Fixtures\Workshop\SaveGames\`; populated Commissions & Inventory read not yet executed |
+| **M4** | **PASS** | **Upgraded**: CJK fallback verified live inside `GCMC-Win64-Shipping.exe` with zero tofu |
+| **M5** | **PARTIAL / BLOCKED** | `GWLP_WNDPROC` + `PostMessageW`, `cargo-llvm-cov` (stable), and `miri` (nightly) are **now PASS**; remaining gaps: `cursorRestored=false` race on `Escape` exit, populated-save M3 run, direct `UTexture2D` memory transfer (eliminating `26.20 ms` `ImportFileAsTexture2D`), and hardware-GPU frame timing |
+
+
