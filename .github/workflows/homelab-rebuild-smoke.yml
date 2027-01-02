@@ -17,6 +17,33 @@ jobs:
       - name: Checkout current branch
         uses: actions/checkout@v4
 
+      - name: Inspect RE-UE4SS v4.0.0 UEPseudo header signatures (read-only)
+        shell: pwsh
+        run: |
+          $inc = 'C:\dev\RE-UE4SS\deps\first\Unreal\include\Unreal'
+          Write-Host "=== Top-level headers matching Hook/Table/Data/Prop/World ==="
+          Get-ChildItem -LiteralPath $inc -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match 'Hook|Table|Data|Prop|World|Object|Class|Function|Actor|Name' } |
+            Select-Object -ExpandProperty Name
+          $hooks = Join-Path $inc 'Hooks.hpp'
+          if (Test-Path -LiteralPath $hooks) {
+            Write-Host "=== Hooks.hpp ==="
+            Get-Content -LiteralPath $hooks | Select-String -Pattern 'Register|ProcessEvent|EngineTick|GameThread|Callback' -Context 0,1 | Select-Object -First 40
+          }
+          $ug = Join-Path $inc 'UObjectGlobals.hpp'
+          if (Test-Path -LiteralPath $ug) {
+            Write-Host "=== UObjectGlobals.hpp (ForEach/StaticFind/StaticConstruct/Load) ==="
+            Get-Content -LiteralPath $ug | Select-String -Pattern 'ForEachUObject|StaticFindObject|StaticConstructObject|LoadAsset|LoadObject' -Context 0,1 | Select-Object -First 40
+          }
+          $dt = Join-Path $inc 'UDataTable.hpp'
+          if (Test-Path -LiteralPath $dt) {
+            Write-Host "=== UDataTable.hpp ==="
+            Get-Content -LiteralPath $dt | Select-Object -First 80
+          } else {
+            Write-Host "=== Searching for DataTable header ==="
+            Get-ChildItem -LiteralPath $inc -Recurse -Filter '*DataTable*' | Select-Object -ExpandProperty FullName
+          }
+
       - name: Build native-bridge.lib and AleRebuild.dll on runner
         shell: pwsh
         run: |

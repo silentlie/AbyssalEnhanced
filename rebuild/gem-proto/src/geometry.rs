@@ -120,7 +120,9 @@ pub fn round_brilliant() -> Gem {
     }
 
     debug_assert_eq!(facets.len(), 57, "round brilliant must have 57 facets");
-    Gem { facets }
+    let mut gem = Gem { facets };
+    gem.orient_outward();
+    gem
 }
 
 fn dot3(a: &[f32; 3], b: &[f32; 3]) -> f32 {
@@ -238,6 +240,23 @@ mod tests {
             let n = g.facet_normal(f);
             let dot = c[0] * n[0] + c[1] * n[1] + c[2] * n[2];
             assert!(dot > 0.0, "facet centroid·normal must be positive");
+        }
+    }
+
+    #[test]
+    fn round_brilliant_orients_table_up_and_pavilion_down() {
+        let g = round_brilliant();
+        let table_n = g.facet_normal(&g.facets[0]);
+        assert!(
+            table_n[2] > 0.99,
+            "table octagon normal must face +Z, got {table_n:?}"
+        );
+        for (i, f) in g.facets[41..57].iter().enumerate() {
+            let n = g.facet_normal(f);
+            assert!(
+                n[2] < 0.0,
+                "pavilion facet {i} normal must face -Z (outward), got {n:?}"
+            );
         }
     }
 }

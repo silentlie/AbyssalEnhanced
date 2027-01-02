@@ -32,34 +32,232 @@ pub fn render_frame_events(
     )
 }
 
-fn render_frame_with_input(
-    width: u32,
-    height: u32,
-    raw: egui::RawInput,
-    mut ui: impl FnMut(&mut egui::Ui),
-) -> Vec<u8> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::default(),
-        compatible_surface: None,
-        force_fallback_adapter: false,
-        apply_limit_buckets: false,
-    }))
-    .expect("no wgpu adapter");
-    let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("proto-device"),
-        required_features: wgpu::Features::empty(),
-        required_limits: wgpu::Limits::default(),
-        ..Default::default()
-    }))
-    .expect("device request failed");
+/// Reusable headless offscreen `egui-wgpu` renderer (zero per-frame device creation,
+/// zero panics on adapter failure). Used both by offline tests and by `native-bridge`.
+pub struct OffscreenRenderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    ctx: egui::Context,
+    renderer: egui_wgpu::Renderer,
+    rt_format: wgpu::TextureFormat,
+    rt_size: (u32, u32),
+    rt_texture: Option<wgpu::Texture>,
+    rt_view: Option<wgpu::TextureView>,
+    readback: Option<wgpu::Buffer>,
+    row_len: u64,
+}
 
-    let rt_format = wgpu::TextureFormat::Bgra8UnormSrgb;
-    let ctx = egui::Context::default();
-    ctx.set_pixels_per_point(1.0);
-    // Deterministic typography for the prototype: system fonts (prototype-only;
-    // production will bundle an open-license font — doc 02 resource discipline).
-    // Named families let each visual direction (doc 05) choose serif/sans per widget.
+impl OffscreenRenderer {
+    /// Initialise the offscreen renderer, returning `Err` instead of panicking if no
+    /// suitable `wgpu` adapter/device is available (honest fallback gate).
+    pub fn new() -> Result<Self, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::default(),
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .map_err(|e| format!("no wgpu adapter: {e}"))?;
+        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("ale-egui-device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            ..Default::default()
+        }))
+        .map_err(|e| format!("wgpu device request failed: {e}"))?;
+        let rt_format = wgpu::TextureFormat::Bgra8UnormSrgb;
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        configure_fonts(&ctx);
+        let renderer =
+            egui_wgpu::Renderer::new(&device, rt_format, egui_wgpu::RendererOptions::default());
+        Ok(Self {
+            device,
+            queue,
+            ctx,
+            renderer,
+            rt_format,
+            rt_size: (0, 0),
+            rt_texture: None,
+            rt_view: None,
+            readback: None,
+            row_len: 0,
+        })
+    }
+
+    fn ensure_targets(&mut self, width: u32, height: u32) {
+        if self.rt_size == (width, height) && self.rt_texture.is_some() {
+            return;
+        }
+        let rt_texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ale-offscreen-rt"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.rt_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let rt_view = rt_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let unpadded = width as u64 * 4;
+        let row_len = unpadded.div_ceil(256) * 256;
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ale-readback"),
+            size: row_len * height as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        self.rt_size = (width, height);
+        self.rt_texture = Some(rt_texture);
+        self.rt_view = Some(rt_view);
+        self.readback = Some(readback);
+        self.row_len = row_len;
+    }
+
+    /// Render one frame of `ui` with default input (so callers do not need `egui`).
+    pub fn render_ui_rgba(
+        &mut self,
+        width: u32,
+        height: u32,
+        ui: impl FnMut(&mut egui::Ui),
+    ) -> Result<Vec<u8>, String> {
+        self.render_rgba(width, height, egui::RawInput::default(), ui)
+    }
+
+    /// Render one frame of `ui` into RGBA8 bytes, reusing the cached GPU device/target.
+    pub fn render_rgba(
+        &mut self,
+        width: u32,
+        height: u32,
+        raw: egui::RawInput,
+        mut ui: impl FnMut(&mut egui::Ui),
+    ) -> Result<Vec<u8>, String> {
+        if width == 0 || height == 0 {
+            return Err("invalid zero dimension".into());
+        }
+        self.ensure_targets(width, height);
+        let mut output = self.ctx.run_ui(raw, |root| ui(root));
+        for (id, deltas) in &output.textures_delta.set {
+            for delta in deltas {
+                self.renderer
+                    .update_texture(&self.device, &self.queue, *id, delta);
+            }
+        }
+        let free_ids = output.textures_delta.free.clone();
+        output.textures_delta.clear();
+        let clipped = self.ctx.tessellate(output.shapes, output.pixels_per_point);
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [width, height],
+            pixels_per_point: 1.0,
+        };
+        let mut enc_cb = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        let cbs =
+            self.renderer
+                .update_buffers(&self.device, &self.queue, &mut enc_cb, &clipped, &screen);
+        self.queue.submit([enc_cb.finish()]);
+        self.queue.submit(cbs);
+
+        let rt_texture = self.rt_texture.as_ref().unwrap();
+        let rt_view = self.rt_view.as_ref().unwrap();
+        let readback = self.readback.as_ref().unwrap();
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ale-egui-frame"),
+            });
+        {
+            let rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ale-egui-rp"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: rt_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.08,
+                            g: 0.07,
+                            b: 0.06,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            self.renderer
+                .render(&mut rp.forget_lifetime(), &clipped, &screen);
+        }
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: rt_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.row_len as u32),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |res| {
+                let _ = tx.send(res);
+            });
+        self.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
+            .map_err(|e| format!("wgpu poll failed: {e}"))?;
+        rx.recv()
+            .map_err(|e| format!("readback map channel failed: {e}"))?
+            .map_err(|e| format!("readback map failed: {e}"))?;
+        let unpadded = width as usize * 4;
+        let pixels = {
+            let mapped = readback
+                .slice(..)
+                .get_mapped_range()
+                .map_err(|e| format!("get_mapped_range failed: {e}"))?;
+            let mut out = Vec::with_capacity((width * height) as usize * 4);
+            for row in mapped.chunks(self.row_len as usize) {
+                for px in row[..unpadded].as_chunks::<4>().0 {
+                    out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+                }
+            }
+            out
+        };
+        readback.unmap();
+        for id in free_ids {
+            self.renderer.free_texture(&id);
+        }
+        Ok(pixels)
+    }
+}
+
+fn configure_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     let mut loaded: Vec<String> = Vec::new();
     for (name, candidates) in [
@@ -105,7 +303,6 @@ fn render_frame_with_input(
                 list.insert(0, default_font.clone());
             }
         }
-        // Named families must exist in the families fallback map, else glyphs miss.
         for name in ["arial", "georgia", "calibri"] {
             let entry = if loaded.iter().any(|l| l == name) {
                 name.to_owned()
@@ -118,6 +315,34 @@ fn render_frame_with_input(
         }
         ctx.set_fonts(fonts);
     }
+}
+
+fn render_frame_with_input(
+    width: u32,
+    height: u32,
+    raw: egui::RawInput,
+    mut ui: impl FnMut(&mut egui::Ui),
+) -> Vec<u8> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::default(),
+        compatible_surface: None,
+        force_fallback_adapter: false,
+        apply_limit_buckets: false,
+    }))
+    .expect("no wgpu adapter");
+    let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("proto-device"),
+        required_features: wgpu::Features::empty(),
+        required_limits: wgpu::Limits::default(),
+        ..Default::default()
+    }))
+    .expect("device request failed");
+
+    let rt_format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let ctx = egui::Context::default();
+    ctx.set_pixels_per_point(1.0);
+    configure_fonts(&ctx);
     let mut renderer =
         egui_wgpu::Renderer::new(&device, rt_format, egui_wgpu::RendererOptions::default());
 

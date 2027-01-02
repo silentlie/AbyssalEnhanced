@@ -78,14 +78,16 @@ impl Direction {
     }
 }
 
-pub struct App {
-    pub engine: SimEngine,
+pub struct App<E: EngineAdapter = SimEngine> {
+    pub engine: E,
     pub opened: bool,
     pub search: String,
     pub family: Option<String>,
     pub selected: Option<MineralId>,
     pub error: Option<String>,
     pub direction: Direction,
+    /// Badge shown in the top bar ("SIMULATED DATA" offline vs "LIVE GAME DATA").
+    pub data_badge: &'static str,
     // Filter algebra controls (doc 01 #6 semantics, core::catalog).
     pub rank_min: Option<u32>,
     pub rank_max: Option<u32>,
@@ -111,7 +113,7 @@ pub struct App {
     search_focused: bool,
 }
 
-impl App {
+impl App<SimEngine> {
     pub fn new(direction: Direction) -> Self {
         Self::with_prefs(direction, None)
     }
@@ -122,8 +124,25 @@ impl App {
             .as_ref()
             .map(|p| SessionPrefs::load(p))
             .unwrap_or_default();
-        let availability_only = prefs.default_licence_only;
         let engine = SimEngine::new();
+        Self::with_engine_and_prefs(direction, engine, "SIMULATED DATA", prefs, path)
+    }
+}
+
+impl<E: EngineAdapter> App<E> {
+    /// Construct the exact same UI over any `EngineAdapter` (live or simulated).
+    pub fn with_engine(direction: Direction, engine: E, data_badge: &'static str) -> Self {
+        Self::with_engine_and_prefs(direction, engine, data_badge, SessionPrefs::default(), None)
+    }
+
+    pub fn with_engine_and_prefs(
+        direction: Direction,
+        engine: E,
+        data_badge: &'static str,
+        prefs: SessionPrefs,
+        prefs_path: Option<PathBuf>,
+    ) -> Self {
+        let availability_only = prefs.default_licence_only;
         let last_world = engine.world_identity();
         Self {
             engine,
@@ -133,6 +152,7 @@ impl App {
             selected: None,
             error: None,
             direction,
+            data_badge,
             rank_min: None,
             rank_max: None,
             availability_only,
@@ -147,7 +167,7 @@ impl App {
             inventory_query: String::new(),
             last_world,
             prefs,
-            prefs_path: path,
+            prefs_path,
             gem_cache: None,
             session: None,
             search_focused: false,
@@ -399,7 +419,7 @@ impl App {
                 self.search_focused = resp.has_focus();
                 // Data-source badge: simulated vs native must never be confused (doc 07).
                 ui.label(
-                    egui::RichText::new("SIMULATED DATA")
+                    egui::RichText::new(self.data_badge)
                         .color(theme.accent)
                         .small(),
                 );

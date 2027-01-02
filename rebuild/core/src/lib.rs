@@ -191,6 +191,12 @@ pub trait EngineAdapter {
     fn inventory(&self) -> commissions::InventorySnapshot {
         commissions::InventorySnapshot::default()
     }
+    /// Open a UI session handle (tracked for lifecycle/orphan accounting).
+    fn open_session(&mut self) -> ResourceHandle {
+        ResourceHandle("ui_panel_session".into())
+    }
+    /// Release a UI session handle on close.
+    fn close_session(&mut self, _handle: &ResourceHandle) {}
 }
 
 // --- Engine-facing payload boundary (Phase 1G defects D6/D7 regression targets) --

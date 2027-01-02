@@ -268,6 +268,12 @@ impl EngineAdapter for SimEngine {
     fn inventory(&self) -> rebuild_core::commissions::InventorySnapshot {
         fixtures::sample_inventory()
     }
+    fn open_session(&mut self) -> ResourceHandle {
+        SimEngine::open_session(self)
+    }
+    fn close_session(&mut self, handle: &ResourceHandle) {
+        SimEngine::close_session(self, handle);
+    }
 }
 
 #[cfg(test)]

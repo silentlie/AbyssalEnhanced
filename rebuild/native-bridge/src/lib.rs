@@ -13,7 +13,11 @@
 
 use rebuild_core::{
     catalog::{sanitize_family_name, Availability},
-    fixtures, CatalogRecord, MineralId, Money, MAX_PAYLOAD_BYTES,
+    commissions::{CommissionSource, InventorySnapshot, ItemStack, RawCommission},
+    fixtures,
+    sources::{MerchantKind, OreComposition, PoolId, SourcePool, SupplyLine},
+    CatalogRecord, EngineAdapter, LicenceLevel, MineralId, Money, ResourceHandle, WorldId,
+    MAX_PAYLOAD_BYTES,
 };
 use std::os::raw::{c_char, c_int};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -42,13 +46,58 @@ struct BridgeState {
     /// When true, `catalog` holds real game-ingested records and NEVER falls back to fixtures.
     live_mode: bool,
     catalog: Vec<CatalogRecord>,
+    ore_compositions: Vec<OreComposition>,
+    supply_lines: Vec<SupplyLine>,
+    raw_commissions: Vec<RawCommission>,
+    inventory_items: Vec<ItemStack>,
     /// Owned-resource accounting: handles granted to the engine side.
     live: Vec<String>,
+}
+
+/// Snapshot-backed `EngineAdapter` passed into the EXACT same `gui_proto_egui::app::App`
+/// UI code path used offline — zero synthetic records substituted in live mode.
+#[derive(Clone)]
+struct LiveSnapshotEngine {
+    world: WorldId,
+    catalog: Vec<CatalogRecord>,
+    ore_compositions: Vec<OreComposition>,
+    supply_lines: Vec<SupplyLine>,
+    raw_commissions: Vec<RawCommission>,
+    inventory: InventorySnapshot,
+}
+
+impl EngineAdapter for LiveSnapshotEngine {
+    fn world_identity(&self) -> WorldId {
+        self.world
+    }
+    fn catalog(&self) -> Vec<CatalogRecord> {
+        self.catalog.clone()
+    }
+    fn request_resource(&mut self, handle: &ResourceHandle) -> bool {
+        !handle.0.is_empty()
+    }
+    fn ore_compositions(&self) -> Vec<OreComposition> {
+        self.ore_compositions.clone()
+    }
+    fn supply_lines(&self) -> Vec<SupplyLine> {
+        self.supply_lines.clone()
+    }
+    fn raw_commissions(&self) -> Vec<RawCommission> {
+        self.raw_commissions.clone()
+    }
+    fn inventory(&self) -> InventorySnapshot {
+        self.inventory.clone()
+    }
 }
 
 fn state() -> &'static Mutex<Option<BridgeState>> {
     static STATE: OnceLock<Mutex<Option<BridgeState>>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new(None))
+}
+
+fn egui_renderer() -> &'static Mutex<Option<gui_proto_egui::OffscreenRenderer>> {
+    static RENDERER: OnceLock<Mutex<Option<gui_proto_egui::OffscreenRenderer>>> = OnceLock::new();
+    RENDERER.get_or_init(|| Mutex::new(None))
 }
 
 /// Lock with poison recovery: a guarded panic must not wedge later calls.
@@ -86,6 +135,10 @@ pub extern "C" fn ale_rebuild_init() -> c_int {
             frames: 0,
             live_mode: false,
             catalog: fixtures::representative_catalogue(),
+            ore_compositions: Vec::new(),
+            supply_lines: Vec::new(),
+            raw_commissions: Vec::new(),
+            inventory_items: Vec::new(),
             live: Vec::new(),
         });
         0
@@ -100,6 +153,7 @@ pub extern "C" fn ale_rebuild_shutdown() -> c_int {
             s.live.clear(); // owned resources released here, not by the engine
         }
         *lock() = None;
+        *egui_renderer().lock().unwrap_or_else(|e| e.into_inner()) = None;
         0
     })
 }
@@ -609,8 +663,318 @@ pub extern "C" fn ale_rebuild_reset_for_world_change(new_world_id: u32) -> c_int
                 if st.live_mode {
                     st.catalog.clear();
                 }
+                st.ore_compositions.clear();
+                st.supply_lines.clear();
+                st.raw_commissions.clear();
+                st.inventory_items.clear();
                 0
             }
+        }
+    })
+}
+
+/// Clear all M3 live collections before ingesting a fresh snapshot.
+/// Returns 0 on success, 1 if uninitialised.
+#[no_mangle]
+pub extern "C" fn ale_rebuild_begin_live_m3() -> c_int {
+    guarded!(|| {
+        match lock().as_mut() {
+            None => 1,
+            Some(st) => {
+                st.live_mode = true;
+                st.ore_compositions.clear();
+                st.supply_lines.clear();
+                st.raw_commissions.clear();
+                st.inventory_items.clear();
+                0
+            }
+        }
+    })
+}
+
+/// Ingest one live ore-composition pool candidate row (#14).
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub extern "C" fn ale_rebuild_push_live_ore_pool(
+    ore_id_ptr: *const c_char,
+    ore_id_len: usize,
+    ore_name_ptr: *const c_char,
+    ore_name_len: usize,
+    pool_id_ptr: *const c_char,
+    pool_id_len: usize,
+    weight: u32,
+    mineral_id_ptr: *const c_char,
+    mineral_id_len: usize,
+) -> c_int {
+    guarded!(|| {
+        let ore_id = match read_cstr(ore_id_ptr, ore_id_len) {
+            Ok(s) if !s.trim().is_empty() => s.trim().to_owned(),
+            _ => return 3,
+        };
+        let ore_name = if ore_name_len == 0 || ore_name_ptr.is_null() {
+            ore_id.clone()
+        } else {
+            match read_cstr(ore_name_ptr, ore_name_len) {
+                Ok(s) if !s.trim().is_empty() => s.trim().to_owned(),
+                Ok(_) => ore_id.clone(),
+                Err(c) => return c,
+            }
+        };
+        let pool_id = match read_cstr(pool_id_ptr, pool_id_len) {
+            Ok(s) if !s.trim().is_empty() => s.trim().to_owned(),
+            _ => return 3,
+        };
+        let mineral_id = match read_cstr(mineral_id_ptr, mineral_id_len) {
+            Ok(s) if !s.trim().is_empty() => s.trim().to_owned(),
+            _ => return 3,
+        };
+        match lock().as_mut() {
+            None => 1,
+            Some(st) => {
+                st.live_mode = true;
+                let comp = if let Some(existing) =
+                    st.ore_compositions.iter_mut().find(|c| c.id == ore_id)
+                {
+                    existing
+                } else {
+                    st.ore_compositions.push(OreComposition {
+                        id: ore_id,
+                        display_name: ore_name,
+                        pools: Vec::new(),
+                        sdf_configs: Vec::new(),
+                    });
+                    st.ore_compositions.last_mut().unwrap()
+                };
+                if let Some(pool) = comp.pools.iter_mut().find(|p| p.id.0 == pool_id) {
+                    pool.weight = weight;
+                    if !pool.mineral_ids.iter().any(|m| m.0 == mineral_id) {
+                        pool.mineral_ids.push(MineralId(mineral_id));
+                    }
+                } else {
+                    comp.pools.push(SourcePool {
+                        id: PoolId(pool_id),
+                        weight,
+                        mineral_ids: vec![MineralId(mineral_id)],
+                    });
+                }
+                0
+            }
+        }
+    })
+}
+
+/// Ingest one live `PDA_OreSupplyLine_C` row (#12/#15).
+/// `merchant_kind`: 0 = Merchant, 1 = DirectMerchant, 2 = RecordingAsset.
+/// `open_license_level`: 0 = None, 1 = Basic, 2 = Advanced, 3+ = Master.
+#[no_mangle]
+pub extern "C" fn ale_rebuild_push_live_supply_line(
+    id_ptr: *const c_char,
+    id_len: usize,
+    pool_id_ptr: *const c_char,
+    pool_id_len: usize,
+    merchant_kind: u8,
+    open_license_level: u8,
+) -> c_int {
+    guarded!(|| {
+        let id = match read_cstr(id_ptr, id_len) {
+            Ok(s) if !s.trim().is_empty() => s.trim().to_owned(),
+            _ => return 3,
+        };
+        let pool_id = match read_cstr(pool_id_ptr, pool_id_len) {
+            Ok(s) if !s.trim().is_empty() => s.trim().to_owned(),
+            _ => return 3,
+        };
+        let kind = match merchant_kind {
+            0 => MerchantKind::Merchant,
+            1 => MerchantKind::DirectMerchant,
+            _ => MerchantKind::RecordingAsset,
+        };
+        let lic = match open_license_level {
+            0 => LicenceLevel::None,
+            1 => LicenceLevel::Basic,
+            2 => LicenceLevel::Advanced,
+            _ => LicenceLevel::Master,
+        };
+        match lock().as_mut() {
+            None => 1,
+            Some(st) => {
+                st.live_mode = true;
+                st.supply_lines.push(SupplyLine {
+                    id,
+                    pool: PoolId(pool_id),
+                    merchant_kind: kind,
+                    open_license_level: lic,
+                });
+                0
+            }
+        }
+    })
+}
+
+/// Ingest one live commission record (#16).
+/// `source_kind`: 0 = Journal, 1 = Offer. `authored_quest`: 0/1.
+#[no_mangle]
+pub extern "C" fn ale_rebuild_push_live_commission(
+    source_kind: u8,
+    quest_id_ptr: *const c_char,
+    quest_id_len: usize,
+    state_raw: u32,
+    authored_quest: u8,
+) -> c_int {
+    guarded!(|| {
+        let quest_id = match read_cstr(quest_id_ptr, quest_id_len) {
+            Ok(s) if !s.trim().is_empty() => s.trim().to_owned(),
+            _ => return 3,
+        };
+        let source = if source_kind == 0 {
+            CommissionSource::Journal
+        } else {
+            CommissionSource::Offer
+        };
+        match lock().as_mut() {
+            None => 1,
+            Some(st) => {
+                st.live_mode = true;
+                st.raw_commissions.push(RawCommission {
+                    source,
+                    quest_id,
+                    state_raw,
+                    authored_quest: authored_quest != 0,
+                });
+                0
+            }
+        }
+    })
+}
+
+/// Ingest one live character-items-only inventory entry (#18).
+#[no_mangle]
+pub extern "C" fn ale_rebuild_push_live_inventory_item(
+    mineral_id_ptr: *const c_char,
+    mineral_id_len: usize,
+    quantity: u32,
+) -> c_int {
+    guarded!(|| {
+        let mineral_id = match read_cstr(mineral_id_ptr, mineral_id_len) {
+            Ok(s) if !s.trim().is_empty() => s.trim().to_owned(),
+            _ => return 3,
+        };
+        match lock().as_mut() {
+            None => 1,
+            Some(st) => {
+                st.live_mode = true;
+                st.inventory_items.push(ItemStack {
+                    mineral: MineralId(mineral_id),
+                    count: quantity,
+                });
+                0
+            }
+        }
+    })
+}
+
+/// Render the real Direction A `egui` application (`gui_proto_egui::app::App`) offscreen
+/// using the cached `OffscreenRenderer` and save it as an RGBA8 PNG.
+/// `page`: 0 = Catalogue, 1 = Sources, 2 = Commissions, 3 = Inventory.
+/// Returns 0 on success, -4 if `wgpu` adapter/device is unavailable (honest fallback),
+/// -2 on PNG write failure, 1 if uninitialised, 3 on invalid payload.
+///
+/// # Safety
+///
+/// If `out_elapsed_us` is non-null it must point to a valid `uint64_t`.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn ale_rebuild_render_egui_png(
+    out_path_ptr: *const c_char,
+    out_path_len: usize,
+    width: u32,
+    height: u32,
+    page: u8,
+    open: u8,
+    selected_idx: i32,
+    search_ptr: *const c_char,
+    search_len: usize,
+    out_elapsed_us: *mut u64,
+) -> c_int {
+    guarded!(|| {
+        if width == 0 || height == 0 {
+            return -1;
+        }
+        let path = match read_cstr(out_path_ptr, out_path_len) {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        let search = if search_len == 0 || search_ptr.is_null() {
+            String::new()
+        } else {
+            match read_cstr(search_ptr, search_len) {
+                Ok(s) => s,
+                Err(code) => return code,
+            }
+        };
+        let (snapshot, badge) = match lock().as_ref() {
+            None => return 1,
+            Some(st) => (
+                LiveSnapshotEngine {
+                    world: WorldId(st.world),
+                    catalog: st.catalog.clone(),
+                    ore_compositions: st.ore_compositions.clone(),
+                    supply_lines: st.supply_lines.clone(),
+                    raw_commissions: st.raw_commissions.clone(),
+                    inventory: InventorySnapshot::from_character_items(
+                        st.inventory_items.iter().cloned(),
+                    ),
+                },
+                if st.live_mode {
+                    "LIVE GAME DATA"
+                } else {
+                    "SIMULATED DATA"
+                },
+            ),
+        };
+        let mut app = gui_proto_egui::app::App::with_engine(
+            gui_proto_egui::app::Direction::A,
+            snapshot,
+            badge,
+        );
+        if open != 0 {
+            app.open();
+        }
+        app.page = match page {
+            1 => gui_proto_egui::app::Page::Sources,
+            2 => gui_proto_egui::app::Page::Commissions,
+            3 => gui_proto_egui::app::Page::Inventory,
+            _ => gui_proto_egui::app::Page::Catalogue,
+        };
+        app.search = search;
+        if selected_idx >= 0 {
+            let rows = app.filtered();
+            if let Some(rec) = rows.get(selected_idx as usize) {
+                app.selected = Some(rec.id.clone());
+            }
+        }
+
+        let t0 = std::time::Instant::now();
+        let mut guard = egui_renderer().lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            match gui_proto_egui::OffscreenRenderer::new() {
+                Ok(r) => *guard = Some(r),
+                Err(_) => return -4,
+            }
+        }
+        let renderer = guard.as_mut().unwrap();
+        let rgba = match renderer.render_ui_rgba(width, height, |ui| app.ui(ui)) {
+            Ok(px) => px,
+            Err(_) => return -4,
+        };
+        let elapsed_us = t0.elapsed().as_micros() as u64;
+        if !out_elapsed_us.is_null() {
+            // SAFETY: caller guarantees `out_elapsed_us` is valid when non-null.
+            unsafe { *out_elapsed_us = elapsed_us };
+        }
+        match write_rgba_png(&path, width, height, rgba) {
+            Ok(()) => 0,
+            Err(code) => code,
         }
     })
 }
@@ -966,5 +1330,128 @@ mod tests {
             assert_eq!(st.live_count, 0);
             assert_eq!(ale_rebuild_shutdown(), 0);
         });
+    }
+
+    #[test]
+    fn m3_live_ingestion_and_egui_offscreen_render_work_end_to_end() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(ale_rebuild_init(), 0);
+        assert_eq!(ale_rebuild_begin_live_catalog(), 0);
+        assert_eq!(ale_rebuild_begin_live_m3(), 0);
+
+        let id = "BreathOfHuanyin";
+        let nm = "Breath of Vasternity";
+        let fam = "MaterialInstanceConstant /Game/M/Material_Organic.Material_Organic";
+        assert_eq!(
+            ale_rebuild_push_live_mineral(
+                id.as_ptr() as *const c_char,
+                id.len(),
+                nm.as_ptr() as *const c_char,
+                nm.len(),
+                fam.as_ptr() as *const c_char,
+                fam.len(),
+                10,
+                0,
+                13,
+                153,
+                196,
+                132,
+            ),
+            0
+        );
+        let ore_id = "Ore_Jade";
+        let ore_nm = "Jade-like Ore";
+        let pool_id = "Pool_Main";
+        assert_eq!(
+            ale_rebuild_push_live_ore_pool(
+                ore_id.as_ptr() as *const c_char,
+                ore_id.len(),
+                ore_nm.as_ptr() as *const c_char,
+                ore_nm.len(),
+                pool_id.as_ptr() as *const c_char,
+                pool_id.len(),
+                100,
+                id.as_ptr() as *const c_char,
+                id.len(),
+            ),
+            0
+        );
+        let line_id = "Line_CrystalMerchant";
+        assert_eq!(
+            ale_rebuild_push_live_supply_line(
+                line_id.as_ptr() as *const c_char,
+                line_id.len(),
+                pool_id.as_ptr() as *const c_char,
+                pool_id.len(),
+                0,
+                1,
+            ),
+            0
+        );
+        let q1 = "Q_Journal_1";
+        let q2 = "Q_Offer_1";
+        let q3 = "Q_Authored_1";
+        assert_eq!(
+            ale_rebuild_push_live_commission(0, q1.as_ptr() as *const c_char, q1.len(), 0, 0),
+            0
+        );
+        assert_eq!(
+            ale_rebuild_push_live_commission(1, q2.as_ptr() as *const c_char, q2.len(), 1, 0),
+            0
+        );
+        assert_eq!(
+            ale_rebuild_push_live_commission(0, q3.as_ptr() as *const c_char, q3.len(), 0, 1),
+            0
+        );
+        assert_eq!(
+            ale_rebuild_push_live_inventory_item(id.as_ptr() as *const c_char, id.len(), 3),
+            0
+        );
+
+        let dir = std::env::temp_dir().join(format!("ale_egui_abi_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut pngs = Vec::new();
+        for page in 0u8..4u8 {
+            let p = dir.join(format!("page_{page}.png"));
+            let ps = p.to_str().unwrap();
+            let mut us = 0u64;
+            let rc = unsafe {
+                ale_rebuild_render_egui_png(
+                    ps.as_ptr() as *const c_char,
+                    ps.len(),
+                    640,
+                    360,
+                    page,
+                    1,
+                    0,
+                    std::ptr::null(),
+                    0,
+                    &mut us,
+                )
+            };
+            assert_eq!(rc, 0, "egui page {page} failed with rc={rc}");
+            let bytes = std::fs::read(&p).expect("png exists");
+            assert!(bytes.len() > 500, "png too small");
+            pngs.push(bytes);
+        }
+        assert_ne!(pngs[0], pngs[1], "Catalogue and Sources pages must differ");
+        assert_ne!(
+            pngs[1], pngs[2],
+            "Sources and Commissions pages must differ"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(ale_rebuild_reset_for_world_change(7), 0);
+        {
+            let g = lock();
+            let st = g.as_ref().unwrap();
+            assert_eq!(st.world, 7);
+            assert!(st.catalog.is_empty());
+            assert!(st.ore_compositions.is_empty());
+            assert!(st.supply_lines.is_empty());
+            assert!(st.raw_commissions.is_empty());
+            assert!(st.inventory_items.is_empty());
+        }
+        assert_eq!(ale_rebuild_shutdown(), 0);
     }
 }

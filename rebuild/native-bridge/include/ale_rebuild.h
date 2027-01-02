@@ -151,6 +151,64 @@ int ale_rebuild_render_live_mineral_png(const char *id_ptr,
 /// Returns 0 on success, 1 if uninitialised.
 int ale_rebuild_reset_for_world_change(uint32_t new_world_id);
 
+/// Clear all M3 live collections before ingesting a fresh snapshot.
+/// Returns 0 on success, 1 if uninitialised.
+int ale_rebuild_begin_live_m3();
+
+/// Ingest one live ore-composition pool candidate row (#14).
+int ale_rebuild_push_live_ore_pool(const char *ore_id_ptr,
+                                   uintptr_t ore_id_len,
+                                   const char *ore_name_ptr,
+                                   uintptr_t ore_name_len,
+                                   const char *pool_id_ptr,
+                                   uintptr_t pool_id_len,
+                                   uint32_t weight,
+                                   const char *mineral_id_ptr,
+                                   uintptr_t mineral_id_len);
+
+/// Ingest one live `PDA_OreSupplyLine_C` row (#12/#15).
+/// `merchant_kind`: 0 = Merchant, 1 = DirectMerchant, 2 = RecordingAsset.
+/// `open_license_level`: 0 = None, 1 = Basic, 2 = Advanced, 3+ = Master.
+int ale_rebuild_push_live_supply_line(const char *id_ptr,
+                                      uintptr_t id_len,
+                                      const char *pool_id_ptr,
+                                      uintptr_t pool_id_len,
+                                      uint8_t merchant_kind,
+                                      uint8_t open_license_level);
+
+/// Ingest one live commission record (#16).
+/// `source_kind`: 0 = Journal, 1 = Offer. `authored_quest`: 0/1.
+int ale_rebuild_push_live_commission(uint8_t source_kind,
+                                     const char *quest_id_ptr,
+                                     uintptr_t quest_id_len,
+                                     uint32_t state_raw,
+                                     uint8_t authored_quest);
+
+/// Ingest one live character-items-only inventory entry (#18).
+int ale_rebuild_push_live_inventory_item(const char *mineral_id_ptr,
+                                         uintptr_t mineral_id_len,
+                                         uint32_t quantity);
+
+/// Render the real Direction A `egui` application (`gui_proto_egui::app::App`) offscreen
+/// using the cached `OffscreenRenderer` and save it as an RGBA8 PNG.
+/// `page`: 0 = Catalogue, 1 = Sources, 2 = Commissions, 3 = Inventory.
+/// Returns 0 on success, -4 if `wgpu` adapter/device is unavailable (honest fallback),
+/// -2 on PNG write failure, 1 if uninitialised, 3 on invalid payload.
+///
+/// # Safety
+///
+/// If `out_elapsed_us` is non-null it must point to a valid `uint64_t`.
+int ale_rebuild_render_egui_png(const char *out_path_ptr,
+                                uintptr_t out_path_len,
+                                uint32_t width,
+                                uint32_t height,
+                                uint8_t page,
+                                uint8_t open,
+                                int32_t selected_idx,
+                                const char *search_ptr,
+                                uintptr_t search_len,
+                                uint64_t *out_elapsed_us);
+
 /// Test-only entry: proves a panic inside a guarded entry yields the error code and
 /// never unwinds into C++ (ABI panic-safety regression).
 int ale_rebuild_test_panic_guard();
