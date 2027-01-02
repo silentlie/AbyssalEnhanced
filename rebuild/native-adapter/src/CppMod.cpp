@@ -12,6 +12,9 @@
 // only on runners that have the toolchain.
 
 #include <cstdint>
+#include <cstdio>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -27,10 +30,10 @@ class Adapter : public RC::CppUserModBase {
    public:
     Adapter() {
         ModName = STR("AleRebuild");
-        ModVersion = STR("0.2");
+        ModVersion = STR("0.3");
         ModAuthors = STR("AbyssalEnhanced");
         ModDescription =
-            STR("Rust rebuild vertical slice: C ABI bridge + M2 P-G2/P-G3 probes.");
+            STR("Rust rebuild vertical slice: Direction A live catalogue + gem-proto renderer.");
         Output::send<LogLevel::Warning>(STR("[AleRebuild]: init\n"));
         ale_rebuild_init();
     }
@@ -43,9 +46,12 @@ class Adapter : public RC::CppUserModBase {
     }
 
     auto on_update() -> void override {
-        // Event-loop thread: counters only. No engine access here (legacy finding).
+        // Event-loop thread: counters + pure Rust/file render jobs only (no UE access).
         ++frames_;
         ale_rebuild_tick(0, frames_);
+        if (frames_ % 4 == 0) {
+            poll_render_request();
+        }
         if (frames_ % 60 == 0) {
             AleRebuildStatus st{};
             if (ale_rebuild_status(&st) == 0) {
@@ -57,6 +63,44 @@ class Adapter : public RC::CppUserModBase {
     }
 
    private:
+    static auto poll_render_request() -> void {
+        constexpr const char* kReq = "C:\\UnrealCI\\Artifacts\\rebuild-smoke\\render_req.txt";
+        constexpr const char* kDone = "C:\\UnrealCI\\Artifacts\\rebuild-smoke\\render_done.txt";
+        std::ifstream in(kReq);
+        if (!in.is_open()) {
+            return;
+        }
+        std::string id;
+        int r = 0, g = 0, b = 0;
+        std::string out_path;
+        if (!(in >> id >> r >> g >> b >> out_path)) {
+            in.close();
+            std::remove(kReq);
+            return;
+        }
+        in.close();
+        std::remove(kReq);
+
+        const auto clamp_u8 = [](int v) -> uint8_t {
+            if (v < 0) return 0;
+            if (v > 255) return 255;
+            return static_cast<uint8_t>(v);
+        };
+        uint64_t elapsed_us = 0;
+        const int rc = ale_rebuild_write_pg3_png(
+            out_path.c_str(), out_path.size(), 256, 256,
+            clamp_u8(r), clamp_u8(g), clamp_u8(b),
+            0.55f, -0.82f, 110.0f, &elapsed_us);
+        std::ofstream out(kDone, std::ios::trunc);
+        if (out.is_open()) {
+            out << id << " " << rc << " " << elapsed_us << "\n";
+        }
+        const std::wstring wid(id.begin(), id.end());
+        Output::send<LogLevel::Warning>(
+            STR("[AleRebuild]: rendered id={} rgb=({},{},{}) rc={} us={}\n"),
+            wid, r, g, b, rc, elapsed_us);
+    }
+
     static auto count_distinct_rgba(const std::vector<uint8_t>& buf) -> size_t {
         std::unordered_set<uint32_t> seen;
         for (size_t i = 0; i + 3 < buf.size(); i += 4) {
@@ -71,17 +115,16 @@ class Adapter : public RC::CppUserModBase {
 
     static auto run_pg2_and_pg3_probes() -> void {
         // P-G2 calibration buffer: proves >= 2 distinct opaque colours cross the ABI.
-        // GPU upload to a mod-owned UTextureRenderTarget2D must happen on the game thread.
         constexpr uint32_t kPg2Size = 64;
         std::vector<uint8_t> pg2(kPg2Size * kPg2Size * 4, 0);
         const int pg2_bytes = ale_rebuild_pg2_test_pattern(
             pg2.data(), kPg2Size, kPg2Size, pg2.size());
         Output::send<LogLevel::Warning>(
-            STR("[AleRebuild]: P-G2 pattern bytes={} distinct_colors={} rt_upload=pending_game_thread\n"),
+            STR("[AleRebuild]: P-G2 pattern bytes={} distinct_colors={}\n"),
             pg2_bytes,
             pg2_bytes > 0 ? count_distinct_rgba(pg2) : 0);
 
-        // P-G3 CPU raster timing at 256x256 and 640x480 (Amethyst tint 154,86,188).
+        // P-G3 CPU raster timing at 256x256 and 640x480 (crown-facing elevation -0.82 rad).
         struct Case {
             uint32_t w;
             uint32_t h;
@@ -93,29 +136,11 @@ class Adapter : public RC::CppUserModBase {
             uint64_t elapsed_us = 0;
             const int bytes = ale_rebuild_pg3_render_gem(
                 buf.data(), c.w, c.h, buf.size(),
-                154, 86, 188, 0.6f, 0.9f, c.scale, &elapsed_us);
+                154, 86, 188, 0.55f, -0.82f, c.scale, &elapsed_us);
             Output::send<LogLevel::Warning>(
                 STR("[AleRebuild]: P-G3 gem {}x{} bytes={} distinct_colors={} cpu_us={}\n"),
                 c.w, c.h, bytes, bytes > 0 ? count_distinct_rgba(buf) : 0, elapsed_us);
         }
-
-        // Write real Rust-generated PNGs for game-thread UTexture2D import & visible display.
-        const char* p_pg2 = "C:\\UnrealCI\\Artifacts\\rebuild-smoke\\pg2_pattern.png";
-        const char* p_ame = "C:\\UnrealCI\\Artifacts\\rebuild-smoke\\pg3_amethyst.png";
-        const char* p_eme = "C:\\UnrealCI\\Artifacts\\rebuild-smoke\\pg3_emerald.png";
-        const int rc_pg2 = ale_rebuild_write_pg2_png(
-            p_pg2, std::char_traits<char>::length(p_pg2), 256, 256);
-        uint64_t us_ame = 0;
-        const int rc_ame = ale_rebuild_write_pg3_png(
-            p_ame, std::char_traits<char>::length(p_ame), 256, 256,
-            154, 86, 188, 0.6f, 0.9f, 110.0f, &us_ame);
-        uint64_t us_eme = 0;
-        const int rc_eme = ale_rebuild_write_pg3_png(
-            p_eme, std::char_traits<char>::length(p_eme), 256, 256,
-            22, 163, 74, 0.6f, 0.9f, 110.0f, &us_eme);
-        Output::send<LogLevel::Warning>(
-            STR("[AleRebuild]: M2 pngs pg2_rc={} amethyst_rc={} (us={}) emerald_rc={} (us={})\n"),
-            rc_pg2, rc_ame, us_ame, rc_eme, us_eme);
     }
 
     unsigned long long frames_ = 0;
