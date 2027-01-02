@@ -853,9 +853,14 @@ class Adapter : public RC::CppUserModBase {
                 }
             }
             metrics_.control_found_before = count_control_object(root_widget_);
+            stage_.store(21);
+            gt_wait_until_ = gt_ticks_ + 8;  // let Unreal composite fid=1 before screenshot
+            return;
+        }
+        if (stage == 21 && gt_ticks_ >= gt_wait_until_) {
             write_phase("1");
             stage_.store(3);
-            gt_wait_until_ = gt_ticks_ + 45;
+            gt_wait_until_ = gt_ticks_ + 90;  // give Capture-GameClient ~6s to capture p0
             return;
         }
         if (stage == 3 && gt_ticks_ >= gt_wait_until_) {
@@ -877,6 +882,11 @@ class Adapter : public RC::CppUserModBase {
                     metrics_.error = "Forced inmem backend failed on page 1: " + metrics_.inmem_error;
                 }
             }
+            stage_.store(31);
+            gt_wait_until_ = gt_ticks_ + 8;  // let Unreal composite fid=2 before screenshot
+            return;
+        }
+        if (stage == 31 && gt_ticks_ >= gt_wait_until_) {
             write_phase("interactive_ready");
             stage_.store(4);
             gt_wait_until_ = gt_ticks_ + 600;  // allow full Win32 PostMessageW sequence

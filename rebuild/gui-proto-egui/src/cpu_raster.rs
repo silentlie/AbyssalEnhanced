@@ -91,10 +91,30 @@ impl CpuTexture {
         let w01 = itx * ty;
         let w11 = tx * ty;
 
-        let r = (p00[0] as u32 * w00 + p10[0] as u32 * w10 + p01[0] as u32 * w01 + p11[0] as u32 * w11 + 32768) >> 16;
-        let g = (p00[1] as u32 * w00 + p10[1] as u32 * w10 + p01[1] as u32 * w01 + p11[1] as u32 * w11 + 32768) >> 16;
-        let b = (p00[2] as u32 * w00 + p10[2] as u32 * w10 + p01[2] as u32 * w01 + p11[2] as u32 * w11 + 32768) >> 16;
-        let a = (p00[3] as u32 * w00 + p10[3] as u32 * w10 + p01[3] as u32 * w01 + p11[3] as u32 * w11 + 32768) >> 16;
+        let r = (p00[0] as u32 * w00
+            + p10[0] as u32 * w10
+            + p01[0] as u32 * w01
+            + p11[0] as u32 * w11
+            + 32768)
+            >> 16;
+        let g = (p00[1] as u32 * w00
+            + p10[1] as u32 * w10
+            + p01[1] as u32 * w01
+            + p11[1] as u32 * w11
+            + 32768)
+            >> 16;
+        let b = (p00[2] as u32 * w00
+            + p10[2] as u32 * w10
+            + p01[2] as u32 * w01
+            + p11[2] as u32 * w11
+            + 32768)
+            >> 16;
+        let a = (p00[3] as u32 * w00
+            + p10[3] as u32 * w10
+            + p01[3] as u32 * w01
+            + p11[3] as u32 * w11
+            + 32768)
+            >> 16;
         [r as u8, g as u8, b as u8, a as u8]
     }
 
@@ -112,7 +132,8 @@ impl CpuTexture {
             }
             let dst_off = dy * self.width + px;
             let src_off = row * pw;
-            self.pixels[dst_off..dst_off + copy_w].copy_from_slice(&pixels[src_off..src_off + copy_w]);
+            self.pixels[dst_off..dst_off + copy_w]
+                .copy_from_slice(&pixels[src_off..src_off + copy_w]);
         }
     }
 }
@@ -150,7 +171,9 @@ impl CpuRenderer {
             last_op_profile: CpuOpProfile::default(),
             last_frame_digest: None,
             tex_generation: 0,
-            parallel_enabled: true,
+            // Single-threaded fast-path avoids per-frame OS thread spawn overhead on Windows
+            // (measured 55 ms with per-frame std::thread::scope vs <15 ms without inside Map_Game).
+            parallel_enabled: false,
         }
     }
 
@@ -343,14 +366,7 @@ impl CpuRenderer {
         if num_threads <= 1 {
             clear_band(&mut out_rgba[..needed_bytes], clear_color);
             op_prof.clear_us = t_clear.elapsed().as_micros() as u64;
-            let stats = raster_band(
-                &mut out_rgba[..needed_bytes],
-                w,
-                0,
-                h as i32,
-                &jobs,
-                ppp,
-            );
+            let stats = raster_band(&mut out_rgba[..needed_bytes], w, 0, h as i32, &jobs, ppp);
             op_prof.solid_quads = stats.solid_quads;
             op_prof.textured_quads = stats.textured_quads;
             op_prof.general_tris = stats.general_tris;
@@ -554,14 +570,24 @@ fn try_extract_aa_quad(
         for vt in &v {
             let px = vt.pos.x * ppp;
             let py = vt.pos.y * ppp;
-            let want_u = if (px - min_x).abs() < EPS { min_u } else { max_u };
-            let want_v = if (py - min_y).abs() < EPS { min_v } else { max_v };
+            let want_u = if (px - min_x).abs() < EPS {
+                min_u
+            } else {
+                max_u
+            };
+            let want_v = if (py - min_y).abs() < EPS {
+                min_v
+            } else {
+                max_v
+            };
             if (vt.uv.x - want_u).abs() > 1e-4 || (vt.uv.y - want_v).abs() > 1e-4 {
                 return None;
             }
         }
     }
-    Some((min_x, min_y, max_x, max_y, min_u, min_v, max_u, max_v, c0, all_white))
+    Some((
+        min_x, min_y, max_x, max_y, min_u, min_v, max_u, max_v, c0, all_white,
+    ))
 }
 
 fn raster_band(
@@ -636,17 +662,22 @@ fn raster_band(
                         let texel_aligned = (du_dx * t.width as f32 - 1.0).abs() < 0.02
                             && (dv_dy * t.height as f32 - 1.0).abs() < 0.02;
                         if texel_aligned {
-                            let sx_base = ((u0 + (x0 as f32 + 0.5 - qx0) * du_dx) * t.width as f32) as isize;
-                            let sy_base = ((v0 + (y0 as f32 + 0.5 - qy0) * dv_dy) * t.height as f32) as isize;
+                            let sx_base =
+                                ((u0 + (x0 as f32 + 0.5 - qx0) * du_dx) * t.width as f32) as isize;
+                            let sy_base =
+                                ((v0 + (y0 as f32 + 0.5 - qy0) * dv_dy) * t.height as f32) as isize;
                             for y in y0..y1 {
-                                let sy = (sy_base + (y - y0) as isize).clamp(0, t.height as isize - 1) as usize;
+                                let sy = (sy_base + (y - y0) as isize)
+                                    .clamp(0, t.height as isize - 1)
+                                    as usize;
                                 let ly = (y - band_y0) as usize;
                                 let row_off = (ly * fb_w + x0 as usize) * 4;
                                 let row_px = band[row_off..row_off + (x1 - x0) as usize * 4]
                                     .as_chunks_mut::<4>()
                                     .0;
                                 for (dx, dst) in row_px.iter_mut().enumerate() {
-                                    let sx = (sx_base + dx as isize).clamp(0, t.width as isize - 1) as usize;
+                                    let sx = (sx_base + dx as isize).clamp(0, t.width as isize - 1)
+                                        as usize;
                                     let tc = t.fetch_clamped(sx, sy);
                                     let a = mul_u8(sa, tc[3]);
                                     if a == 0 {
@@ -696,7 +727,9 @@ fn raster_band(
             }
 
             stats.general_tris += 1;
-            raster_tri_band(band, fb_w, band_y0, bc_x0, bc_y0, bc_x1, bc_y1, verts, &tris[ti], tex, ppp);
+            raster_tri_band(
+                band, fb_w, band_y0, bc_x0, bc_y0, bc_x1, bc_y1, verts, &tris[ti], tex, ppp,
+            );
             ti += 1;
         }
     }
@@ -860,9 +893,10 @@ mod tests {
             r.invalidate_cache();
             // Warm-up (2 frames so egui settles initial layout/sizing)
             for _ in 0..2 {
-                let _ = r.render_rgba_into_profiled(w, h, egui::RawInput::default(), &mut buf, |ui| {
-                    app.ui(ui);
-                });
+                let _ =
+                    r.render_rgba_into_profiled(w, h, egui::RawInput::default(), &mut buf, |ui| {
+                        app.ui(ui);
+                    });
             }
             // Unchanged frame must skip rasterization!
             let ts = r.render_rgba_into_profiled(w, h, egui::RawInput::default(), &mut buf, |ui| {
@@ -873,9 +907,10 @@ mod tests {
             let mut totals = Vec::with_capacity(10);
             for _ in 0..10 {
                 r.invalidate_cache();
-                let tf = r.render_rgba_into_profiled(w, h, egui::RawInput::default(), &mut buf, |ui| {
-                    app.ui(ui);
-                });
+                let tf =
+                    r.render_rgba_into_profiled(w, h, egui::RawInput::default(), &mut buf, |ui| {
+                        app.ui(ui);
+                    });
                 totals.push(tf.total_us);
             }
             totals.sort_unstable();
