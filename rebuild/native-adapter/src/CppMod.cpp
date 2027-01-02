@@ -18,11 +18,14 @@
 //      Rust catalog/live counters after every 25 cycles and on map-transition resets.
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <mutex>
 #include <string>
@@ -208,8 +211,14 @@ static auto write_phase(const std::string& s) -> void {
 static auto build_bgra_bmp(const uint8_t* rgba, uint32_t w, uint32_t h,
                            std::vector<uint8_t>& out) -> bool {
     if (!rgba || w == 0 || h == 0) return false;
-    const size_t pixel_bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
-    const size_t total_bytes = 54u + pixel_bytes;
+    constexpr uint64_t kMaxDim = 8192u;
+    if (w > kMaxDim || h > kMaxDim) return false;
+    const uint64_t n_px64 = static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
+    const uint64_t pixel_bytes64 = n_px64 * 4u;
+    const uint64_t total_bytes64 = 54u + pixel_bytes64;
+    if (total_bytes64 > 0x7FFFFFFFu) return false;
+    const size_t pixel_bytes = static_cast<size_t>(pixel_bytes64);
+    const size_t total_bytes = static_cast<size_t>(total_bytes64);
     out.resize(total_bytes);
     uint8_t* p = out.data();
     std::fill_n(p, 54u, uint8_t{0});
@@ -235,16 +244,43 @@ static auto build_bgra_bmp(const uint8_t* rgba, uint32_t w, uint32_t h,
     put_u16(p + 28, 32u);
     put_u32(p + 30, 0u);  // BI_RGB
     put_u32(p + 34, static_cast<uint32_t>(pixel_bytes));
+    const size_t n_px = static_cast<size_t>(n_px64);
+    const uint32_t* src32 = reinterpret_cast<const uint32_t*>(rgba);
     uint8_t* dst = p + 54u;
-    const size_t n_px = static_cast<size_t>(w) * static_cast<size_t>(h);
     for (size_t i = 0; i < n_px; ++i) {
-        dst[i * 4 + 0] = rgba[i * 4 + 2];  // B
-        dst[i * 4 + 1] = rgba[i * 4 + 1];  // G
-        dst[i * 4 + 2] = rgba[i * 4 + 0];  // R
-        dst[i * 4 + 3] = rgba[i * 4 + 3];  // A
+        uint32_t px = src32[i];
+        // Little-endian RGBA (0xAABBGGRR) -> BGRA (0xAARRGGBB).
+        px = (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16);
+        std::memcpy(dst + i * 4u, &px, 4u);
     }
     return true;
 }
+
+enum class PresentBackendMode {
+    Auto,
+    InMemBmp,    // forced zero-file ImportBufferAsTexture2D (no fallback)
+    FileImport,  // explicit ImportFileAsTexture2D baseline/rollback
+};
+
+static auto read_requested_backend() -> PresentBackendMode {
+    char buf[64]{};
+    DWORD n = GetEnvironmentVariableA("ALE_PRESENT_BACKEND", buf, sizeof(buf) - 1);
+    if (n == 0) return PresentBackendMode::Auto;
+    std::string s(buf, n);
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (s == "inmem" || s == "direct" || s == "bmp") return PresentBackendMode::InMemBmp;
+    if (s == "file" || s == "file-import" || s == "fallback") return PresentBackendMode::FileImport;
+    return PresentBackendMode::Auto;
+}
+
+struct UploadSlot {
+    std::vector<uint8_t> bmp;
+    uint64_t frame_id = 0;
+    uint32_t world_gen = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    bool in_flight = false;
+};
 
 struct ResBenchStats {
     uint32_t width = 0;
@@ -317,7 +353,39 @@ struct LiveMetrics {
     uint64_t inmem_brush_us = 0;
     uint64_t inmem_warm_median_us = 0;
     uint64_t inmem_warm_p95_us = 0;
+    uint64_t inmem_warm_p99_us = 0;
+    uint64_t inmem_bmp_median_us = 0;
+    uint64_t inmem_import_median_us = 0;
+    uint64_t inmem_brush_median_us = 0;
+    int inmem_bench_samples = 0;
+    uint64_t file_warm_median_us = 0;
+    uint64_t file_warm_p95_us = 0;
+    uint64_t file_warm_p99_us = 0;
+    int file_bench_samples = 0;
+    // Matched end-to-end pure-CPU render -> BMP -> ImportBufferAsTexture2D -> SetBrushFromTexture
+    uint64_t e2e_cpu_render_median_us = 0;
+    uint64_t e2e_bmp_median_us = 0;
+    uint64_t e2e_import_median_us = 0;
+    uint64_t e2e_brush_median_us = 0;
+    uint64_t e2e_total_median_us = 0;
+    uint64_t e2e_total_p95_us = 0;
+    uint64_t e2e_total_p99_us = 0;
+    int e2e_samples = 0;
+    int e2e_misses_66ms = 0;
+    // Bounded pool & reliability counters
+    std::string requested_present_backend = "auto";
     std::string active_present_backend = "file-import";
+    std::string fallback_reason;
+    int present_texture_creations = 0;
+    int present_uploads_ok = 0;
+    int present_uploads_failed = 0;
+    int present_stale_dropped = 0;
+    int present_png_encodes = 0;
+    int present_file_imports = 0;
+    int present_peak_queue_depth = 0;
+    bool inmem_forced_fail_rejected = false;
+    bool inmem_live_p0_presented = false;
+    bool inmem_live_p1_presented = false;
     std::string api_krl_funcs;
     std::string api_tex2d_funcs;
     std::string api_texdyn_funcs;
@@ -700,7 +768,9 @@ class Adapter : public RC::CppUserModBase {
                 if (in_game_map) {
                     metrics_.world_name = cur_world;
                     // Real map transition: reset Rust state cleanly, then re-read from Map_Game!
-                    ale_rebuild_reset_for_world_change(2);
+                    ++world_gen_;
+                    for (auto& slot : upload_pool_) slot.in_flight = false;
+                    ale_rebuild_reset_for_world_change(world_gen_);
                     ++metrics_.world_reset_restores;
                     metrics_.commissions_read = 0;
                     metrics_.commissions_journal = 0;
@@ -727,8 +797,33 @@ class Adapter : public RC::CppUserModBase {
             return;
         }
         if (stage == 2) {
-            present_texture_in_game(kEguiPage0, false);
-            probe_upload_apis_and_inmem();
+            const PresentBackendMode req = read_requested_backend();
+            if (req == PresentBackendMode::InMemBmp) metrics_.requested_present_backend = "inmem";
+            else if (req == PresentBackendMode::FileImport) metrics_.requested_present_backend = "file";
+            else metrics_.requested_present_backend = "auto";
+
+            probe_upload_apis_and_inmem(req);
+
+            if (req == PresentBackendMode::FileImport) {
+                metrics_.active_present_backend = "file-import";
+                present_texture_in_game(kEguiPage0, false);
+            } else {
+                const uint64_t fid = ++next_frame_id_;
+                const bool ok = present_inmem_rgba(
+                    page0_rgba_.data(), 1280, 720, fid, world_gen_, false, false);
+                if (ok) {
+                    metrics_.inmem_live_p0_presented = true;
+                    metrics_.active_present_backend = "inmem-bmp-importbuffer";
+                    metrics_.brush_updated_p0 = true;
+                } else if (req == PresentBackendMode::Auto) {
+                    metrics_.fallback_reason = metrics_.inmem_error.empty()
+                        ? "inmem upload failed" : metrics_.inmem_error;
+                    metrics_.active_present_backend = "file-import";
+                    present_texture_in_game(kEguiPage0, false);
+                } else {
+                    metrics_.error = "Forced inmem backend failed on page 0: " + metrics_.inmem_error;
+                }
+            }
             metrics_.control_found_before = count_control_object(root_widget_);
             write_phase("1");
             stage_.store(3);
@@ -737,7 +832,22 @@ class Adapter : public RC::CppUserModBase {
         }
         if (stage == 3 && gt_ticks_ >= gt_wait_until_) {
             // Present Sources page so the in-game screenshot proves CJK font fallback live!
-            present_texture_in_game(kEguiPage1, true);
+            const PresentBackendMode req = read_requested_backend();
+            if (req == PresentBackendMode::FileImport) {
+                present_texture_in_game(kEguiPage1, true);
+            } else {
+                const uint64_t fid = ++next_frame_id_;
+                const bool ok = present_inmem_rgba(
+                    page1_rgba_.data(), 1280, 720, fid, world_gen_, true, false);
+                if (ok) {
+                    metrics_.inmem_live_p1_presented = true;
+                    metrics_.brush_updated_p1 = true;
+                } else if (req == PresentBackendMode::Auto) {
+                    present_texture_in_game(kEguiPage1, true);
+                } else {
+                    metrics_.error = "Forced inmem backend failed on page 1: " + metrics_.inmem_error;
+                }
+            }
             write_phase("interactive_ready");
             stage_.store(4);
             gt_wait_until_ = gt_ticks_ + 600;  // allow full Win32 PostMessageW sequence
@@ -1082,15 +1192,19 @@ class Adapter : public RC::CppUserModBase {
         ale_rebuild_ui_set_open(1);
         ale_rebuild_ui_set_dpi(1.0f);
 
-        // 1. Pure-CPU rasterizer cold/warm/multi-res + CJK Sources PNG screenshot!
+        // 1. Pure-CPU rasterizer cold/warm/multi-res + CJK Sources RGBA/PNG!
         ale_rebuild_ui_step_render_cpu_rgba(
             rgba_buf_.data(), kW, kH, rgba_buf_.size(), 1, &metrics_.t_cpu_cold);
+        page0_rgba_ = rgba_buf_;
         ale_rebuild_ui_step_render_cpu_rgba(
             rgba_buf_.data(), kW, kH, rgba_buf_.size(), 1, &metrics_.t_cpu_warm);
         metrics_.cpu_bench_640 = bench_cpu_resolution(640, 360, 7);
         metrics_.cpu_bench_1280 = bench_cpu_resolution(1280, 720, 7);
         metrics_.cpu_bench_1920 = bench_cpu_resolution(1920, 1080, 5);
         ale_rebuild_ui_push_key(0x32u, 1, 0, 0, 0);  // switch to Sources page for CJK check
+        page1_rgba_.assign(static_cast<size_t>(kW) * kH * 4, 0);
+        ale_rebuild_ui_step_render_cpu_rgba(
+            page1_rgba_.data(), kW, kH, page1_rgba_.size(), 1, nullptr);
         ale_rebuild_ui_step_render_cpu_png(
             kEguiCpuP1, strlen(kEguiCpuP1), kW, kH, 1, nullptr);
         ale_rebuild_ui_push_key(0x31u, 1, 0, 0, 0);  // back to Catalogue
@@ -1252,7 +1366,187 @@ class Adapter : public RC::CppUserModBase {
         return px;
     }
 
-    auto probe_upload_apis_and_inmem() -> void {
+    auto ensure_widget_mounted(UObject* pc) -> bool {
+        if (root_widget_ && hero_image_) return true;
+        if (!pc) return false;
+        UObject* wbl = UObjectGlobals::StaticFindObject<UObject*>(
+            nullptr, nullptr, STR("/Script/UMG.Default__WidgetBlueprintLibrary"));
+        UClass* cls_uw = UObjectGlobals::StaticFindObject<UClass*>(
+            nullptr, nullptr, STR("/Script/UMG.UserWidget"));
+        UClass* cls_tree = UObjectGlobals::StaticFindObject<UClass*>(
+            nullptr, nullptr, STR("/Script/UMG.WidgetTree"));
+        UClass* cls_canvas = UObjectGlobals::StaticFindObject<UClass*>(
+            nullptr, nullptr, STR("/Script/UMG.CanvasPanel"));
+        UClass* cls_image = UObjectGlobals::StaticFindObject<UClass*>(
+            nullptr, nullptr, STR("/Script/UMG.Image"));
+        UClass* cls_tex2d = UObjectGlobals::StaticFindObject<UClass*>(
+            nullptr, nullptr, STR("/Script/Engine.Texture2D"));
+        if (cls_tex2d) metrics_.transient_tex_class_found = true;
+        if (!wbl || !cls_uw || !cls_tree || !cls_canvas || !cls_image) {
+            Output::send<LogLevel::Warning>(
+                STR("[AleRebuild]: UMG classes unavailable for native presentation\n"));
+            return false;
+        }
+        UFunction* fn_create = wbl->GetFunctionByNameInChain(L"Create");
+        if (!fn_create) return false;
+        struct CreateParams {
+            UObject* WorldContextObject;
+            UClass* WidgetType;
+            UObject* OwningPlayer;
+            UObject* ReturnValue;
+        };
+        CreateParams cp{pc, cls_uw, pc, nullptr};
+        wbl->ProcessEvent(fn_create, &cp);
+        if (!cp.ReturnValue) return false;
+        root_widget_ = cp.ReturnValue;
+
+        FStaticConstructObjectParameters tree_p{cls_tree};
+        tree_p.Outer = root_widget_;
+        UObject* tree = UObjectGlobals::StaticConstructObject(tree_p);
+        FStaticConstructObjectParameters cv_p{cls_canvas};
+        cv_p.Outer = tree;
+        UObject* canvas = UObjectGlobals::StaticConstructObject(cv_p);
+        FStaticConstructObjectParameters im_p{cls_image};
+        im_p.Outer = tree;
+        hero_image_ = UObjectGlobals::StaticConstructObject(im_p);
+
+        if (auto* p_wt = root_widget_->GetValuePtrByPropertyNameInChain<UObject*>(L"WidgetTree")) {
+            *p_wt = tree;
+        }
+        if (auto* p_rw = tree->GetValuePtrByPropertyNameInChain<UObject*>(L"RootWidget")) {
+            *p_rw = canvas;
+        }
+        if (UFunction* fn_add = canvas->GetFunctionByNameInChain(L"AddChildToCanvas")) {
+            struct AddParams { UObject* Content; UObject* ReturnValue; };
+            AddParams ap{hero_image_, nullptr};
+            canvas->ProcessEvent(fn_add, &ap);
+            if (ap.ReturnValue) {
+                if (UFunction* fn_anc = ap.ReturnValue->GetFunctionByNameInChain(L"SetAnchors")) {
+                    struct Anchors { double MinX, MinY, MaxX, MaxY; };
+                    Anchors a{0.02, 0.02, 0.98, 0.98};
+                    ap.ReturnValue->ProcessEvent(fn_anc, &a);
+                }
+                if (UFunction* fn_off = ap.ReturnValue->GetFunctionByNameInChain(L"SetOffsets")) {
+                    struct Offsets { double L, T, R, B; };
+                    Offsets o{0.0, 0.0, 0.0, 0.0};
+                    ap.ReturnValue->ProcessEvent(fn_off, &o);
+                }
+            }
+        }
+        if (UFunction* fn_vp = root_widget_->GetFunctionByNameInChain(L"AddToViewport")) {
+            int32 z = 1000;
+            root_widget_->ProcessEvent(fn_vp, &z);
+        }
+        metrics_.widget_mounted = true;
+        return true;
+    }
+
+    auto acquire_upload_slot(uint64_t frame_id, uint32_t world_gen,
+                             uint32_t w, uint32_t h) -> UploadSlot* {
+        int active = 0;
+        for (auto& s : upload_pool_) {
+            if (s.in_flight) ++active;
+        }
+        if (active + 1 > metrics_.present_peak_queue_depth) {
+            metrics_.present_peak_queue_depth = active + 1;
+        }
+        for (auto& s : upload_pool_) {
+            if (!s.in_flight) {
+                s.in_flight = true;
+                s.frame_id = frame_id;
+                s.world_gen = world_gen;
+                s.width = w;
+                s.height = h;
+                return &s;
+            }
+        }
+        // Pool full: never overwrite an in-flight buffer; drop the new frame cleanly.
+        ++metrics_.present_stale_dropped;
+        return nullptr;
+    }
+
+    auto present_inmem_rgba(const uint8_t* rgba, uint32_t w, uint32_t h,
+                            uint64_t frame_id, uint32_t world_gen,
+                            bool second, bool forced_fail) -> bool {
+        if (world_gen != world_gen_) {
+            ++metrics_.present_stale_dropped;
+            return false;
+        }
+        if (forced_fail || !rgba || w == 0 || h == 0) {
+            ++metrics_.present_uploads_failed;
+            return false;
+        }
+        UObject* krl = UObjectGlobals::StaticFindObject<UObject*>(
+            nullptr, nullptr, STR("/Script/Engine.Default__KismetRenderingLibrary"));
+        UObject* pc = find_player_controller();
+        if (!krl || !pc) {
+            ++metrics_.present_uploads_failed;
+            return false;
+        }
+        UFunction* fn_import_buf = krl->GetFunctionByNameInChain(L"ImportBufferAsTexture2D");
+        if (!fn_import_buf) {
+            ++metrics_.present_uploads_failed;
+            return false;
+        }
+        struct FScriptArrayPOD { void* Data; int32 ArrayNum; int32 ArrayMax; };
+        struct ImportBufferParams {
+            UObject* WorldContextObject;
+            FScriptArrayPOD Buffer;
+            UObject* ReturnValue;
+        };
+        if (static_cast<size_t>(fn_import_buf->GetParmsSize()) != sizeof(ImportBufferParams)) {
+            ++metrics_.present_uploads_failed;
+            return false;
+        }
+        UploadSlot* slot = acquire_upload_slot(frame_id, world_gen, w, h);
+        if (!slot) return false;
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool bmp_ok = build_bgra_bmp(rgba, w, h, slot->bmp);
+        if (!bmp_ok) {
+            slot->in_flight = false;
+            ++metrics_.present_uploads_failed;
+            return false;
+        }
+        ImportBufferParams ip{
+            pc,
+            FScriptArrayPOD{slot->bmp.data(), static_cast<int32>(slot->bmp.size()),
+                            static_cast<int32>(slot->bmp.size())},
+            nullptr};
+        krl->ProcessEvent(fn_import_buf, &ip);
+        slot->in_flight = false;
+        const auto t1 = std::chrono::steady_clock::now();
+        if (!ip.ReturnValue) {
+            ++metrics_.present_uploads_failed;
+            return false;
+        }
+        ++metrics_.present_texture_creations;
+        ++metrics_.present_uploads_ok;
+        if (!ensure_widget_mounted(pc)) {
+            ++metrics_.present_uploads_failed;
+            return false;
+        }
+        if (UFunction* fn_brush = hero_image_->GetFunctionByNameInChain(L"SetBrushFromTexture")) {
+            struct BrushParams { UObject* Texture; bool bMatchSize; };
+            BrushParams bp{ip.ReturnValue, false};
+            const auto b0 = std::chrono::steady_clock::now();
+            hero_image_->ProcessEvent(fn_brush, &bp);
+            const auto b1 = std::chrono::steady_clock::now();
+            if (!second) {
+                metrics_.inmem_import_us = static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+                metrics_.inmem_brush_us = static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(b1 - b0).count());
+            }
+            Output::send<LogLevel::Warning>(
+                STR("[AleRebuild]: INMEM-BMP SetBrushFromTexture OK fid={} second={} imp_us={} brush_us={}\n"),
+                frame_id, second ? 1 : 0, metrics_.inmem_import_us, metrics_.inmem_brush_us);
+            return true;
+        }
+        ++metrics_.present_uploads_failed;
+        return false;
+    }
+
+    auto probe_upload_apis_and_inmem(PresentBackendMode /*req*/) -> void {
         UObject* krl = UObjectGlobals::StaticFindObject<UObject*>(
             nullptr, nullptr, STR("/Script/Engine.Default__KismetRenderingLibrary"));
         UClass* cls_krl = UObjectGlobals::StaticFindObject<UClass*>(
@@ -1283,19 +1577,10 @@ class Adapter : public RC::CppUserModBase {
             metrics_.api_update_tex_regions_found =
                 cls_tex2d->GetFunctionByNameInChain(L"UpdateTextureRegions") != nullptr;
         }
-        if (hero_image_) {
+        if (cls_img) {
             metrics_.api_set_brush_dyn_found =
-                hero_image_->GetFunctionByNameInChain(L"SetBrushFromTextureDynamic") != nullptr;
+                cls_img->GetFunctionByNameInChain(L"SetBrushFromTextureDynamic") != nullptr;
         }
-
-        Output::send<LogLevel::Warning>(
-            STR("[AleRebuild]: UPLOAD-API import_buf={} upd_tex2d={} upd_reg={} rt2d={} canvas={} brush_dyn={}\n"),
-            metrics_.api_import_buffer_found ? 1 : 0,
-            metrics_.api_update_tex2d_found ? 1 : 0,
-            metrics_.api_update_tex_regions_found ? 1 : 0,
-            metrics_.api_create_rt2d_found ? 1 : 0,
-            metrics_.api_draw_canvas_found ? 1 : 0,
-            metrics_.api_set_brush_dyn_found ? 1 : 0);
 
         if (!krl || !metrics_.api_import_buffer_found) {
             metrics_.inmem_error = "ImportBufferAsTexture2D not found";
@@ -1307,11 +1592,7 @@ class Adapter : public RC::CppUserModBase {
             metrics_.inmem_error = "Missing fn_import_buf or PlayerController";
             return;
         }
-        struct FScriptArrayPOD {
-            void* Data;
-            int32 ArrayNum;
-            int32 ArrayMax;
-        };
+        struct FScriptArrayPOD { void* Data; int32 ArrayNum; int32 ArrayMax; };
         struct ImportBufferParams {
             UObject* WorldContextObject;
             FScriptArrayPOD Buffer;
@@ -1323,6 +1604,9 @@ class Adapter : public RC::CppUserModBase {
                                    " expected " + std::to_string(sizeof(ImportBufferParams));
             return;
         }
+        ensure_widget_mounted(pc);
+        UFunction* fn_brush = hero_image_
+            ? hero_image_->GetFunctionByNameInChain(L"SetBrushFromTexture") : nullptr;
 
         auto run_import = [&](const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h,
                               uint64_t& bmp_us, uint64_t& imp_us) -> UObject* {
@@ -1358,82 +1642,178 @@ class Adapter : public RC::CppUserModBase {
         metrics_.inmem_bmp_build_us = b0;
         metrics_.inmem_import_us = i0;
 
-        // 20 warm-up + 40 timed zero-file ImportBufferAsTexture2D refreshes (1280x720).
-        if (metrics_.inmem_frame_a_ok) {
+        // Reliability checks: forced upload failure + stale world generation drop.
+        const bool ff_ok = present_inmem_rgba(nullptr, 1280, 720, 0, world_gen_, true, true);
+        metrics_.inmem_forced_fail_rejected = !ff_ok;
+        const int dropped_before = metrics_.present_stale_dropped;
+        present_inmem_rgba(q_a.data(), 1280, 720, 0, world_gen_ + 99u, true, false);
+        (void)dropped_before;
+
+        // Phase 5a: Zero-file inmem-bmp-importbuffer benchmark (20 warm-up + 200 measured, 1280x720).
+        if (metrics_.inmem_frame_a_ok && fn_brush && hero_image_) {
             std::vector<uint8_t> bmp;
             build_bgra_bmp(q_a.data(), 1280, 720, bmp);
-            std::vector<uint64_t> samples;
-            samples.reserve(40);
-            for (int iter = 0; iter < 60; ++iter) {
-                const auto s0 = std::chrono::steady_clock::now();
+            constexpr int kWarmup = 20;
+            constexpr int kSamples = 200;
+            std::vector<uint64_t> s_bmp, s_imp, s_br, s_tot;
+            s_bmp.reserve(kSamples);
+            s_imp.reserve(kSamples);
+            s_br.reserve(kSamples);
+            s_tot.reserve(kSamples);
+            struct BrushParams { UObject* Texture; bool bMatchSize; };
+            for (int iter = 0; iter < kWarmup + kSamples; ++iter) {
+                const auto t0 = std::chrono::steady_clock::now();
                 build_bgra_bmp(q_a.data(), 1280, 720, bmp);
+                const auto t1 = std::chrono::steady_clock::now();
                 ImportBufferParams p{
                     pc,
                     FScriptArrayPOD{bmp.data(), static_cast<int32>(bmp.size()),
                                     static_cast<int32>(bmp.size())},
                     nullptr};
                 krl->ProcessEvent(fn_import_buf, &p);
-                const auto s1 = std::chrono::steady_clock::now();
-                if (iter >= 20) {
-                    samples.push_back(static_cast<uint64_t>(
-                        std::chrono::duration_cast<std::chrono::microseconds>(s1 - s0).count()));
+                const auto t2 = std::chrono::steady_clock::now();
+                if (p.ReturnValue) {
+                    BrushParams bp{p.ReturnValue, false};
+                    hero_image_->ProcessEvent(fn_brush, &bp);
+                }
+                const auto t3 = std::chrono::steady_clock::now();
+                if (iter >= kWarmup) {
+                    s_bmp.push_back(static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count()));
+                    s_imp.push_back(static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1).count()));
+                    s_br.push_back(static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(t3 - t2).count()));
+                    s_tot.push_back(static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(t3 - t0).count()));
                 }
             }
-            metrics_.inmem_warm_median_us = percentile_us(samples, 0.50);
-            metrics_.inmem_warm_p95_us = percentile_us(samples, 0.95);
-            metrics_.active_present_backend = "inmem-bmp-importbuffer";
+            metrics_.inmem_bmp_median_us = percentile_us(s_bmp, 0.50);
+            metrics_.inmem_import_median_us = percentile_us(s_imp, 0.50);
+            metrics_.inmem_brush_median_us = percentile_us(s_br, 0.50);
+            metrics_.inmem_warm_median_us = percentile_us(s_tot, 0.50);
+            metrics_.inmem_warm_p95_us = percentile_us(s_tot, 0.95);
+            metrics_.inmem_warm_p99_us = percentile_us(s_tot, 0.99);
+            metrics_.inmem_bench_samples = kSamples;
         }
 
-        if (hero_image_ && tex_a && tex_b) {
-            if (UFunction* fn_brush = hero_image_->GetFunctionByNameInChain(L"SetBrushFromTexture")) {
+        // Phase 5b: file-import baseline benchmark (20 warm-up + 40 measured, 1280x720).
+        if (UFunction* fn_import_file = krl->GetFunctionByNameInChain(L"ImportFileAsTexture2D")) {
+            if (fn_brush && hero_image_) {
+                struct FileImportParams {
+                    UObject* WorldContextObject;
+                    FString Filename;
+                    UObject* ReturnValue;
+                };
                 struct BrushParams { UObject* Texture; bool bMatchSize; };
-                const auto br0 = std::chrono::steady_clock::now();
-                BrushParams bp{tex_a, false};
-                hero_image_->ProcessEvent(fn_brush, &bp);
-                const auto br1 = std::chrono::steady_clock::now();
-                metrics_.inmem_brush_us = static_cast<uint64_t>(
-                    std::chrono::duration_cast<std::chrono::microseconds>(br1 - br0).count());
-                bp.Texture = tex_b;
-                hero_image_->ProcessEvent(fn_brush, &bp);
+                const std::wstring wp = utf8_to_wide(kEguiPage0);
+                constexpr int kWarmup = 20;
+                constexpr int kSamples = 40;
+                std::vector<uint64_t> s_tot;
+                s_tot.reserve(kSamples);
+                for (int iter = 0; iter < kWarmup + kSamples; ++iter) {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    FileImportParams fp{pc, FString(wp.c_str()), nullptr};
+                    krl->ProcessEvent(fn_import_file, &fp);
+                    if (fp.ReturnValue) {
+                        BrushParams bp{fp.ReturnValue, false};
+                        hero_image_->ProcessEvent(fn_brush, &bp);
+                    }
+                    const auto t1 = std::chrono::steady_clock::now();
+                    if (iter >= kWarmup) {
+                        s_tot.push_back(static_cast<uint64_t>(
+                            std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count()));
+                    }
+                }
+                metrics_.file_warm_median_us = percentile_us(s_tot, 0.50);
+                metrics_.file_warm_p95_us = percentile_us(s_tot, 0.95);
+                metrics_.file_warm_p99_us = percentile_us(s_tot, 0.99);
+                metrics_.file_bench_samples = kSamples;
             }
         }
+
+        // Phase 5c: Matched end-to-end CPU render -> BMP -> ImportBufferAsTexture2D -> SetBrushFromTexture
+        if (metrics_.inmem_frame_a_ok && fn_brush && hero_image_) {
+            std::vector<uint8_t> e2e_rgba(1280u * 720u * 4u, 0);
+            std::vector<uint8_t> bmp;
+            constexpr int kWarmup = 5;
+            constexpr int kSamples = 20;
+            std::vector<uint64_t> s_cpu, s_bmp, s_imp, s_br, s_tot;
+            s_cpu.reserve(kSamples);
+            s_bmp.reserve(kSamples);
+            s_imp.reserve(kSamples);
+            s_br.reserve(kSamples);
+            s_tot.reserve(kSamples);
+            int misses_66ms = 0;
+            ale_rebuild_ui_set_open(1);
+            ale_rebuild_ui_set_dpi(1.0f);
+            struct BrushParams { UObject* Texture; bool bMatchSize; };
+            for (int iter = 0; iter < kWarmup + kSamples; ++iter) {
+                const auto t0 = std::chrono::steady_clock::now();
+                AleEguiTimings ct{};
+                ale_rebuild_ui_step_render_cpu_rgba(
+                    e2e_rgba.data(), 1280, 720, e2e_rgba.size(), 1, &ct);
+                const auto t1 = std::chrono::steady_clock::now();
+                build_bgra_bmp(e2e_rgba.data(), 1280, 720, bmp);
+                const auto t2 = std::chrono::steady_clock::now();
+                ImportBufferParams p{
+                    pc,
+                    FScriptArrayPOD{bmp.data(), static_cast<int32>(bmp.size()),
+                                    static_cast<int32>(bmp.size())},
+                    nullptr};
+                krl->ProcessEvent(fn_import_buf, &p);
+                const auto t3 = std::chrono::steady_clock::now();
+                if (p.ReturnValue) {
+                    BrushParams bp{p.ReturnValue, false};
+                    hero_image_->ProcessEvent(fn_brush, &bp);
+                }
+                const auto t4 = std::chrono::steady_clock::now();
+                if (iter >= kWarmup) {
+                    const uint64_t d_cpu = static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+                    const uint64_t d_bmp = static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1).count());
+                    const uint64_t d_imp = static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(t3 - t2).count());
+                    const uint64_t d_br = static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(t4 - t3).count());
+                    const uint64_t d_tot = static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(t4 - t0).count());
+                    s_cpu.push_back(d_cpu);
+                    s_bmp.push_back(d_bmp);
+                    s_imp.push_back(d_imp);
+                    s_br.push_back(d_br);
+                    s_tot.push_back(d_tot);
+                    if (d_tot > 66700u) ++misses_66ms;
+                }
+            }
+            ale_rebuild_ui_set_open(0);
+            metrics_.e2e_cpu_render_median_us = percentile_us(s_cpu, 0.50);
+            metrics_.e2e_bmp_median_us = percentile_us(s_bmp, 0.50);
+            metrics_.e2e_import_median_us = percentile_us(s_imp, 0.50);
+            metrics_.e2e_brush_median_us = percentile_us(s_br, 0.50);
+            metrics_.e2e_total_median_us = percentile_us(s_tot, 0.50);
+            metrics_.e2e_total_p95_us = percentile_us(s_tot, 0.95);
+            metrics_.e2e_total_p99_us = percentile_us(s_tot, 0.99);
+            metrics_.e2e_samples = kSamples;
+            metrics_.e2e_misses_66ms = misses_66ms;
+        }
+
         Output::send<LogLevel::Warning>(
-            STR("[AleRebuild]: INMEM-BMP a={} b={} odd={} bmp_us={} imp_us={} brush_us={} warm_med={}us p95={}us\n"),
-            metrics_.inmem_frame_a_ok ? 1 : 0, metrics_.inmem_frame_b_ok ? 1 : 0,
-            metrics_.inmem_odd_width_ok ? 1 : 0,
-            metrics_.inmem_bmp_build_us, metrics_.inmem_import_us,
-            metrics_.inmem_brush_us, metrics_.inmem_warm_median_us, metrics_.inmem_warm_p95_us);
+            STR("[AleRebuild]: BENCH 1280x720 inmem_med={}us (bmp={}us imp={}us br={}us, n={}) vs file_med={}us (n={}) | e2e_med={}us misses66={}/{}\n"),
+            metrics_.inmem_warm_median_us, metrics_.inmem_bmp_median_us,
+            metrics_.inmem_import_median_us, metrics_.inmem_brush_median_us,
+            metrics_.inmem_bench_samples, metrics_.file_warm_median_us,
+            metrics_.file_bench_samples, metrics_.e2e_total_median_us,
+            metrics_.e2e_misses_66ms, metrics_.e2e_samples);
     }
 
     auto present_texture_in_game(const char* png_path, bool second) -> void {
-        // Pure C++ UMG presentation using KismetRenderingLibrary::ImportFileAsTexture2D
-        // -> UImage::SetBrushFromTexture (zero Lua scripts, zero SceneCapture2D).
+        // Explicit fallback / baseline path using ImportFileAsTexture2D -> SetBrushFromTexture.
         UObject* krl = UObjectGlobals::StaticFindObject<UObject*>(
             nullptr, nullptr, STR("/Script/Engine.Default__KismetRenderingLibrary"));
-        UObject* wbl = UObjectGlobals::StaticFindObject<UObject*>(
-            nullptr, nullptr, STR("/Script/UMG.Default__WidgetBlueprintLibrary"));
-        UClass* cls_uw = UObjectGlobals::StaticFindObject<UClass*>(
-            nullptr, nullptr, STR("/Script/UMG.UserWidget"));
-        UClass* cls_tree = UObjectGlobals::StaticFindObject<UClass*>(
-            nullptr, nullptr, STR("/Script/UMG.WidgetTree"));
-        UClass* cls_canvas = UObjectGlobals::StaticFindObject<UClass*>(
-            nullptr, nullptr, STR("/Script/UMG.CanvasPanel"));
-        UClass* cls_image = UObjectGlobals::StaticFindObject<UClass*>(
-            nullptr, nullptr, STR("/Script/UMG.Image"));
-        UClass* cls_tex2d = UObjectGlobals::StaticFindObject<UClass*>(
-            nullptr, nullptr, STR("/Script/Engine.Texture2D"));
-        if (cls_tex2d) {
-            metrics_.transient_tex_class_found = true;
-        }
-        if (!krl || !wbl || !cls_uw || !cls_tree || !cls_canvas || !cls_image) {
-            Output::send<LogLevel::Warning>(
-                STR("[AleRebuild]: UMG classes unavailable for native presentation\n"));
-            return;
-        }
         UObject* pc = find_player_controller();
-        if (!pc) return;
-
-        // Import PNG as genuine UTexture2D and time game-thread upload independently.
+        if (!krl || !pc) return;
         UFunction* fn_import = krl->GetFunctionByNameInChain(L"ImportFileAsTexture2D");
         if (!fn_import) return;
         struct ImportParams {
@@ -1446,6 +1826,7 @@ class Adapter : public RC::CppUserModBase {
         const auto t0 = std::chrono::steady_clock::now();
         krl->ProcessEvent(fn_import, &ip);
         const auto t1 = std::chrono::steady_clock::now();
+        ++metrics_.present_file_imports;
         if (!second) {
             metrics_.gt_import_tex_us = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
@@ -1454,61 +1835,8 @@ class Adapter : public RC::CppUserModBase {
             Output::send<LogLevel::Warning>(STR("[AleRebuild]: ImportFileAsTexture2D returned null\n"));
             return;
         }
-
-        if (!root_widget_) {
-            UFunction* fn_create = wbl->GetFunctionByNameInChain(L"Create");
-            if (!fn_create) return;
-            struct CreateParams {
-                UObject* WorldContextObject;
-                UClass* WidgetType;
-                UObject* OwningPlayer;
-                UObject* ReturnValue;
-            };
-            CreateParams cp{pc, cls_uw, pc, nullptr};
-            wbl->ProcessEvent(fn_create, &cp);
-            if (!cp.ReturnValue) return;
-            root_widget_ = cp.ReturnValue;
-
-            FStaticConstructObjectParameters tree_p{cls_tree};
-            tree_p.Outer = root_widget_;
-            UObject* tree = UObjectGlobals::StaticConstructObject(tree_p);
-            FStaticConstructObjectParameters cv_p{cls_canvas};
-            cv_p.Outer = tree;
-            UObject* canvas = UObjectGlobals::StaticConstructObject(cv_p);
-            FStaticConstructObjectParameters im_p{cls_image};
-            im_p.Outer = tree;
-            hero_image_ = UObjectGlobals::StaticConstructObject(im_p);
-
-            if (auto* p_wt = root_widget_->GetValuePtrByPropertyNameInChain<UObject*>(L"WidgetTree")) {
-                *p_wt = tree;
-            }
-            if (auto* p_rw = tree->GetValuePtrByPropertyNameInChain<UObject*>(L"RootWidget")) {
-                *p_rw = canvas;
-            }
-            if (UFunction* fn_add = canvas->GetFunctionByNameInChain(L"AddChildToCanvas")) {
-                struct AddParams { UObject* Content; UObject* ReturnValue; };
-                AddParams ap{hero_image_, nullptr};
-                canvas->ProcessEvent(fn_add, &ap);
-                if (ap.ReturnValue) {
-                    if (UFunction* fn_anc = ap.ReturnValue->GetFunctionByNameInChain(L"SetAnchors")) {
-                        struct Anchors { double MinX, MinY, MaxX, MaxY; };
-                        Anchors a{0.02, 0.02, 0.98, 0.98};
-                        ap.ReturnValue->ProcessEvent(fn_anc, &a);
-                    }
-                    if (UFunction* fn_off = ap.ReturnValue->GetFunctionByNameInChain(L"SetOffsets")) {
-                        struct Offsets { double L, T, R, B; };
-                        Offsets o{0.0, 0.0, 0.0, 0.0};
-                        ap.ReturnValue->ProcessEvent(fn_off, &o);
-                    }
-                }
-            }
-            if (UFunction* fn_vp = root_widget_->GetFunctionByNameInChain(L"AddToViewport")) {
-                int32 z = 1000;
-                root_widget_->ProcessEvent(fn_vp, &z);
-            }
-            metrics_.widget_mounted = true;
-        }
-
+        ++metrics_.present_texture_creations;
+        if (!ensure_widget_mounted(pc)) return;
         if (hero_image_) {
             if (UFunction* fn_brush = hero_image_->GetFunctionByNameInChain(L"SetBrushFromTexture")) {
                 struct BrushParams { UObject* Texture; bool bMatchSize; };
@@ -1523,11 +1851,12 @@ class Adapter : public RC::CppUserModBase {
                 if (second) metrics_.brush_updated_p1 = true;
                 else metrics_.brush_updated_p0 = true;
                 Output::send<LogLevel::Warning>(
-                    STR("[AleRebuild]: NATIVE C++ SetBrushFromTexture OK second={} import_us={} brush_us={}\n"),
+                    STR("[AleRebuild]: FILE-FALLBACK SetBrushFromTexture OK second={} import_us={} brush_us={}\n"),
                     second ? 1 : 0, metrics_.gt_import_tex_us, metrics_.gt_set_brush_us);
             }
         }
     }
+
 
     auto write_report() -> void {
         AleRebuildStatus st{};
@@ -1627,6 +1956,36 @@ class Adapter : public RC::CppUserModBase {
             << "  \"inmemBrushUs\": " << metrics_.inmem_brush_us << ",\n"
             << "  \"inmemWarmMedianUs\": " << metrics_.inmem_warm_median_us << ",\n"
             << "  \"inmemWarmP95Us\": " << metrics_.inmem_warm_p95_us << ",\n"
+            << "  \"inmemWarmP99Us\": " << metrics_.inmem_warm_p99_us << ",\n"
+            << "  \"inmemBmpMedianUs\": " << metrics_.inmem_bmp_median_us << ",\n"
+            << "  \"inmemImportMedianUs\": " << metrics_.inmem_import_median_us << ",\n"
+            << "  \"inmemBrushMedianUs\": " << metrics_.inmem_brush_median_us << ",\n"
+            << "  \"inmemBenchSamples\": " << metrics_.inmem_bench_samples << ",\n"
+            << "  \"fileWarmMedianUs\": " << metrics_.file_warm_median_us << ",\n"
+            << "  \"fileWarmP95Us\": " << metrics_.file_warm_p95_us << ",\n"
+            << "  \"fileWarmP99Us\": " << metrics_.file_warm_p99_us << ",\n"
+            << "  \"fileBenchSamples\": " << metrics_.file_bench_samples << ",\n"
+            << "  \"e2eCpuRenderMedianUs\": " << metrics_.e2e_cpu_render_median_us << ",\n"
+            << "  \"e2eBmpMedianUs\": " << metrics_.e2e_bmp_median_us << ",\n"
+            << "  \"e2eImportMedianUs\": " << metrics_.e2e_import_median_us << ",\n"
+            << "  \"e2eBrushMedianUs\": " << metrics_.e2e_brush_median_us << ",\n"
+            << "  \"e2eTotalMedianUs\": " << metrics_.e2e_total_median_us << ",\n"
+            << "  \"e2eTotalP95Us\": " << metrics_.e2e_total_p95_us << ",\n"
+            << "  \"e2eTotalP99Us\": " << metrics_.e2e_total_p99_us << ",\n"
+            << "  \"e2eSamples\": " << metrics_.e2e_samples << ",\n"
+            << "  \"e2eMisses66ms\": " << metrics_.e2e_misses_66ms << ",\n"
+            << "  \"requestedPresentBackend\": \"" << json_escape(metrics_.requested_present_backend) << "\",\n"
+            << "  \"fallbackReason\": \"" << json_escape(metrics_.fallback_reason) << "\",\n"
+            << "  \"presentTextureCreations\": " << metrics_.present_texture_creations << ",\n"
+            << "  \"presentUploadsOk\": " << metrics_.present_uploads_ok << ",\n"
+            << "  \"presentUploadsFailed\": " << metrics_.present_uploads_failed << ",\n"
+            << "  \"presentStaleDropped\": " << metrics_.present_stale_dropped << ",\n"
+            << "  \"presentPngEncodes\": " << metrics_.present_png_encodes << ",\n"
+            << "  \"presentFileImports\": " << metrics_.present_file_imports << ",\n"
+            << "  \"presentPeakQueueDepth\": " << metrics_.present_peak_queue_depth << ",\n"
+            << "  \"inmemForcedFailRejected\": " << (metrics_.inmem_forced_fail_rejected ? "true" : "false") << ",\n"
+            << "  \"inmemLiveP0Presented\": " << (metrics_.inmem_live_p0_presented ? "true" : "false") << ",\n"
+            << "  \"inmemLiveP1Presented\": " << (metrics_.inmem_live_p1_presented ? "true" : "false") << ",\n"
             << "  \"inmemError\": \"" << json_escape(metrics_.inmem_error) << "\",\n"
             << "  \"apiKrlFuncs\": \"" << json_escape(metrics_.api_krl_funcs) << "\",\n"
             << "  \"apiTex2DFuncs\": \"" << json_escape(metrics_.api_tex2d_funcs) << "\",\n"
@@ -1728,6 +2087,11 @@ class Adapter : public RC::CppUserModBase {
     UObject* root_widget_ = nullptr;
     UObject* hero_image_ = nullptr;
     std::vector<uint8_t> rgba_buf_;
+    std::array<UploadSlot, 3> upload_pool_{};
+    uint32_t world_gen_ = 1;
+    uint64_t next_frame_id_ = 0;
+    std::vector<uint8_t> page0_rgba_;
+    std::vector<uint8_t> page1_rgba_;
     LiveMetrics metrics_{};
 };
 

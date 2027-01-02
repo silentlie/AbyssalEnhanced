@@ -221,6 +221,7 @@ jobs:
               Write-Host "Staged disposable copy of $($fixtureHashesBefore.Count) CI save fixture file(s) from $fixtureSrc"
             }
 
+            $env:ALE_PRESENT_BACKEND = 'inmem'
             $process = Start-Process -FilePath $exe -WorkingDirectory $game -PassThru -ArgumentList @(
               '-d3d11'
               '-AllowSoftwareRendering'
@@ -400,6 +401,21 @@ jobs:
             }
             if ($report.soakCycles -lt 100) { throw "Expected >=100 soak cycles, got $($report.soakCycles)" }
             if ($report.soakErrors -ne 0) { throw "Soak reported $($report.soakErrors) errors" }
+            if ($report.activePresentBackend -ne 'inmem-bmp-importbuffer') {
+              throw "Expected activePresentBackend='inmem-bmp-importbuffer', got '$($report.activePresentBackend)' (fallbackReason='$($report.fallbackReason)')"
+            }
+            if (!$report.inmemLiveP0Presented -or !$report.inmemLiveP1Presented) {
+              throw "Live zero-file presentation missing: p0=$($report.inmemLiveP0Presented) p1=$($report.inmemLiveP1Presented)"
+            }
+            if ($report.presentFileImports -ne 0) {
+              throw "Silent fallback detected! presentFileImports=$($report.presentFileImports)"
+            }
+            if (!$report.inmemForcedFailRejected) {
+              throw "Forced upload failure was not rejected"
+            }
+            if ($report.presentStaleDropped -lt 1) {
+              throw "Stale world-generation frame was not dropped"
+            }
             if ($report.postResetCatalogCount -ne 0 -or $report.postResetLiveCount -ne 0) {
               throw "Post-reset state not clean: catalog=$($report.postResetCatalogCount) live=$($report.postResetLiveCount)"
             }
