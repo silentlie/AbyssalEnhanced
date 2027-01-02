@@ -607,5 +607,23 @@ Both offline and native CI passed on the **exact same commit SHA** (`ab69a354a2d
 - **Populated in-game save session (`FR-4`, `FR-5`, `M3`)**: loading a save slot into active gameplay so `BP_QuestSubsystem_C` and `BP_CharacterSubsystem_C` contain non-zero commissions/items (fixture hashes verified clean; readers & classes verified).
 - **Physical GPU timing & direct DX11/`UTexture2D` texture sharing (`NFR-3`)**: runner is WARP-only (`isSoftwareAdapter=true`); eliminating the `25.51 ms` `ImportFileAsTexture2D` upload requires either a direct `UTexture2D` bulk lock/RHI update or DX11 shared-surface interop.
 
+## Phase 2G — Pure-CPU `egui` rasterizer (7.5–23.3× faster than WARP) & `Map_Menu` probe (2027-01-02 — `e628997` / `bac556c`)
+
+- **`rebuild-offline-checks` `53270372680` (`e628997`) — PASS (all 3 jobs):** `offline` (58s), `coverage` (38s), `miri` (41s).
+- **`homelab-rebuild-smoke` `53270372589` (`e628997`) — PASS (4m41s, zero `.lua` files):**
+  - Added zero-dependency pure-CPU `CpuRenderer` (`rebuild/gui-proto-egui/src/cpu_raster.rs`) + `ale_rebuild_ui_step_render_cpu_rgba` / `cpu_png` C ABI.
+  - Head-to-head **in-game** timings vs `egui-wgpu` on WARP (`isSoftwareAdapter=true`):
+    - Cold `1280×720`: **`155.76 ms`** vs **`2,518.00 ms`** (**16.2× faster**)
+    - `640×360` warm median / p95: **`12.66 ms` / `20.87 ms`** vs **`295.01 ms` / `307.03 ms`** (**23.3× faster**)
+    - `1280×720` warm median / p95: **`33.85 ms` / `56.79 ms`** vs **`311.26 ms` / `323.48 ms`** (**9.2× faster**)
+    - `1920×1080` warm median / p95: **`77.42 ms` / `88.58 ms`** vs **`316.47 ms` / `320.45 ms`** (**4.1× faster**)
+  - Visually inspected `live_egui_cpu_p1_cjk.png`: razor-sharp CJK (`OSL_水晶商人_R1`, `OSL_玉石商人_R2`, etc.), **zero tofu** on pure CPU.
+  - Captured clean `shot-menu-clean.png` and logged exact world: `World /Game/AGCMC/Maps/Map_Menu.Map_Menu`.
+  - 100-cycle pure-CPU soak: `100/100`, `err=0`, `ctrl=1/1`, working set `3541.20 → 3541.22 MB` (**+0.02 MB**).
+- **`homelab-rebuild-smoke` `53271019631` (`bac556c`) — PASS (10m4s):**
+  - Repeated confirmation of pure-CPU speedup: cold `138.55 ms` vs `2,589.48 ms` (**18.7×**), `640×360` `13.54 ms` vs `276.33 ms` (**20.4×**), `1280×720` `38.95 ms` vs `290.20 ms` (**7.5×**), `1920×1080` `73.38 ms` vs `290.29 ms` (**4.0×**), idle skip `0.27 ms`.
+  - `PostMessageW` left-click on `Map_Menu`'s `Continue` button `(0.27, 0.455)` did **not** trigger Unreal Slate's transition to `Map_Game` (`Map_Game wait timed out; continuing on World /Game/AGCMC/Maps/Map_Menu.Map_Menu`). Next step for populated M3 live verification is real OS cursor input (`ClientToScreen` + `SetCursorPos` + `mouse_event`/`SendInput`) on `Continue`.
+
+
 
 
