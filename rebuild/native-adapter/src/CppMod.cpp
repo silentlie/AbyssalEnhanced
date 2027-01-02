@@ -294,6 +294,15 @@ class Adapter : public RC::CppUserModBase {
                 STR("[AleRebuild]: P-G3 gem {}x{} bytes={} distinct_colors={} cpu_us={}\n"),
                 c.w, c.h, bytes, bytes > 0 ? count_distinct_rgba(buf) : 0, elapsed_us);
         }
+
+        // Probe offscreen egui-wgpu rendering inside the real Windows WARP game process.
+        const std::string egui_out = "C:\\UnrealCI\\Artifacts\\rebuild-smoke\\egui_probe_1280x720.png";
+        uint64_t egui_us = 0;
+        const int egui_rc = ale_rebuild_render_egui_png(
+            egui_out.c_str(), egui_out.size(), 1280, 720, 0, 1, 0, nullptr, 0, &egui_us);
+        Output::send<LogLevel::Warning>(
+            STR("[AleRebuild]: EGUI-WARP 1280x720 rc={} us={}\n"),
+            egui_rc, egui_us);
     }
 
     unsigned long long frames_ = 0;

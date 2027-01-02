@@ -21,28 +21,16 @@ jobs:
         shell: pwsh
         run: |
           $inc = 'C:\dev\RE-UE4SS\deps\first\Unreal\include\Unreal'
-          Write-Host "=== Top-level headers matching Hook/Table/Data/Prop/World ==="
-          Get-ChildItem -LiteralPath $inc -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -match 'Hook|Table|Data|Prop|World|Object|Class|Function|Actor|Name' } |
-            Select-Object -ExpandProperty Name
-          $hooks = Join-Path $inc 'Hooks.hpp'
-          if (Test-Path -LiteralPath $hooks) {
-            Write-Host "=== Hooks.hpp ==="
-            Get-Content -LiteralPath $hooks | Select-String -Pattern 'Register|ProcessEvent|EngineTick|GameThread|Callback' -Context 0,1 | Select-Object -First 40
-          }
-          $ug = Join-Path $inc 'UObjectGlobals.hpp'
-          if (Test-Path -LiteralPath $ug) {
-            Write-Host "=== UObjectGlobals.hpp (ForEach/StaticFind/StaticConstruct/Load) ==="
-            Get-Content -LiteralPath $ug | Select-String -Pattern 'ForEachUObject|StaticFindObject|StaticConstructObject|LoadAsset|LoadObject' -Context 0,1 | Select-Object -First 40
-          }
-          $dt = Join-Path $inc 'UDataTable.hpp'
-          if (Test-Path -LiteralPath $dt) {
-            Write-Host "=== UDataTable.hpp ==="
-            Get-Content -LiteralPath $dt | Select-Object -First 80
-          } else {
-            Write-Host "=== Searching for DataTable header ==="
-            Get-ChildItem -LiteralPath $inc -Recurse -Filter '*DataTable*' | Select-Object -ExpandProperty FullName
-          }
+          Write-Host "=== Hooks/ directory ==="
+          Get-ChildItem -LiteralPath (Join-Path $inc 'Hooks') -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
+          Get-Content -LiteralPath (Join-Path $inc 'Hooks\ProcessEvent.hpp') -ErrorAction SilentlyContinue | Select-Object -First 40
+          Get-Content -LiteralPath (Join-Path $inc 'Hooks\EngineTick.hpp') -ErrorAction SilentlyContinue | Select-Object -First 40
+          Write-Host "=== Engine/UDataTable.hpp ==="
+          Get-Content -LiteralPath (Join-Path $inc 'Engine\UDataTable.hpp') -ErrorAction SilentlyContinue | Select-Object -First 70
+          Write-Host "=== UObject.hpp GetValuePtr / ProcessEvent ==="
+          Get-Content -LiteralPath (Join-Path $inc 'UObject.hpp') -ErrorAction SilentlyContinue |
+            Select-String -Pattern 'GetValuePtrByPropertyName|ProcessEvent|GetFullName|GetPropertyByName|IsValid' -Context 0,0 |
+            Select-Object -First 25
 
       - name: Build native-bridge.lib and AleRebuild.dll on runner
         shell: pwsh
