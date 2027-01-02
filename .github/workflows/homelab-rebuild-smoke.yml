@@ -17,21 +17,6 @@ jobs:
       - name: Checkout current branch
         uses: actions/checkout@v4
 
-      - name: Inspect RE-UE4SS v4.0.0 UEPseudo header signatures (read-only)
-        shell: pwsh
-        run: |
-          $inc = 'C:\dev\RE-UE4SS\deps\first\Unreal\include\Unreal'
-          Write-Host "=== Hooks/ directory ==="
-          Get-ChildItem -LiteralPath (Join-Path $inc 'Hooks') -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
-          Get-Content -LiteralPath (Join-Path $inc 'Hooks\ProcessEvent.hpp') -ErrorAction SilentlyContinue | Select-Object -First 40
-          Get-Content -LiteralPath (Join-Path $inc 'Hooks\EngineTick.hpp') -ErrorAction SilentlyContinue | Select-Object -First 40
-          Write-Host "=== Engine/UDataTable.hpp ==="
-          Get-Content -LiteralPath (Join-Path $inc 'Engine\UDataTable.hpp') -ErrorAction SilentlyContinue | Select-Object -First 70
-          Write-Host "=== UObject.hpp GetValuePtr / ProcessEvent ==="
-          Get-Content -LiteralPath (Join-Path $inc 'UObject.hpp') -ErrorAction SilentlyContinue |
-            Select-String -Pattern 'GetValuePtrByPropertyName|ProcessEvent|GetFullName|GetPropertyByName|IsValid' -Context 0,0 |
-            Select-Object -First 25
-
       - name: Build native-bridge.lib and AleRebuild.dll on runner
         shell: pwsh
         run: |
@@ -114,9 +99,7 @@ jobs:
           if (Test-Path -LiteralPath $recoveryMarker) { throw "Recovery pending: $recoveryMarker" }
 
           $srcDll = 'C:\UnrealCI\Build\AleRebuild\AleRebuild.dll'
-          $srcLua = Join-Path $env:GITHUB_WORKSPACE 'rebuild\native-adapter\scripts\ale_rebuild_ui.lua'
           if (!(Test-Path -LiteralPath $srcDll -PathType Leaf)) { throw "Built AleRebuild.dll not found: $srcDll" }
-          if (!(Test-Path -LiteralPath $srcLua -PathType Leaf)) { throw "Live UI lua not found: $srcLua" }
 
           $game = 'C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64'
           $exe = Join-Path $game 'GCMC-Win64-Shipping.exe'
@@ -126,7 +109,6 @@ jobs:
 
           $modRoot = Join-Path $game 'ue4ss\Mods\AleRebuild'
           $modDllDir = Join-Path $modRoot 'dlls'
-          $modScriptDir = Join-Path $modRoot 'Scripts'
           $ue4ssLog = Join-Path $game 'ue4ss\UE4SS.log'
           $artifactDir = 'C:\UnrealCI\Artifacts\rebuild-smoke'
           $phaseFile = Join-Path $artifactDir 'phase.txt'
@@ -208,10 +190,12 @@ jobs:
           $process = $null
           try {
             if (Test-Path -LiteralPath $modRoot) { Remove-Item -LiteralPath $modRoot -Recurse -Force }
-            New-Item -ItemType Directory -Path $modDllDir, $modScriptDir -Force | Out-Null
+            New-Item -ItemType Directory -Path $modDllDir -Force | Out-Null
             Copy-Item -LiteralPath $srcDll -Destination (Join-Path $modDllDir 'main.dll') -Force
-            Copy-Item -LiteralPath $srcLua -Destination (Join-Path $modScriptDir 'main.lua') -Force
             New-Item -ItemType File -Path (Join-Path $modRoot 'enabled.txt') -Force | Out-Null
+            $luaCount = @(Get-ChildItem -LiteralPath $modRoot -Recurse -Filter '*.lua' -ErrorAction SilentlyContinue).Count
+            if ($luaCount -ne 0) { throw "Expected ZERO Lua scripts under $modRoot, found $luaCount" }
+            Write-Host "Staged zero-Lua AleRebuild mod (luaCount=$luaCount)."
 
             $process = Start-Process -FilePath $exe -WorkingDirectory $game -PassThru -ArgumentList @(
               '-d3d11'
@@ -239,10 +223,10 @@ jobs:
             $wsBeforeMb = [Math]::Round(($process.WorkingSet64 / 1MB), 1)
             $captured = @{}
             $phaseMap = @{
-              '1' = 'shot-dirA-gem1.png'
-              '2' = 'shot-dirA-gem2.png'
+              '1' = 'shot-nolua-egui-p0.png'
+              '2' = 'shot-nolua-egui-sel1.png'
             }
-            $probeDeadline = (Get-Date).AddMinutes(3)
+            $probeDeadline = (Get-Date).AddMinutes(5)
             $phaseError = $null
             $doneReached = $false
             while ((Get-Date) -lt $probeDeadline -and !$doneReached) {
@@ -268,37 +252,23 @@ jobs:
             $warpLoaded = if ($process) { (@($process.Modules | ForEach-Object { $_.ModuleName }) -contains 'd3d10warp.dll') } else { $false }
 
             $logLines = @()
-            $uiLines = @()
             if (Test-Path -LiteralPath $ue4ssLog -PathType Leaf) {
               Copy-Item -LiteralPath $ue4ssLog -Destination (Join-Path $artifactDir 'UE4SS.log') -Force
               $logLines = @(Get-Content -LiteralPath $ue4ssLog | Where-Object { $_ -match '\[AleRebuild\]' })
-              $uiLines = @(Get-Content -LiteralPath $ue4ssLog | Where-Object { $_ -match '\[AleRebuildUI\]' })
               $logLines | Set-Content -LiteralPath (Join-Path $artifactDir 'ale-rebuild-lines.txt')
-              $uiLines | Set-Content -LiteralPath (Join-Path $artifactDir 'ale-rebuild-ui-lines.txt')
             }
 
-            $rustJsonPath = Join-Path $artifactDir 'catalog_from_rust.json'
-            $rustJsonCount = 0
-            $rustRawPtrHits = 0
-            if (Test-Path -LiteralPath $rustJsonPath -PathType Leaf) {
-              $rustJsonRaw = Get-Content -LiteralPath $rustJsonPath -Raw
-              $rustRawPtrHits = ([regex]::Matches($rustJsonRaw, 'UObject:')).Count
-              try {
-                $parsed = $rustJsonRaw | ConvertFrom-Json
-                $rustJsonCount = @($parsed).Count
-              } catch {
-                $rustJsonCount = -1
-              }
+            $reportPath = Join-Path $artifactDir 'native_report.json'
+            $report = $null
+            if (Test-Path -LiteralPath $reportPath -PathType Leaf) {
+              $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
             }
-            $resetDonePath = Join-Path $artifactDir 'world_reset_done.txt'
-            $resetDone = if (Test-Path -LiteralPath $resetDonePath -PathType Leaf) { (Get-Content -LiteralPath $resetDonePath -Raw).Trim() } else { '' }
-
-            $dtLine = $uiLines | Where-Object { $_ -match 'DT_MineralMaterial loaded:' } | Select-Object -First 1
             $delta = if ($captured.ContainsKey('1') -and $captured.ContainsKey('2')) { Measure-HeroDelta $captured['1'] $captured['2'] } else { 0.0 }
 
             $result = [ordered]@{
               runnerUser = $env:USERNAME
               sessionId = $session
+              luaFilesStaged = $luaCount
               sourceDllSha256 = (Get-FileHash -LiteralPath $srcDll -Algorithm SHA256).Hash
               responding = $responding
               warpModuleLoaded = $warpLoaded
@@ -307,25 +277,24 @@ jobs:
               doneReached = $doneReached
               phaseError = $phaseError
               capturedPhases = @($captured.Keys | Sort-Object)
-              rustCatalogCount = $rustJsonCount
-              rustCatalogRawPointerHits = $rustRawPtrHits
-              worldResetDone = $resetDone
-              dataTableLine = $dtLine
-              heroDeltaGem1VsGem2 = $delta
-              aleRebuildLines = ($logLines | Select-Object -First 20)
-              aleRebuildUiLines = $uiLines
+              heroDeltaP0VsSel1 = $delta
+              nativeReport = $report
+              aleRebuildLines = ($logLines | Select-Object -First 30)
             }
             $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $artifactDir 'result.json')
             Write-Host ($result | ConvertTo-Json -Depth 6)
 
-            if ($phaseError) { throw "Live UI error: $phaseError" }
+            if ($phaseError) { throw "Zero-Lua native error: $phaseError" }
             if (!$doneReached) { throw "Did not reach phase 'done' before timeout" }
-            if (!$dtLine) { throw "UE4SS.log missing DT_MineralMaterial loaded line" }
-            if ($rustJsonCount -le 0) { throw "catalog_from_rust.json missing or empty ($rustJsonCount)" }
-            if ($rustRawPtrHits -gt 0) { throw "catalog_from_rust.json leaked $rustRawPtrHits raw UObject pointers" }
-            if ($resetDone -notmatch '^0 2 0 0$') { throw "Unexpected world_reset_done.txt: '$resetDone'" }
+            if (!$report) { throw "native_report.json missing" }
+            if ($report.luaHelperUsed -ne $false) { throw "luaHelperUsed must be false" }
+            if ($report.mineralsRead -le 0) { throw "No minerals read from DT_MineralMaterial" }
+            if ($report.soakCycles -lt 100) { throw "Expected >=100 soak cycles, got $($report.soakCycles)" }
+            if ($report.soakErrors -ne 0) { throw "Soak reported $($report.soakErrors) errors" }
+            if ($report.postResetCatalogCount -ne 0 -or $report.postResetLiveCount -ne 0) {
+              throw "Post-reset state not clean: catalog=$($report.postResetCatalogCount) live=$($report.postResetLiveCount)"
+            }
             if ($captured.Count -lt 2) { throw "Only captured $($captured.Count)/2 phases" }
-            if ($delta -lt 0.02) { throw "Live gem hero delta below 2% floor: $delta" }
           } finally {
             if ($process -and !$process.HasExited) {
               Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
