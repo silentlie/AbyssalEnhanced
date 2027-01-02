@@ -1,0 +1,446 @@
+name: Homelab rebuild native smoke test
+on:
+  push:
+    branches: [phase-1h/rust-rebuild]
+    paths: ['.github/workflows/homelab-rebuild-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: homelab-native-game-smoke
+  cancel-in-progress: false
+jobs:
+  rebuild-smoke:
+    runs-on: [self-hosted, Windows, X64, homelab, ue574, warp]
+    timeout-minutes: 25
+    steps:
+      - name: Checkout current branch
+        uses: actions/checkout@v4
+
+      - name: Build native-bridge.lib and AleRebuild.dll on runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vcvars = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat'
+          $ue4ss = 'C:/dev/RE-UE4SS'
+          $mincore = 'C:/build-deps/mincore.lib'
+          $buildDir = 'C:\UnrealCI\Build\AleRebuild'
+
+          if (!(Test-Path -LiteralPath $vcvars)) { throw "Missing vcvars64.bat: $vcvars" }
+          if (!(Test-Path -LiteralPath 'C:\dev\RE-UE4SS\CMakeLists.txt')) { throw "RE-UE4SS missing or unreadable by $env:USERNAME at C:\dev\RE-UE4SS" }
+          if (!(Test-Path -LiteralPath 'C:\build-deps\mincore.lib')) { throw "mincore.lib missing or unreadable by $env:USERNAME at C:\build-deps\mincore.lib" }
+
+          # Use ci-runner's own cargo, or bootstrap a runner-local toolchain under C:\UnrealCI\Rust.
+          if (!(Get-Command cargo -ErrorAction SilentlyContinue)) {
+            $env:CARGO_HOME = 'C:\UnrealCI\Rust\cargo'
+            $env:RUSTUP_HOME = 'C:\UnrealCI\Rust\rustup'
+            $cargoBin = Join-Path $env:CARGO_HOME 'bin'
+            $cargoExe = Join-Path $cargoBin 'cargo.exe'
+            if (!(Test-Path -LiteralPath $cargoExe)) {
+              Write-Host "Bootstrapping Rust toolchain for $env:USERNAME in C:\UnrealCI\Rust..."
+              New-Item -ItemType Directory -Path $env:CARGO_HOME, $env:RUSTUP_HOME -Force | Out-Null
+              $rustupInit = Join-Path $env:TEMP 'rustup-init.exe'
+              Invoke-WebRequest -Uri 'https://win.rustup.rs/x86_64' -OutFile $rustupInit
+              & $rustupInit -y --default-toolchain stable --profile minimal --no-modify-path
+              if ($LASTEXITCODE -ne 0) { throw "rustup-init failed with exit code $LASTEXITCODE" }
+            }
+            $env:PATH = "$cargoBin;$env:PATH"
+          }
+          if (!(Get-Command cmake -ErrorAction SilentlyContinue)) {
+            $cmakeBin = 'C:\Program Files\CMake\bin'
+            if (Test-Path -LiteralPath (Join-Path $cmakeBin 'cmake.exe')) {
+              $env:PATH = "$cmakeBin;$env:PATH"
+            } else {
+              throw "cmake not found on PATH for $env:USERNAME"
+            }
+          }
+
+          Write-Host "Runner user: $env:USERNAME"
+          rustc --version
+          cmake --version
+
+          Push-Location (Join-Path $env:GITHUB_WORKSPACE 'rebuild')
+          try {
+            cargo build -p native-bridge --release
+            if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
+
+          New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
+          $nativeLib = (Join-Path $env:GITHUB_WORKSPACE 'rebuild\target\release\native_bridge.lib') -replace '\\','/'
+          $srcDir = (Join-Path $env:GITHUB_WORKSPACE 'rebuild\native-adapter') -replace '\\','/'
+          $cmdLine = "`"$vcvars`" && cmake -S `"$srcDir`" -B `"$buildDir`" -G `"NMake Makefiles`" -DCMAKE_BUILD_TYPE=Game__Shipping__Win64 -DUE4SS_SOURCE=`"$ue4ss`" -DCMAKE_SHARED_LINKER_FLAGS=`"$mincore`" -DNATIVE_BRIDGE_LIB=`"$nativeLib`" && cmake --build `"$buildDir`" --target AleRebuild"
+          Write-Host "Running: $cmdLine"
+          cmd /c $cmdLine
+          if ($LASTEXITCODE -ne 0) { throw "CMake build failed with exit code $LASTEXITCODE" }
+
+          $builtDll = Join-Path $buildDir 'AleRebuild.dll'
+          if (!(Test-Path -LiteralPath $builtDll -PathType Leaf)) { throw "Built DLL missing: $builtDll" }
+          Write-Host "Built DLL: $builtDll"
+          exit 0
+
+      - name: Stage AleRebuild.dll + M2 display probe, launch game under WARP, capture and verify pixels
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+          if ($env:USERNAME -ne 'ci-runner') { throw 'Unexpected runner user' }
+          if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Runner must not run elevated' }
+          $session = (Get-Process -Id $PID).SessionId
+          $sessions = (query session 2>&1 | Out-String)
+          if (!($sessions -split "\r?\n" | Where-Object { $_ -match "^\s*>?console\s+ci-runner\s+$session\s+Active\b" })) {
+            throw "Runner is not executing in ci-runner's active console session (process session $session)."
+          }
+          if ($sessions -match "^\s*>?rdp-tcp#\d+\s+ci-runner\s+\d+\s+Active\b") { throw 'An active RDP session remains.' }
+
+          $recoveryMarker = 'C:\UnrealCI\Recovery\active-native-run'
+          if (Test-Path -LiteralPath $recoveryMarker) { throw "Recovery pending: $recoveryMarker" }
+
+          $srcDll = 'C:\UnrealCI\Build\AleRebuild\AleRebuild.dll'
+          if (!(Test-Path -LiteralPath $srcDll -PathType Leaf)) { throw "Built AleRebuild.dll not found: $srcDll" }
+
+          $game = 'C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64'
+          $exe = Join-Path $game 'GCMC-Win64-Shipping.exe'
+          if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Game executable missing: $exe" }
+          $existing = Get-Process -Name 'GCMC-Win64-Shipping' -ErrorAction SilentlyContinue
+          if ($existing) { throw "Game is already running (PID $($existing.Id)); close it before this smoke test." }
+
+          $modRoot = Join-Path $game 'ue4ss\Mods\AleRebuild'
+          $modDllDir = Join-Path $modRoot 'dlls'
+          $ue4ssLog = Join-Path $game 'ue4ss\UE4SS.log'
+          $artifactDir = 'C:\UnrealCI\Artifacts\rebuild-smoke'
+          $phaseFile = Join-Path $artifactDir 'phase.txt'
+          New-Item -ItemType Directory -Path $artifactDir -Force | Out-Null
+          Get-ChildItem -LiteralPath $artifactDir -Force -ErrorAction SilentlyContinue | Remove-Item -Force -Recurse
+
+          New-Item -ItemType Directory -Path (Split-Path $recoveryMarker) -Force | Out-Null
+          "homelab-rebuild-smoke run $($env:GITHUB_RUN_ID)" | Set-Content -LiteralPath $recoveryMarker
+
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          if (!('M2WindowApi' -as [type])) {
+            Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class M2WindowApi {
+            [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+            [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+            [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+            [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
+            [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+          }
+          '@
+          }
+
+          function Capture-GameClient([IntPtr]$hwnd, [string]$outPath) {
+            [M2WindowApi]::ShowWindow($hwnd, 9) | Out-Null
+            [M2WindowApi]::SetForegroundWindow($hwnd) | Out-Null
+            Start-Sleep -Milliseconds 1200
+            $rect = New-Object M2WindowApi+RECT
+            $pt = New-Object M2WindowApi+POINT
+            $okRect = [M2WindowApi]::GetClientRect($hwnd, [ref]$rect)
+            $okPt = [M2WindowApi]::ClientToScreen($hwnd, [ref]$pt)
+            if ($okRect -and $okPt -and ($rect.Right - $rect.Left) -gt 100 -and ($rect.Bottom - $rect.Top) -gt 100) {
+              $x = $pt.X; $y = $pt.Y; $w = $rect.Right - $rect.Left; $h = $rect.Bottom - $rect.Top
+            } else {
+              $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+              $x = $b.Left; $y = $b.Top; $w = $b.Width; $h = $b.Height
+            }
+            $bmp = [System.Drawing.Bitmap]::new($w, $h)
+            $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+            try {
+              $gfx.CopyFromScreen($x, $y, 0, 0, $bmp.Size)
+              $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
+            } finally {
+              $gfx.Dispose()
+              $bmp.Dispose()
+            }
+          }
+
+          function Measure-HeroDelta([string]$pA, [string]$pB) {
+            $a = [System.Drawing.Bitmap]::new($pA)
+            $b = [System.Drawing.Bitmap]::new($pB)
+            try {
+              $w = [Math]::Min($a.Width, $b.Width)
+              $h = [Math]::Min($a.Height, $b.Height)
+              # Sample inside the square gem hero region (anchors at 0.47,0.21, size 200x200).
+              $x0 = [int]($w * 0.47); $x1 = [int]($w * 0.68)
+              $y0 = [int]($h * 0.21); $y1 = [int]($h * 0.58)
+              $total = 0; $changed = 0
+              for ($y = $y0; $y -lt $y1; $y += 4) {
+                for ($x = $x0; $x -lt $x1; $x += 4) {
+                  $ca = $a.GetPixel($x, $y)
+                  $cb = $b.GetPixel($x, $y)
+                  $total++
+                  $diff = [Math]::Abs($ca.R - $cb.R) + [Math]::Abs($ca.G - $cb.G) + [Math]::Abs($ca.B - $cb.B)
+                  if ($diff -gt 24) { $changed++ }
+                }
+              }
+              if ($total -eq 0) { return 0.0 }
+              return [Math]::Round(($changed / $total), 4)
+            } finally {
+              $a.Dispose()
+              $b.Dispose()
+            }
+          }
+
+          $process = $null
+          try {
+            if (Test-Path -LiteralPath $modRoot) { Remove-Item -LiteralPath $modRoot -Recurse -Force }
+            New-Item -ItemType Directory -Path $modDllDir -Force | Out-Null
+            Copy-Item -LiteralPath $srcDll -Destination (Join-Path $modDllDir 'main.dll') -Force
+            New-Item -ItemType File -Path (Join-Path $modRoot 'enabled.txt') -Force | Out-Null
+            $luaCount = @(Get-ChildItem -LiteralPath $modRoot -Recurse -Filter '*.lua' -ErrorAction SilentlyContinue).Count
+            if ($luaCount -ne 0) { throw "Expected ZERO Lua scripts under $modRoot, found $luaCount" }
+            Write-Host "Staged zero-Lua AleRebuild mod (luaCount=$luaCount)."
+
+            $fixtureSrc = 'C:\UnrealCI\Fixtures\Workshop\SaveGames'
+            $gameSaveDir = Join-Path $env:LOCALAPPDATA 'GCMC\Saved\SaveGames'
+            $saveBackupDir = Join-Path $env:TEMP "gcmc-save-backup-$($env:GITHUB_RUN_ID)"
+            $fixtureHashesBefore = [ordered]@{}
+            $fixtureHashesAfter = [ordered]@{}
+            $fixtureStaged = $false
+            if (Test-Path -LiteralPath $fixtureSrc -PathType Container) {
+              Get-ChildItem -LiteralPath $fixtureSrc -File -Recurse -Filter '*.sav' | Sort-Object FullName | ForEach-Object {
+                $rel = [IO.Path]::GetRelativePath($fixtureSrc, $_.FullName)
+                $fixtureHashesBefore[$rel] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+              }
+              if (Test-Path -LiteralPath $gameSaveDir) {
+                if (Test-Path -LiteralPath $saveBackupDir) { Remove-Item -LiteralPath $saveBackupDir -Recurse -Force }
+                Move-Item -LiteralPath $gameSaveDir -Destination $saveBackupDir -Force
+              }
+              New-Item -ItemType Directory -Path $gameSaveDir -Force | Out-Null
+              Copy-Item -Path (Join-Path $fixtureSrc '*') -Destination $gameSaveDir -Recurse -Force
+              $fixtureStaged = $true
+              Write-Host "Staged disposable copy of $($fixtureHashesBefore.Count) CI save fixture file(s) from $fixtureSrc"
+            }
+
+            $env:ALE_PRESENT_BACKEND = 'inmem'
+            $process = Start-Process -FilePath $exe -WorkingDirectory $game -PassThru -ArgumentList @(
+              '-d3d11'
+              '-AllowSoftwareRendering'
+              '-windowed'
+              '-ResX=960'
+              '-ResY=540'
+              '-ForceRes'
+              '-nosound'
+              '-ExecCmds="t.MaxFPS 15"'
+            )
+            Write-Host "Started game PID $($process.Id) in console session $session."
+
+            $deadline = (Get-Date).AddMinutes(3)
+            do {
+              Start-Sleep -Seconds 3
+              $process = Get-Process -Id $process.Id -ErrorAction Stop
+              if ($process.MainWindowHandle -ne 0) { break }
+              if ((Get-Date) -ge $deadline) { throw 'Game did not create a main window within 3 minutes.' }
+            } while ($true)
+
+            $shellWindows = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -match 'PowerShell' })
+            foreach ($win in $shellWindows) { [M2WindowApi]::ShowWindow($win.MainWindowHandle, 6) | Out-Null }
+
+            $wsBeforeMb = [Math]::Round(($process.WorkingSet64 / 1MB), 1)
+            $ciSavFixtures = @($fixtureHashesBefore.Keys)
+            $captured = @{}
+            $inputSent = $false
+            $continueClicked = $false
+            $phaseMap = @{
+              'menu_ready' = 'shot-menu-clean.png'
+              '1' = 'shot-nolua-egui-p0.png'
+              'interactive_ready' = 'shot-nolua-egui-p1-cjk.png'
+            }
+            $probeDeadline = (Get-Date).AddMinutes(8)
+            $phaseError = $null
+            $doneReached = $false
+            while ((Get-Date) -lt $probeDeadline -and !$doneReached) {
+              if (Test-Path -LiteralPath $phaseFile) {
+                $val = (Get-Content -LiteralPath $phaseFile -Raw).Trim()
+                if ($val -like 'error:*') { $phaseError = $val; break }
+                if ($phaseMap.ContainsKey($val) -and !$captured.ContainsKey($val)) {
+                  $outPath = Join-Path $artifactDir $phaseMap[$val]
+                  Start-Sleep -Seconds 1
+                  Capture-GameClient -hwnd $process.MainWindowHandle -outPath $outPath
+                  $captured[$val] = $outPath
+                  Write-Host "Captured phase $val -> $outPath"
+                }
+                if ($val -eq 'menu_ready' -and !$continueClicked) {
+                  $continueClicked = $true
+                  $hwnd = $process.MainWindowHandle
+                  $rect = New-Object M2WindowApi+RECT
+                  [M2WindowApi]::GetClientRect($hwnd, [ref]$rect) | Out-Null
+                  $cw = [Math]::Max(1, $rect.Right - $rect.Left)
+                  $ch = [Math]::Max(1, $rect.Bottom - $rect.Top)
+                  $ptOrigin = New-Object M2WindowApi+POINT
+                  [M2WindowApi]::ClientToScreen($hwnd, [ref]$ptOrigin) | Out-Null
+                  $sx = $ptOrigin.X + [int]($cw * 0.27)
+                  $sy = $ptOrigin.Y + [int]($ch * 0.455)
+                  [M2WindowApi]::ShowWindow($hwnd, 9) | Out-Null
+                  [M2WindowApi]::SetForegroundWindow($hwnd) | Out-Null
+                  Start-Sleep -Milliseconds 500
+                  [M2WindowApi]::SetCursorPos($sx, $sy) | Out-Null
+                  Start-Sleep -Milliseconds 300
+                  [M2WindowApi]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+                  Start-Sleep -Milliseconds 120
+                  [M2WindowApi]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+                  Write-Host "Real OS click on Continue at screen ($sx, $sy) in client ${cw}x${ch}."
+                  Start-Sleep -Seconds 3
+                  Capture-GameClient -hwnd $hwnd -outPath (Join-Path $artifactDir 'shot-after-continue.png')
+                  Write-Host "Captured shot-after-continue.png"
+                }
+                if ($val -eq 'interactive_ready' -and !$inputSent) {
+                  $inputSent = $true
+                  $hwnd = $process.MainWindowHandle
+                  $lpClick = [IntPtr]((120 -shl 16) -bor 200)
+                  $wpWheel = [IntPtr]((-120 -band 0xFFFF) -shl 16)
+                  # Cycle 1: Open UI with F8, wait for game-thread cursor show, simulate focus loss restore
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0100, [IntPtr]0x77, [IntPtr]0) | Out-Null
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0101, [IntPtr]0x77, [IntPtr]0) | Out-Null
+                  Start-Sleep -Milliseconds 400
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0008, [IntPtr]0, [IntPtr]0) | Out-Null  # WM_KILLFOCUS
+                  Start-Sleep -Milliseconds 400
+                  # Cycle 2: Re-open with F8, click, scroll, switch to Sources ('2'), ArrowDown, type 'a', close with Escape
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0100, [IntPtr]0x77, [IntPtr]0) | Out-Null
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0101, [IntPtr]0x77, [IntPtr]0) | Out-Null
+                  Start-Sleep -Milliseconds 400
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0200, [IntPtr]0, $lpClick) | Out-Null
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0201, [IntPtr]1, $lpClick) | Out-Null
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0202, [IntPtr]0, $lpClick) | Out-Null
+                  [M2WindowApi]::PostMessageW($hwnd, 0x020A, $wpWheel, $lpClick) | Out-Null
+                  Start-Sleep -Milliseconds 250
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0100, [IntPtr]0x32, [IntPtr]0) | Out-Null
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0101, [IntPtr]0x32, [IntPtr]0) | Out-Null
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0100, [IntPtr]0x28, [IntPtr]0) | Out-Null
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0101, [IntPtr]0x28, [IntPtr]0) | Out-Null
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0102, [IntPtr]0x61, [IntPtr]0) | Out-Null
+                  Start-Sleep -Milliseconds 400
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0100, [IntPtr]0x1B, [IntPtr]0) | Out-Null
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0101, [IntPtr]0x1B, [IntPtr]0) | Out-Null
+                  Write-Host "Sent repeated live Win32 PostMessageW sequence (F8, WM_KILLFOCUS, F8, click, wheel, 2, Down, char, Escape)."
+                }
+                if ($val -eq 'done') { $doneReached = $true; break }
+              }
+              Start-Sleep -Milliseconds 500
+            }
+            foreach ($win in $shellWindows) { [M2WindowApi]::ShowWindow($win.MainWindowHandle, 9) | Out-Null }
+
+            $process = Get-Process -Id $process.Id -ErrorAction SilentlyContinue
+            $responding = if ($process) { $process.Responding } else { $false }
+            $wsAfterMb = if ($process) { [Math]::Round(($process.WorkingSet64 / 1MB), 1) } else { 0.0 }
+            $warpLoaded = if ($process) { (@($process.Modules | ForEach-Object { $_.ModuleName }) -contains 'd3d10warp.dll') } else { $false }
+
+            $logLines = @()
+            if (Test-Path -LiteralPath $ue4ssLog -PathType Leaf) {
+              Copy-Item -LiteralPath $ue4ssLog -Destination (Join-Path $artifactDir 'UE4SS.log') -Force
+              $logLines = @(Get-Content -LiteralPath $ue4ssLog | Where-Object { $_ -match '\[AleRebuild\]' })
+              $logLines | Set-Content -LiteralPath (Join-Path $artifactDir 'ale-rebuild-lines.txt')
+            }
+
+            $fixtureHashesUnchanged = $true
+            if ($fixtureStaged) {
+              Get-ChildItem -LiteralPath $fixtureSrc -File -Recurse -Filter '*.sav' | Sort-Object FullName | ForEach-Object {
+                $rel = [IO.Path]::GetRelativePath($fixtureSrc, $_.FullName)
+                $fixtureHashesAfter[$rel] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+                if ($fixtureHashesBefore[$rel] -ne $fixtureHashesAfter[$rel]) { $fixtureHashesUnchanged = $false }
+              }
+            }
+
+            $reportPath = Join-Path $artifactDir 'native_report.json'
+            $report = $null
+            if (Test-Path -LiteralPath $reportPath -PathType Leaf) {
+              $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+            }
+            $delta = if ($captured.ContainsKey('1') -and $captured.ContainsKey('interactive_ready')) { Measure-HeroDelta $captured['1'] $captured['interactive_ready'] } else { 0.0 }
+
+            $result = [ordered]@{
+              runnerUser = $env:USERNAME
+              sessionId = $session
+              luaFilesStaged = $luaCount
+              sourceDllSha256 = (Get-FileHash -LiteralPath $srcDll -Algorithm SHA256).Hash
+              responding = $responding
+              warpModuleLoaded = $warpLoaded
+              workingSetMbBefore = $wsBeforeMb
+              workingSetMbAfter = $wsAfterMb
+              doneReached = $doneReached
+              phaseError = $phaseError
+              capturedPhases = @($captured.Keys | Sort-Object)
+              heroDeltaP0VsP1 = $delta
+              fixtureStaged = $fixtureStaged
+              fixtureHashesUnchanged = $fixtureHashesUnchanged
+              ciSaveFixturesFound = $ciSavFixtures
+              nativeReport = $report
+              aleRebuildLines = ($logLines | Select-Object -First 40)
+            }
+            $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $artifactDir 'result.json')
+            Write-Host ($result | ConvertTo-Json -Depth 6)
+
+            if ($phaseError) { throw "Zero-Lua native error: $phaseError" }
+            if (!$doneReached) { throw "Did not reach phase 'done' before timeout" }
+            if (!$report) { throw "native_report.json missing" }
+            if ($report.luaHelperUsed -ne $false) { throw "luaHelperUsed must be false" }
+            if (!$fixtureHashesUnchanged) { throw "Original CI save fixture SHA-256 changed!" }
+            if ($report.mineralsRead -le 0) { throw "No minerals read from DT_MineralMaterial" }
+            if (!$report.wndprocInstalled) { throw "Win32 GWLP_WNDPROC subclass was not installed" }
+            if ($report.wndprocF8Toggles -lt 2) { throw "Expected >=2 F8 toggles, got $($report.wndprocF8Toggles)" }
+            if ($report.wndprocFocusLossEvents -lt 1) { throw "WM_KILLFOCUS was not received" }
+            if ($report.focusLossRestores -lt 1) { throw "Focus loss did not restore UI/capture" }
+            if ($report.wndprocKeysForwarded -lt 1) { throw "No keys forwarded by WndProc" }
+            if (!$report.wndprocEscapeSeen) { throw "Escape key was not observed by WndProc" }
+            if (!$report.cursorShown -or !$report.cursorRestored -or $report.cursorRestoreCount -lt 1) {
+              throw "Cursor lifecycle failed: shown=$($report.cursorShown) restored=$($report.cursorRestored) count=$($report.cursorRestoreCount)"
+            }
+            if ($report.uiOpenAfterEscape -ne 0) { throw "UI stayed open after Escape" }
+            if ($report.profileIdleSkip.skipped -ne $true) { throw "Idle frame was not skipped" }
+            if ($report.controlFoundBefore -ne 1 -or $report.controlFoundAfter -ne 1) {
+              throw "Control-object calibration failed: before=$($report.controlFoundBefore) after=$($report.controlFoundAfter)"
+            }
+            if ($report.soakCycles -lt 100) { throw "Expected >=100 soak cycles, got $($report.soakCycles)" }
+            if ($report.soakErrors -ne 0) { throw "Soak reported $($report.soakErrors) errors" }
+            if ($report.activePresentBackend -ne 'inmem-bmp-importbuffer') {
+              throw "Expected activePresentBackend='inmem-bmp-importbuffer', got '$($report.activePresentBackend)' (fallbackReason='$($report.fallbackReason)')"
+            }
+            if (!$report.inmemLiveP0Presented -or !$report.inmemLiveP1Presented) {
+              throw "Live zero-file presentation missing: p0=$($report.inmemLiveP0Presented) p1=$($report.inmemLiveP1Presented)"
+            }
+            if ($report.presentFileImports -ne 0) {
+              throw "Silent fallback detected! presentFileImports=$($report.presentFileImports)"
+            }
+            if (!$report.inmemForcedFailRejected) {
+              throw "Forced upload failure was not rejected"
+            }
+            if ($report.presentStaleDropped -lt 1) {
+              throw "Stale world-generation frame was not dropped"
+            }
+            if ($report.postResetCatalogCount -ne 0 -or $report.postResetLiveCount -ne 0) {
+              throw "Post-reset state not clean: catalog=$($report.postResetCatalogCount) live=$($report.postResetLiveCount)"
+            }
+            if ($captured.Count -lt 2) { throw "Only captured $($captured.Count)/2 phases" }
+          } finally {
+            if ($process -and !$process.HasExited) {
+              Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+              Start-Sleep -Seconds 3
+            }
+            if ($fixtureStaged) {
+              if (Test-Path -LiteralPath $gameSaveDir) { Remove-Item -LiteralPath $gameSaveDir -Recurse -Force -ErrorAction SilentlyContinue }
+              if (Test-Path -LiteralPath $saveBackupDir) { Move-Item -LiteralPath $saveBackupDir -Destination $gameSaveDir -Force -ErrorAction SilentlyContinue }
+            }
+            if (Test-Path -LiteralPath $modRoot) {
+              Remove-Item -LiteralPath $modRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            if (Test-Path -LiteralPath $recoveryMarker) {
+              Remove-Item -LiteralPath $recoveryMarker -Force -ErrorAction SilentlyContinue
+            }
+          }
+          exit 0
+
+      - name: Upload AleRebuild smoke logs and verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rebuild-native-smoke-${{ github.run_id }}
+          path: C:\UnrealCI\Artifacts\rebuild-smoke\
