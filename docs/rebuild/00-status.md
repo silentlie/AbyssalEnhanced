@@ -342,7 +342,14 @@ Offline-capable M3 slice implemented across `rebuild/core`, `rebuild/sim`, and
   error-injection regression test (`simulate_capability_failure`), and default-direction
   assertion test. Miri/coverage remain deferred per `rebuild-offline.yml` (nightly-only
   components).
-- **Remaining live step:** rebuild `AleRebuild.dll` on Windows (`49a96e0`+) and re-run
-  `homelab-rebuild-smoke.yml` to capture live P-G2 distinct-colour and P-G3 µs timings
-  from `UE4SS.log`. Game-thread `UTextureRenderTarget2D` upload follows once those pass.
+- **Autonomous CI build + live M2 P-G2/P-G3 verification (`53245413023` — SUCCESS in 20m0s):**
+  `ci-runner` bootstrapped its own Rust toolchain under `C:\UnrealCI\Rust`, built
+  `native_bridge.lib` and `AleRebuild.dll` (SHA-256 `B6A7DDEC…89FA`) into
+  `C:\UnrealCI\Build\AleRebuild`, staged and launched `GCMC-Win64-Shipping.exe` under WARP,
+  and verified all live probes:
+  - `P-G2 pattern`: `bytes=16384 distinct_colors=4 rt_upload=pending_game_thread`
+  - `P-G3 gem 256×256`: `bytes=262144 distinct_colors=17 cpu_us=954` (**0.954 ms** vs 66.7 ms 15-fps cap)
+  - `P-G3 gem 640×480`: `bytes=1228800 distinct_colors=18 cpu_us=1957` (**1.957 ms**)
+  - Lifecycle: `tick=60 frames=60 catalog=8 live=0` … `tick=900` (`{fmt}` verified live, 69 log lines, `responding=true`, `warpModuleLoaded=true`).
+  - Only remaining native integration step: game-thread `UTextureRenderTarget2D` upload + UMG display blit.
 
