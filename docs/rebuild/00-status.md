@@ -317,3 +317,14 @@ Offline-capable M3 slice implemented across `rebuild/core`, `rebuild/sim`, and
   (`No font data found for "arial"`) because `gui_proto_egui` references Windows fonts;
   `rebuild-offline.yml` CI covers fmt/check/clippy/nextest/cbindgen/simharness/validate/deny.
 
+### M2 toolchain unlock (2027-01-01 — PR #52, `c62b3ba`)
+
+- Windows BuildTools (MSVC 19.44 / toolset 14.44), CMake 4.5.2, Rust 1.101.0, `cbindgen`
+  0.29.4, Windows SDK 10.0.26100.0 (`mincore.lib`), and `RE-UE4SS` v4.0.0 (`30afe5ff` with
+  `deps/first/Unreal` `6f8683f` + `deps/first/patternsleuth` `1d90b02`) verified.
+- `c62b3ba` linked `native_bridge.lib` into `AleRebuild` in `rebuild/native-adapter/CMakeLists.txt`.
+- Full build succeeded with zero errors: `[100%] Built target UE4SS` and
+  `[100%] Built target AleRebuild` (`C:\dev\AbyssalEnhanced\build\AleRebuild.dll`).
+- Added `.github/workflows/homelab-rebuild-smoke.yml` to stage `AleRebuild.dll` on the
+  Windows WARP runner, verify UE4SS load/ticks in `UE4SS.log`, upload artifacts, and clean up.
+

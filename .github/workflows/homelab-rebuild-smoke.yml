@@ -1,0 +1,135 @@
+name: Homelab rebuild native smoke test
+on:
+  push:
+    branches: [phase-1h/rust-rebuild]
+    paths: ['.github/workflows/homelab-rebuild-smoke.yml']
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: homelab-native-game-smoke
+  cancel-in-progress: false
+jobs:
+  rebuild-smoke:
+    runs-on: [self-hosted, Windows, X64, homelab, ue574, warp]
+    timeout-minutes: 10
+    steps:
+      - name: Stage AleRebuild.dll, launch game under WARP, and verify UE4SS load
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+          if ($env:USERNAME -ne 'ci-runner') { throw 'Unexpected runner user' }
+          if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Runner must not run elevated' }
+          $session = (Get-Process -Id $PID).SessionId
+          $sessions = (query session 2>&1 | Out-String)
+          if (!($sessions -split "\r?\n" | Where-Object { $_ -match "^\s*>?console\s+ci-runner\s+$session\s+Active\b" })) {
+            throw "Runner is not executing in ci-runner's active console session (process session $session)."
+          }
+          if ($sessions -match "^\s*>?rdp-tcp#\d+\s+ci-runner\s+\d+\s+Active\b") { throw 'An active RDP session remains.' }
+
+          $recoveryMarker = 'C:\UnrealCI\Recovery\active-native-run'
+          if (Test-Path -LiteralPath $recoveryMarker) { throw "Recovery pending: $recoveryMarker" }
+
+          $srcDll = 'C:\dev\AbyssalEnhanced\build\AleRebuild.dll'
+          if (!(Test-Path -LiteralPath $srcDll -PathType Leaf)) {
+            throw "Built AleRebuild.dll not found or unreadable by ci-runner: $srcDll"
+          }
+
+          $game = 'C:\UnrealCI\Games\AbyssalLapidary\GCMC\Binaries\Win64'
+          $exe = Join-Path $game 'GCMC-Win64-Shipping.exe'
+          if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Game executable missing: $exe" }
+          $existing = Get-Process -Name 'GCMC-Win64-Shipping' -ErrorAction SilentlyContinue
+          if ($existing) { throw "Game is already running (PID $($existing.Id)); close it before this smoke test." }
+
+          $modRoot = Join-Path $game 'ue4ss\Mods\AleRebuild'
+          $modDllDir = Join-Path $modRoot 'dlls'
+          $ue4ssLog = Join-Path $game 'ue4ss\UE4SS.log'
+          $artifactDir = 'C:\UnrealCI\Artifacts\rebuild-smoke'
+          New-Item -ItemType Directory -Path $artifactDir -Force | Out-Null
+          Get-ChildItem -LiteralPath $artifactDir -Force -ErrorAction SilentlyContinue | Remove-Item -Force -Recurse
+
+          New-Item -ItemType Directory -Path (Split-Path $recoveryMarker) -Force | Out-Null
+          "homelab-rebuild-smoke run $($env:GITHUB_RUN_ID)" | Set-Content -LiteralPath $recoveryMarker
+
+          $process = $null
+          try {
+            if (Test-Path -LiteralPath $modRoot) { Remove-Item -LiteralPath $modRoot -Recurse -Force }
+            New-Item -ItemType Directory -Path $modDllDir -Force | Out-Null
+            Copy-Item -LiteralPath $srcDll -Destination (Join-Path $modDllDir 'main.dll') -Force
+            New-Item -ItemType File -Path (Join-Path $modRoot 'enabled.txt') -Force | Out-Null
+
+            $process = Start-Process -FilePath $exe -WorkingDirectory $game -PassThru -ArgumentList @(
+              '-d3d11'
+              '-AllowSoftwareRendering'
+              '-windowed'
+              '-ResX=960'
+              '-ResY=540'
+              '-ForceRes'
+              '-nosound'
+              '-ExecCmds="t.MaxFPS 15"'
+            )
+            Write-Host "Started game PID $($process.Id) in console session $session."
+            $deadline = (Get-Date).AddMinutes(3)
+            do {
+              Start-Sleep -Seconds 3
+              $process = Get-Process -Id $process.Id -ErrorAction Stop
+              if ($process.MainWindowHandle -ne 0) { break }
+              if ((Get-Date) -ge $deadline) { throw 'Game did not create a main window within 3 minutes.' }
+            } while ($true)
+
+            Start-Sleep -Seconds 25
+            $process = Get-Process -Id $process.Id -ErrorAction Stop
+            $responding = $process.Responding
+            $modules = @($process.Modules | ForEach-Object { $_.ModuleName })
+            $warpLoaded = $modules -contains 'd3d10warp.dll'
+
+            $logLines = @()
+            if (Test-Path -LiteralPath $ue4ssLog -PathType Leaf) {
+              Copy-Item -LiteralPath $ue4ssLog -Destination (Join-Path $artifactDir 'UE4SS.log') -Force
+              $logLines = @(Get-Content -LiteralPath $ue4ssLog | Where-Object { $_ -match '\[AleRebuild\]' })
+              $logLines | Set-Content -LiteralPath (Join-Path $artifactDir 'ale-rebuild-lines.txt')
+            }
+
+            $sawInit = [bool]($logLines | Where-Object { $_ -match '\[AleRebuild\]: init' })
+            $sawUnrealInit = [bool]($logLines | Where-Object { $_ -match '\[AleRebuild\]: on_unreal_init' })
+            $sawTick = [bool]($logLines | Where-Object { $_ -match '\[AleRebuild\]: tick=' })
+
+            $result = [ordered]@{
+              runnerUser = $env:USERNAME
+              sessionId = $session
+              sourceDll = $srcDll
+              sourceDllSha256 = (Get-FileHash -LiteralPath $srcDll -Algorithm SHA256).Hash
+              responding = $responding
+              warpModuleLoaded = $warpLoaded
+              ue4ssLogPresent = (Test-Path -LiteralPath $ue4ssLog -PathType Leaf)
+              aleRebuildLineCount = $logLines.Count
+              sawInit = $sawInit
+              sawUnrealInit = $sawUnrealInit
+              sawTick = $sawTick
+            }
+            $result | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $artifactDir 'result.json')
+            Write-Host ($result | ConvertTo-Json -Depth 4)
+
+            if (!$warpLoaded) { throw 'd3d10warp.dll not loaded.' }
+            if (!$sawInit) { throw 'UE4SS.log missing [AleRebuild]: init' }
+            if (!$sawUnrealInit) { throw 'UE4SS.log missing [AleRebuild]: on_unreal_init' }
+            if (!$sawTick) { throw 'UE4SS.log missing [AleRebuild]: tick=' }
+          } finally {
+            if ($process -and !$process.HasExited) {
+              Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+              Start-Sleep -Seconds 3
+            }
+            if (Test-Path -LiteralPath $modRoot) {
+              Remove-Item -LiteralPath $modRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            if (Test-Path -LiteralPath $recoveryMarker) {
+              Remove-Item -LiteralPath $recoveryMarker -Force -ErrorAction SilentlyContinue
+            }
+          }
+      - name: Upload AleRebuild smoke logs and verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rebuild-native-smoke-${{ github.run_id }}
+          path: C:\UnrealCI\Artifacts\rebuild-smoke\
