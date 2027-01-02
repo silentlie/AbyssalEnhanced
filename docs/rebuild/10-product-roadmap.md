@@ -56,13 +56,13 @@ via adapter) → serde-typed records → core domain → UI render → offscreen
 
 ## 4. Design system
 
-Token set (palette, typography, spacing, elevation, motion) is owned by doc 05's chosen
-direction — PENDING user review of the three candidate directions (doc 05). Design input
-already validated: artisan theme tokens with measured contrast ratios (ink/parchment
+Token set locked to **Direction A — Native game extension** (selected 2027-01-02 from doc 05):
+charcoal shell (`#181512`), panel (`#211C16`), brass accent (`#B68C4E`), parchment text
+(`#ECE0CB`), serif heading stand-in (`georgia` in prototype pending open-licensed font bundling).
+Design input already validated: artisan theme tokens with measured contrast ratios (ink/parchment
 9.14:1, #24) and the audit's font finding (SourceHan Serif SC dominance). Reuse hierarchy
 T1–T4 (doc 02) governs asset selection; forbidden actions (§5 of doc 02) bind every visual
-decision. This section stays a placeholder until doc 05 lands; no styling code is written
-before that choice.
+decision.
 
 ## 5. Functional requirements
 

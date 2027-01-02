@@ -333,3 +333,16 @@ Offline-capable M3 slice implemented across `rebuild/core`, `rebuild/sim`, and
   63 `[AleRebuild]` log lines, `responding=true`. Caught and fixed `printf`-style
   `%llu`/`%u` placeholders in `CppMod.cpp` (`Output::send` uses `{fmt}` `{}`).
 
+### M4 Direction A & M5 offline hardening (2027-01-02 — PR #52)
+
+- **M4:** User selected **Direction A — Native game extension** (charcoal `#181512`,
+  panel `#211C16`, brass `#B68C4E`, parchment text `#ECE0CB`, serif heading stand-in).
+  Set `Direction::default()` to `A` in `gui-proto-egui/src/app.rs` and updated doc 05/10.
+- **M5 (offline):** Added keyboard page shortcuts (`1`–`4` when search is not focused),
+  error-injection regression test (`simulate_capability_failure`), and default-direction
+  assertion test. Miri/coverage remain deferred per `rebuild-offline.yml` (nightly-only
+  components).
+- **Remaining live step:** rebuild `AleRebuild.dll` on Windows (`49a96e0`+) and re-run
+  `homelab-rebuild-smoke.yml` to capture live P-G2 distinct-colour and P-G3 µs timings
+  from `UE4SS.log`. Game-thread `UTextureRenderTarget2D` upload follows once those pass.
+

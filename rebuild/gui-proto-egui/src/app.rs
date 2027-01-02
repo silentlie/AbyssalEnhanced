@@ -29,8 +29,9 @@ pub enum Page {
     Inventory,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Direction {
+    #[default]
     A,
     B,
     C,
@@ -49,13 +50,13 @@ pub struct Theme {
 impl Direction {
     pub fn theme(self) -> Theme {
         match self {
-            // A. Native game extension: dark slate + ore-gold accents.
+            // A. SELECTED (M4): Native game extension — charcoal shell, brass accent, parchment text.
             Direction::A => Theme {
-                bg: Color32::from_rgb(18, 20, 26),
-                panel: Color32::from_rgb(26, 29, 38),
-                accent: Color32::from_rgb(214, 178, 94),
-                text: Color32::from_rgb(226, 228, 234),
-                font: "arial",
+                bg: Color32::from_rgb(24, 21, 18),
+                panel: Color32::from_rgb(33, 28, 22),
+                accent: Color32::from_rgb(182, 140, 78),
+                text: Color32::from_rgb(236, 224, 203),
+                font: "georgia",
             },
             // B. Premium artisan workshop: plum + parchment serif.
             Direction::B => Theme {
@@ -316,6 +317,22 @@ impl App {
             }
             egui::Key::ArrowUp => {
                 self.move_selection(-1);
+                true
+            }
+            egui::Key::Num1 => {
+                self.page = Page::Catalogue;
+                true
+            }
+            egui::Key::Num2 => {
+                self.page = Page::Sources;
+                true
+            }
+            egui::Key::Num3 => {
+                self.page = Page::Commissions;
+                true
+            }
+            egui::Key::Num4 => {
+                self.page = Page::Inventory;
                 true
             }
             _ => false,
@@ -1032,5 +1049,39 @@ mod tests {
         assert!(!app.sources_include_all);
         assert!(app.commission_query.is_empty());
         assert!(app.inventory_query.is_empty());
+    }
+
+    #[test]
+    fn m4_default_direction_is_native_a() {
+        assert_eq!(Direction::default(), Direction::A);
+        let t = Direction::A.theme();
+        // Charcoal shell + brass accent (#B68C4E) + parchment text (#ECE0CB).
+        assert_eq!(t.accent, Color32::from_rgb(182, 140, 78));
+    }
+
+    #[test]
+    fn m5_keyboard_page_nav_respects_search_focus_and_error_injection() {
+        let mut app = App::new(Direction::default());
+        app.open();
+        // While search is focused, digit keys must NOT steal input.
+        app.search_focused = true;
+        assert!(!app.handle_key(egui::Key::Num2));
+        assert_eq!(app.page, Page::Catalogue);
+
+        app.search_focused = false;
+        assert!(app.handle_key(egui::Key::Num2));
+        assert_eq!(app.page, Page::Sources);
+        assert!(app.handle_key(egui::Key::Num3));
+        assert_eq!(app.page, Page::Commissions);
+        assert!(app.handle_key(egui::Key::Num4));
+        assert_eq!(app.page, Page::Inventory);
+        assert!(app.handle_key(egui::Key::Num1));
+        assert_eq!(app.page, Page::Catalogue);
+
+        // Error injection surfaces an honest banner without mutating catalogue rows.
+        let before = app.engine.catalog().len();
+        app.simulate_capability_failure();
+        assert!(app.error.is_some());
+        assert_eq!(app.engine.catalog().len(), before);
     }
 }

@@ -126,10 +126,10 @@ All 31 frames pass the non-blank check (regression #9). Visually inspected subse
 - **Trade-off:** least ornamental integration with the game's fantasy identity; best
   readability/space efficiency and lowest WARP risk.
 
-**Recommendation: none — pending user review.** Per the correction the final choice is
-not made here; §3 presents trade-offs only and §6 records the decision as an open
-question for doc 09/10 consumers. Existing screenshots informed but do not mandate any
-direction.
+**Decision (2027-01-02): Direction A — Native game extension SELECTED** by user review
+of the interactive HTML mockup (`directions_mockup.html`). Implemented as `Direction::default()`
+in `rebuild/gui-proto-egui/src/app.rs` (charcoal `#181512`, brass `#B68C4E`, parchment text
+`#ECE0CB`, serif heading stand-in). Directions B and C remain documented as alternatives.
 
 ## 4. Gemstone presentation direction
 
