@@ -89,4 +89,6 @@ jobs:
         with:
           components: miri
       - name: Miri check on pure-Rust rebuild-core
+        env:
+          MIRIFLAGS: -Zmiri-disable-isolation
         run: cargo +nightly miri test -p rebuild-core

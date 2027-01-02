@@ -1942,7 +1942,7 @@ mod tests {
                     id.len(),
                     nm.as_ptr() as *const c_char,
                     nm.len(),
-                    b"Material_Crystal\0".as_ptr() as *const c_char,
+                    c"Material_Crystal".as_ptr(),
                     16,
                     (i + 1) as u32,
                     0,
