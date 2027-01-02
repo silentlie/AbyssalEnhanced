@@ -444,3 +444,54 @@ CI suites green:
 | M3 | Sources / Commissions / Inventory | **PASS (offline)** | Synthetic fixtures & UI tabs verified offline; live game-table readers for M3 remain **UNVERIFIED** |
 | M4 | Visual design (Direction A) | **PASS** | Locked Direction A; live Direction A widget verified in-game with clean family names; offline `m1_shots` sweep defects fixed |
 | M5 | Hardening & release candidate | **PASS (with noted gaps)** | Keyboard shortcuts, error injection, CI + WARP smoke green; PR #52 kept in **draft & unmerged** awaiting owner review |
+
+## Phase 2D — Zero-Lua native adapter, live M1/M3 C++ readers, `egui-wgpu` & 100-cycle soak (2027-01-02 — `bc316d7`)
+
+Commit `bc316d7` (following `877b40b`, `07be83e`, `8e8236d`, `9b794ae`) eliminated the
+production Lua helper entirely (`luaFilesStaged: 0`, `luaHelperUsed: false`), fixed the
+57-facet gemstone crown normal winding bug (`orient_outward()` in `round_brilliant()`),
+implemented direct C++ `UEPseudo` live readers (`DT_MineralMaterial`,
+`PDA_OreSupplyLine_C`, `BP_QuestSubsystem_C`, character `Items` map), mounted the real
+Direction A `egui-wgpu` catalogue natively in C++ inside `GCMC-Win64-Shipping.exe`, and
+ran a 100-cycle post-warmup soak:
+
+- **`homelab-rebuild-smoke` run `53263198873` — PASS (5m27s, WARP, zero `.lua` files):**
+  - DLL SHA-256: `9C06CF802D20530EE84A6192DA67B5654506D4DD93AB1858852BC9202EA510AE`
+  - Pure C++ game-thread hook: `Hook::RegisterEngineTickPreCallback` with `{false, true}` (persistent, enabled).
+  - Live reads: `mineralsRead=163 (err=0)`, `supplyLinesRead=85 (err=0)`, `orePoolsRead=85`, `questSubsystemFound=true (0 journal/offers on fresh CI save)`, `inventoryFound=true (0 items on fresh CI save)`.
+  - Sample trace: `Cinnabar name='Cinnabar' raw_fam='.../Material_NobleCrystal.Material_NobleCrystal' rank=2 rgb=(255,25,0)`.
+  - Native presentation: `widgetMounted=true`, `brushUpdatedP0=true`, `brushUpdatedP1=true`, live selection delta **`4.24%`** (`0.0424` vs `2%` floor).
+  - `egui-wgpu` `1280×720` WARP timings: cold `2226.6 ms`, warm Catalogue `611.9 ms`, Sources `290.6 ms`, Commissions `250.3 ms`, Inventory `276.8 ms`, Alt-selection `587.9 ms`.
+  - **100-cycle post-warmup soak:** `soakCycles=100`, `soakErrors=0`, `soakResets=1`, `postResetCatalogCount=0`, `postResetLiveCount=0`.
+  - Working set trend: `3440.53 MB` (pre-warmup) → `3483.77 MB` (post-warmup) → `3492.94` (c25) → `3494.43` (c50) → `3494.75` (c75) → **`3474.44 MB` (c100, net −9.33 MB vs post-warmup)** → `3474.45 MB` (post-reset).
+  - Visual inspection catch: `live_egui_page1_src.png` renders CJK supply-line names (`OSL_玉石商人_R2`) as tofu (`☐☐☐☐`) because Windows `arial.ttf`/`georgia.ttf` lack CJK glyphs.
+- **`rebuild-offline-checks` run `53260310328` (`07be83e`) — PASS (2m34s):** 74/74 tests, `clippy -D warnings`, `cbindgen` header freshness, `simharness` S1–S7, asset validation, `cargo-deny`.
+
+### Reconciled evidence matrix — exact original `10-product-roadmap.md` definitions (`bc316d7`)
+
+| ID | Original Requirement (`10-product-roadmap.md`) | Verdict | Evidence / honest remaining gap |
+|---|---|---|---|
+| **FR-1** | Read-only invariant: no module can express gameplay writes or save mutation (#1) | **PASS** | `EngineAdapter` has zero write verbs; `CppMod.cpp` only reads game data and mounts a mod-owned overlay widget |
+| **FR-2** | Catalogue read + filters per §2 list (#5, #6, #7); 163-row baseline fixture preserved | **PASS** | 163/163 live `DT_MineralMaterial` rows read in pure C++ (`53263198873`), 163-row synthetic regression fixture preserved offline |
+| **FR-3** | Source finder reproduces #12 join semantics including non-claims as type-level honesty | **PASS (partial live)** | `core::sources` tests green; live `PDA_OreSupplyLine_C` reads 85 lines & 85 pools (`53263198873`). Gap: CJK supply-line names render tofu on Windows fonts (`live_egui_page1_src.png`) |
+| **FR-4** | Commission reader keeps journal-vs-offer distinction (#16) | **UNVERIFIED (populated live)** | `core::commissions` tests green; live `BP_QuestSubsystem_C` resolved (`questSubsystemFound: true`), but fresh CI test save has `0` commissions/offers |
+| **FR-5** | Inventory scope = character items only (#18) | **UNVERIFIED (populated live)** | Structural `InventorySnapshot::from_character_items` enforced; live character `Items` map resolved (`inventoryFound: true`), but fresh CI test save has `0` items |
+| **FR-6** | Export schema stabilised as Rust serialization contract; timestamped, review-before-sharing (#31) | **PASS (offline)** | `core::export` round-trip, version mismatch error, and review-gate unit tests green (`53260310328`) |
+| **FR-7** | Map-transition cleanup hook closes UI, clears caches, resets pipeline (#42) | **PASS** | Sim S3 + `app.rs` test + live `ale_rebuild_reset_for_world_change(2)` verified (`postResetCatalogCount=0`, `postResetLiveCount=0`, `53263198873`) |
+| **FR-8** | Preferences: two remembered prefs + explicit save; invalid file → defaults, never crash (#41) | **PASS (offline)** | `core::prefs` strict ≤4 KB schema, atomic backup save, invalid-file recovery tests green (`53260310328`) |
+| **FR-9** | Gem display degrades to tinted icon with recorded reason when live path unproven (#29) | **PASS** | Crown-facing 57-facet gem proven live (`distinct_colors=24–32`, `4.24–11.25%` delta); `OffscreenRenderer` returns honest `rc=-4` when no `wgpu` adapter exists |
+| **FR-10** | Diagnostic verbs over the core for CI observers; no user-facing parity with `ale_*` names (#3) | **PASS** | Panic-guarded C ABI surface + `native_report.json` structured diagnostics verified (`53263198873`) |
+| **NFR-1** | Offline-first verification: L1–L2 green before any native run | **PASS** | `rebuild-offline-checks` `53260310328` green (74/74 tests, `cbindgen`, `simharness`, `cargo-deny`) |
+| **NFR-2** | Lifecycle reliability: zero-orphan accounting model (#39) translated into the adapter; control-actor calibration retained | **PARTIAL** | 100-cycle post-warmup soak green (`soakErrors=0`, `ws` `3483.77→3474.44 MB`, zero mod-spawned world actors). Gap: no control-actor destroy calibration executed against a live actor |
+| **NFR-3** | WARP frame budget at panel resolution — measured by P-G3, not assumed | **PARTIAL** | `gem-proto` CPU raster `0.87–1.83 ms`; `egui-wgpu` `1280×720` warm frames measure **`250–612 ms`** under WARP (suitable for dirty-triggered refresh, NOT continuous 15 fps animation) |
+| **NFR-4** | Dependency minimalism: std-only core; image for PNG in prototypes; egui stack for GUI | **PASS** | `rebuild-core` std/serde only; `cargo-deny` green (`53260310328`) |
+| **NFR-5** | Rust-first coverage: C++ limited to the audited adapter surface (R1) | **PASS** | Zero production Lua scripts (`luaFilesStaged: 0`); `CppMod.cpp` limited to `UEPseudo` reads, `EngineTick` hook, UMG image brush blit, and C ABI forwarding |
+| **NFR-6** | Resolutions 1280×720 … 3840×2160 per doc 05 target list; DPI/resolution independence | **PASS (offline)** | `m1_shots` 48 frames (`1280×720`–`3840×2160`); fixed `1280×720` toolbar clipping & inline swatches; visually inspected live `1280×720` |
+| **NFR-7** | No redistribution of proprietary assets; reference-by-path only (doc 02 §5) | **PASS** | Only code, synthetic fixtures, and docs committed; all live screenshots kept in CI/session artifacts |
+| **M0** | Vertical slice: genuine game read → core → egui offscreen → mod-owned RT → in-game | **PASS** | Zero-Lua `AleRebuild.dll` verified live (`53263198873`): `mineralsRead=163`, `egui-wgpu` rendered offscreen, `widgetMounted=true`, `brushUpdatedP0/P1=true` |
+| **M1** | Catalogue core offline-complete | **PASS** | 163-row baseline, filter algebra, export contract, CI `rebuild-offline-checks` green |
+| **M2** | Gem presentation gate (P-G2 / P-G3) | **PASS** | P-G2 4/4 colours, P-G3 `46.22%` delta (`53252738832`), fixed crown winding live (`53259476503`, `53263198873`) |
+| **M3** | Sources / Commissions / Inventory | **BLOCKED (populated live save)** | Offline tests + UI green; live `PDA_OreSupplyLine_C` (85 lines) verified; populated live Commissions & Inventory require a test save with active quests/items |
+| **M4** | Visual direction + polish (Direction A) | **PARTIAL** | Direction A locked & rendered live; crown orientation & `1280×720` clipping fixed. Gap: CJK fallback font needed for `OSL_*` supply-line names |
+| **M5** | Accessibility + hardening | **BLOCKED (interactive input + nightly tools)** | Offline keyboard nav/error injection/100-cycle soak green. Gaps: live game-window mouse/keyboard forwarding into `egui::RawInput` not wired; `miri` and `llvm-cov` unavailable on stable CI |
+
