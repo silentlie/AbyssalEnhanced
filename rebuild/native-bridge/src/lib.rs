@@ -11,6 +11,8 @@
 //! thread while game-thread work arrives on another; per-thread state would split the
 //! accounting. Tests serialize on a dedicated mutex instead.
 
+mod ui_session;
+
 use rebuild_core::{
     catalog::{sanitize_family_name, Availability},
     commissions::{CommissionSource, InventorySnapshot, ItemStack, RawCommission},
@@ -37,6 +39,30 @@ pub struct AleRebuildStatus {
     pub live_count: u32,
 }
 
+/// Per-stage profiling timings (µs) for one offscreen `egui-wgpu` render step.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AleEguiTimings {
+    pub layout_tessellate_us: u64,
+    pub gpu_render_us: u64,
+    pub readback_us: u64,
+    pub png_encode_us: u64,
+    pub total_us: u64,
+    pub skipped_idle: u8,
+}
+
+/// Observable state of the persistent interactive `egui` session.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AleUiState {
+    pub open: u8,
+    pub page: u8,
+    pub selected_idx: i32,
+    pub filtered_count: u32,
+    pub wants_cursor: u8,
+    pub search_len: u32,
+}
+
 #[derive(Clone)]
 struct BridgeState {
     world: u32,
@@ -45,6 +71,7 @@ struct BridgeState {
     frames: u64,
     /// When true, `catalog` holds real game-ingested records and NEVER falls back to fixtures.
     live_mode: bool,
+    data_version: u64,
     catalog: Vec<CatalogRecord>,
     ore_compositions: Vec<OreComposition>,
     supply_lines: Vec<SupplyLine>,
@@ -134,6 +161,7 @@ pub extern "C" fn ale_rebuild_init() -> c_int {
             ticks: 0,
             frames: 0,
             live_mode: false,
+            data_version: 1,
             catalog: fixtures::representative_catalogue(),
             ore_compositions: Vec::new(),
             supply_lines: Vec::new(),
@@ -153,6 +181,9 @@ pub extern "C" fn ale_rebuild_shutdown() -> c_int {
             s.live.clear(); // owned resources released here, not by the engine
         }
         *lock() = None;
+        *ui_session::session_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         *egui_renderer().lock().unwrap_or_else(|e| e.into_inner()) = None;
         0
     })
@@ -510,6 +541,7 @@ pub extern "C" fn ale_rebuild_begin_live_catalog() -> c_int {
             Some(st) => {
                 st.live_mode = true;
                 st.catalog.clear();
+                st.data_version = st.data_version.wrapping_add(1);
                 0
             }
         }
@@ -581,6 +613,7 @@ pub extern "C" fn ale_rebuild_push_live_mineral(
                     // Honest default until supply-finder join confirms eligibility.
                     availability: Availability::Unknown,
                 });
+                st.data_version = st.data_version.wrapping_add(1);
                 0
             }
         }
@@ -667,6 +700,7 @@ pub extern "C" fn ale_rebuild_reset_for_world_change(new_world_id: u32) -> c_int
                 st.supply_lines.clear();
                 st.raw_commissions.clear();
                 st.inventory_items.clear();
+                st.data_version = st.data_version.wrapping_add(1);
                 0
             }
         }
@@ -686,6 +720,7 @@ pub extern "C" fn ale_rebuild_begin_live_m3() -> c_int {
                 st.supply_lines.clear();
                 st.raw_commissions.clear();
                 st.inventory_items.clear();
+                st.data_version = st.data_version.wrapping_add(1);
                 0
             }
         }
@@ -973,6 +1008,432 @@ pub unsafe extern "C" fn ale_rebuild_render_egui_png(
             unsafe { *out_elapsed_us = elapsed_us };
         }
         match write_rgba_png(&path, width, height, rgba) {
+            Ok(()) => 0,
+            Err(code) => code,
+        }
+    })
+}
+
+fn snapshot_for_ui() -> Option<(LiveSnapshotEngine, &'static str, u64)> {
+    lock().as_ref().map(|st| {
+        (
+            LiveSnapshotEngine {
+                world: WorldId(st.world),
+                catalog: st.catalog.clone(),
+                ore_compositions: st.ore_compositions.clone(),
+                supply_lines: st.supply_lines.clone(),
+                raw_commissions: st.raw_commissions.clone(),
+                inventory: InventorySnapshot::from_character_items(
+                    st.inventory_items.iter().cloned(),
+                ),
+            },
+            if st.live_mode {
+                "LIVE GAME DATA"
+            } else {
+                "SIMULATED DATA"
+            },
+            st.data_version,
+        )
+    })
+}
+
+fn ensure_ui_session(
+    guard: &mut Option<ui_session::LiveUiSession>,
+) -> Option<&mut ui_session::LiveUiSession> {
+    let (snap, badge, ver) = snapshot_for_ui()?;
+    if let Some(s) = guard.as_mut() {
+        s.sync_engine(snap, badge, ver);
+    } else {
+        let mut s = ui_session::LiveUiSession::new(snap, badge);
+        s.data_version = ver;
+        *guard = Some(s);
+    }
+    guard.as_mut()
+}
+
+/// Open or close the persistent interactive `egui` workshop session.
+/// Returns 0 on success, 1 if uninitialised.
+#[no_mangle]
+pub extern "C" fn ale_rebuild_ui_set_open(open: u8) -> c_int {
+    guarded!(|| {
+        let mut slot = ui_session::session_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(sess) = ensure_ui_session(&mut slot) else {
+            return 1;
+        };
+        if open != 0 {
+            if !sess.app.opened {
+                sess.app.open();
+            }
+        } else if sess.app.opened {
+            sess.app.close();
+        }
+        sess.dirty = true;
+        0
+    })
+}
+
+/// Set DPI scale (`pixels_per_point`, clamped to `[0.5, 4.0]`).
+#[no_mangle]
+pub extern "C" fn ale_rebuild_ui_set_dpi(pixels_per_point: f32) -> c_int {
+    guarded!(|| {
+        let clamped = pixels_per_point.clamp(0.5, 4.0);
+        if let Some(s) = ui_session::session_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
+            s.pixels_per_point = clamped;
+            s.dirty = true;
+        }
+        if let Some(r) = egui_renderer()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
+            r.set_pixels_per_point(clamped);
+        }
+        0
+    })
+}
+
+/// Forward a pointer move event (in physical pixels; divided by DPI inside Rust).
+#[no_mangle]
+pub extern "C" fn ale_rebuild_ui_push_pointer_move(x: f32, y: f32) -> c_int {
+    guarded!(|| {
+        let mut slot = ui_session::session_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(sess) = ensure_ui_session(&mut slot) else {
+            return 1;
+        };
+        let pos = gui_proto_egui::egui::pos2(x / sess.pixels_per_point, y / sess.pixels_per_point);
+        sess.events
+            .push(gui_proto_egui::egui::Event::PointerMoved(pos));
+        sess.dirty = true;
+        0
+    })
+}
+
+/// Forward a pointer button event (`button`: 0=Primary, 1=Secondary, 2=Middle).
+#[no_mangle]
+pub extern "C" fn ale_rebuild_ui_push_pointer_button(
+    button: u8,
+    pressed: u8,
+    x: f32,
+    y: f32,
+) -> c_int {
+    guarded!(|| {
+        let mut slot = ui_session::session_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(sess) = ensure_ui_session(&mut slot) else {
+            return 1;
+        };
+        let btn = match button {
+            1 => gui_proto_egui::egui::PointerButton::Secondary,
+            2 => gui_proto_egui::egui::PointerButton::Middle,
+            _ => gui_proto_egui::egui::PointerButton::Primary,
+        };
+        let pos = gui_proto_egui::egui::pos2(x / sess.pixels_per_point, y / sess.pixels_per_point);
+        let mods = sess.modifiers;
+        sess.events
+            .push(gui_proto_egui::egui::Event::PointerMoved(pos));
+        sess.events
+            .push(gui_proto_egui::egui::Event::PointerButton {
+                pos,
+                button: btn,
+                pressed: pressed != 0,
+                modifiers: mods,
+            });
+        sess.dirty = true;
+        0
+    })
+}
+
+/// Forward a scroll wheel event in logical points.
+#[no_mangle]
+pub extern "C" fn ale_rebuild_ui_push_scroll(dx: f32, dy: f32) -> c_int {
+    guarded!(|| {
+        let mut slot = ui_session::session_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(sess) = ensure_ui_session(&mut slot) else {
+            return 1;
+        };
+        let mods = sess.modifiers;
+        sess.events.push(gui_proto_egui::egui::Event::MouseWheel {
+            unit: gui_proto_egui::egui::MouseWheelUnit::Point,
+            delta: gui_proto_egui::egui::vec2(dx, dy),
+            phase: gui_proto_egui::egui::TouchPhase::Move,
+            modifiers: mods,
+            source: gui_proto_egui::egui::MouseWheelSource::Wheel,
+        });
+        sess.dirty = true;
+        0
+    })
+}
+
+/// Forward a Win32 virtual key press/release with modifiers.
+#[no_mangle]
+pub extern "C" fn ale_rebuild_ui_push_key(
+    vk_code: u32,
+    pressed: u8,
+    ctrl: u8,
+    shift: u8,
+    alt: u8,
+) -> c_int {
+    guarded!(|| {
+        let mut slot = ui_session::session_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(sess) = ensure_ui_session(&mut slot) else {
+            return 1;
+        };
+        sess.modifiers = gui_proto_egui::egui::Modifiers {
+            alt: alt != 0,
+            ctrl: ctrl != 0,
+            shift: shift != 0,
+            mac_cmd: false,
+            command: ctrl != 0,
+        };
+        if let Some(key) = ui_session::vk_to_egui_key(vk_code) {
+            sess.events.push(gui_proto_egui::egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: pressed != 0,
+                repeat: false,
+                modifiers: sess.modifiers,
+            });
+            sess.dirty = true;
+            0
+        } else {
+            2 // unmapped key ignored safely
+        }
+    })
+}
+
+/// Forward UTF-8 text input (from `WM_CHAR` / IME commit) into the focused `egui` widget.
+#[no_mangle]
+pub extern "C" fn ale_rebuild_ui_push_text(utf8_ptr: *const c_char, utf8_len: usize) -> c_int {
+    guarded!(|| {
+        let text = match read_cstr(utf8_ptr, utf8_len) {
+            Ok(s) if !s.is_empty() => s,
+            Ok(_) => return 0,
+            Err(c) => return c,
+        };
+        let mut slot = ui_session::session_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(sess) = ensure_ui_session(&mut slot) else {
+            return 1;
+        };
+        sess.events.push(gui_proto_egui::egui::Event::Text(text));
+        sess.dirty = true;
+        0
+    })
+}
+
+/// Query observable UI session state (open, page, selection, filtered count, cursor).
+///
+/// # Safety
+///
+/// `out_state` must point to a valid `AleUiState`.
+#[no_mangle]
+pub unsafe extern "C" fn ale_rebuild_ui_poll_state(out_state: *mut AleUiState) -> c_int {
+    guarded!(|| {
+        if out_state.is_null() {
+            return 3;
+        }
+        let mut slot = ui_session::session_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(sess) = ensure_ui_session(&mut slot) else {
+            return 1;
+        };
+        let st = AleUiState {
+            open: if sess.app.opened { 1 } else { 0 },
+            page: sess.page_code(),
+            selected_idx: sess.selected_index(),
+            filtered_count: sess.app.filtered().len() as u32,
+            wants_cursor: if sess.app.opened { 1 } else { 0 },
+            search_len: sess.app.search.len() as u32,
+        };
+        // SAFETY: caller guarantees `out_state` is valid.
+        unsafe { *out_state = st };
+        0
+    })
+}
+
+/// Step the persistent `egui` session and copy raw RGBA8 pixels directly into `out_rgba`
+/// (ZERO PNG encode, ZERO filesystem round trip). Skips GPU work when idle unless `force != 0`.
+/// Returns bytes written (>0), 0 when skipped idle, -1 invalid/undersized buffer, -4 no adapter.
+///
+/// # Safety
+///
+/// `out_rgba` must point to at least `cap` writable bytes; if `out_timings` is non-null
+/// it must point to a valid `AleEguiTimings`.
+#[no_mangle]
+pub unsafe extern "C" fn ale_rebuild_ui_step_render_rgba(
+    out_rgba: *mut u8,
+    width: u32,
+    height: u32,
+    cap: usize,
+    force: u8,
+    out_timings: *mut AleEguiTimings,
+) -> c_int {
+    guarded!(|| {
+        if out_rgba.is_null() || width == 0 || height == 0 {
+            return -1;
+        }
+        let needed = match (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+        {
+            Some(n) if n <= cap && n <= c_int::MAX as usize => n,
+            _ => return -1,
+        };
+        let t_total = std::time::Instant::now();
+        let mut slot = ui_session::session_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(sess) = ensure_ui_session(&mut slot) else {
+            return 1;
+        };
+        let resized = sess.last_size != (width, height);
+        if force == 0 && !sess.dirty && sess.events.is_empty() && !resized {
+            if !out_timings.is_null() {
+                // SAFETY: caller guarantees valid pointer.
+                unsafe {
+                    *out_timings = AleEguiTimings {
+                        skipped_idle: 1,
+                        total_us: t_total.elapsed().as_micros() as u64,
+                        ..Default::default()
+                    };
+                }
+            }
+            return 0;
+        }
+        sess.last_size = (width, height);
+        let raw = sess.build_raw_input(width, height);
+        let ppp = sess.pixels_per_point;
+        sess.dirty = false;
+
+        let mut rguard = egui_renderer().lock().unwrap_or_else(|e| e.into_inner());
+        if rguard.is_none() {
+            match gui_proto_egui::OffscreenRenderer::new() {
+                Ok(r) => *rguard = Some(r),
+                Err(_) => return -4,
+            }
+        }
+        let renderer = rguard.as_mut().unwrap();
+        renderer.set_pixels_per_point(ppp);
+        let (rgba, ft) =
+            match renderer.render_rgba_profiled(width, height, raw, |ui| sess.app.ui(ui)) {
+                Ok(res) => res,
+                Err(_) => return -4,
+            };
+        if rgba.len() != needed {
+            return -1;
+        }
+        // SAFETY: caller guarantees [out_rgba, out_rgba+cap) writable and needed <= cap.
+        unsafe {
+            std::ptr::copy_nonoverlapping(rgba.as_ptr(), out_rgba, needed);
+            if !out_timings.is_null() {
+                *out_timings = AleEguiTimings {
+                    layout_tessellate_us: ft.layout_tessellate_us,
+                    gpu_render_us: ft.gpu_render_us,
+                    readback_us: ft.readback_us,
+                    png_encode_us: 0,
+                    total_us: t_total.elapsed().as_micros() as u64,
+                    skipped_idle: 0,
+                };
+            }
+        }
+        needed as c_int
+    })
+}
+
+/// Step the persistent `egui` session and write a PNG, recording separate PNG-encode time.
+///
+/// # Safety
+///
+/// If `out_timings` is non-null it must point to a valid `AleEguiTimings`.
+#[no_mangle]
+pub unsafe extern "C" fn ale_rebuild_ui_step_render_png(
+    out_path_ptr: *const c_char,
+    out_path_len: usize,
+    width: u32,
+    height: u32,
+    force: u8,
+    out_timings: *mut AleEguiTimings,
+) -> c_int {
+    guarded!(|| {
+        if width == 0 || height == 0 {
+            return -1;
+        }
+        let path = match read_cstr(out_path_ptr, out_path_len) {
+            Ok(s) => s,
+            Err(c) => return c,
+        };
+        let t_total = std::time::Instant::now();
+        let mut slot = ui_session::session_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(sess) = ensure_ui_session(&mut slot) else {
+            return 1;
+        };
+        let resized = sess.last_size != (width, height);
+        if force == 0 && !sess.dirty && sess.events.is_empty() && !resized {
+            if !out_timings.is_null() {
+                // SAFETY: caller guarantees valid pointer.
+                unsafe {
+                    *out_timings = AleEguiTimings {
+                        skipped_idle: 1,
+                        total_us: t_total.elapsed().as_micros() as u64,
+                        ..Default::default()
+                    };
+                }
+            }
+            return 0;
+        }
+        sess.last_size = (width, height);
+        let raw = sess.build_raw_input(width, height);
+        let ppp = sess.pixels_per_point;
+        sess.dirty = false;
+
+        let mut rguard = egui_renderer().lock().unwrap_or_else(|e| e.into_inner());
+        if rguard.is_none() {
+            match gui_proto_egui::OffscreenRenderer::new() {
+                Ok(r) => *rguard = Some(r),
+                Err(_) => return -4,
+            }
+        }
+        let renderer = rguard.as_mut().unwrap();
+        renderer.set_pixels_per_point(ppp);
+        let (rgba, ft) =
+            match renderer.render_rgba_profiled(width, height, raw, |ui| sess.app.ui(ui)) {
+                Ok(res) => res,
+                Err(_) => return -4,
+            };
+        let t_png = std::time::Instant::now();
+        let save_res = write_rgba_png(&path, width, height, rgba);
+        let png_encode_us = t_png.elapsed().as_micros() as u64;
+        if !out_timings.is_null() {
+            // SAFETY: caller guarantees valid pointer.
+            unsafe {
+                *out_timings = AleEguiTimings {
+                    layout_tessellate_us: ft.layout_tessellate_us,
+                    gpu_render_us: ft.gpu_render_us,
+                    readback_us: ft.readback_us,
+                    png_encode_us,
+                    total_us: t_total.elapsed().as_micros() as u64,
+                    skipped_idle: 0,
+                };
+            }
+        }
+        match save_res {
             Ok(()) => 0,
             Err(code) => code,
         }
@@ -1459,6 +1920,130 @@ mod tests {
             assert!(st.raw_commissions.is_empty());
             assert!(st.inventory_items.is_empty());
         }
+        assert_eq!(ale_rebuild_shutdown(), 0);
+    }
+
+    #[test]
+    fn ui_session_forwards_input_skips_idle_and_profiles_rgba_vs_png() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(ale_rebuild_init(), 0);
+        assert_eq!(ale_rebuild_begin_live_catalog(), 0);
+        for (i, (id, nm)) in [
+            ("Amethyst", "Amethyst"),
+            ("Cinnabar", "Cinnabar"),
+            ("Jadeite", "OSL_玉石商人_R2"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(
+                ale_rebuild_push_live_mineral(
+                    id.as_ptr() as *const c_char,
+                    id.len(),
+                    nm.as_ptr() as *const c_char,
+                    nm.len(),
+                    b"Material_Crystal\0".as_ptr() as *const c_char,
+                    16,
+                    (i + 1) as u32,
+                    0,
+                    100 * (i as i64 + 1),
+                    120,
+                    80,
+                    200,
+                ),
+                0
+            );
+        }
+
+        // Open, set DPI, push pointer/scroll/key/text events.
+        assert_eq!(ale_rebuild_ui_set_open(1), 0);
+        assert_eq!(ale_rebuild_ui_set_dpi(1.5), 0);
+        assert_eq!(ale_rebuild_ui_push_pointer_move(200.0, 120.0), 0);
+        assert_eq!(ale_rebuild_ui_push_pointer_button(0, 1, 200.0, 120.0), 0);
+        assert_eq!(ale_rebuild_ui_push_pointer_button(0, 0, 200.0, 120.0), 0);
+        assert_eq!(ale_rebuild_ui_push_scroll(0.0, -40.0), 0);
+
+        let mut st = AleUiState::default();
+        assert_eq!(unsafe { ale_rebuild_ui_poll_state(&mut st) }, 0);
+        assert_eq!(st.open, 1);
+        assert_eq!(st.page, 0);
+        assert_eq!(st.filtered_count, 3);
+        assert_eq!(st.wants_cursor, 1);
+
+        // Press '2' (VK_2 = 0x32) to switch to Sources page on next step.
+        assert_eq!(ale_rebuild_ui_push_key(0x32, 1, 0, 0, 0), 0);
+        assert_eq!(ale_rebuild_ui_push_key(0x32, 0, 0, 0, 0), 0);
+
+        let (w, h) = (640u32, 360u32);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        let mut t1 = AleEguiTimings::default();
+        let rc = unsafe {
+            ale_rebuild_ui_step_render_rgba(rgba.as_mut_ptr(), w, h, rgba.len(), 0, &mut t1)
+        };
+        if rc != -4 {
+            assert_eq!(rc, rgba.len() as c_int);
+            assert_eq!(t1.skipped_idle, 0);
+            assert_eq!(t1.png_encode_us, 0);
+            assert_eq!(unsafe { ale_rebuild_ui_poll_state(&mut st) }, 0);
+            assert_eq!(st.page, 1, "key '2' should switch to Sources page");
+
+            // Idle frame with no events, no dirty flag, no resize must skip rendering.
+            let mut t_idle = AleEguiTimings::default();
+            let rc_idle = unsafe {
+                ale_rebuild_ui_step_render_rgba(rgba.as_mut_ptr(), w, h, rgba.len(), 0, &mut t_idle)
+            };
+            assert_eq!(rc_idle, 0);
+            assert_eq!(t_idle.skipped_idle, 1);
+
+            // Push ArrowDown + PNG step and confirm png_encode_us is measured separately.
+            assert_eq!(ale_rebuild_ui_push_key(0x28, 1, 0, 0, 0), 0);
+            let dir = std::env::temp_dir().join(format!("ale_ui_sess_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let p = dir.join("sess.png");
+            let ps = p.to_str().unwrap();
+            let mut t_png = AleEguiTimings::default();
+            let rc_png = unsafe {
+                ale_rebuild_ui_step_render_png(
+                    ps.as_ptr() as *const c_char,
+                    ps.len(),
+                    w,
+                    h,
+                    0,
+                    &mut t_png,
+                )
+            };
+            assert_eq!(rc_png, 0);
+            assert_eq!(t_png.skipped_idle, 0);
+            assert!(p.exists());
+            let _ = std::fs::remove_dir_all(&dir);
+
+            // Escape closes and restores game input (wants_cursor == 0).
+            assert_eq!(ale_rebuild_ui_push_key(0x1B, 1, 0, 0, 0), 0);
+            let mut t_esc = AleEguiTimings::default();
+            assert_eq!(
+                unsafe {
+                    ale_rebuild_ui_step_render_rgba(
+                        rgba.as_mut_ptr(),
+                        w,
+                        h,
+                        rgba.len(),
+                        0,
+                        &mut t_esc,
+                    )
+                },
+                rgba.len() as c_int
+            );
+            assert_eq!(unsafe { ale_rebuild_ui_poll_state(&mut st) }, 0);
+            assert_eq!(st.open, 0);
+            assert_eq!(st.wants_cursor, 0);
+        }
+
+        // Verify text input push never errors.
+        let txt = "玉石";
+        assert_eq!(
+            ale_rebuild_ui_push_text(txt.as_ptr() as *const c_char, txt.len()),
+            0
+        );
         assert_eq!(ale_rebuild_shutdown(), 0);
     }
 }

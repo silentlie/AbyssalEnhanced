@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -70,6 +71,17 @@ constexpr const char* kEguiPage1 = "C:\\UnrealCI\\Artifacts\\rebuild-smoke\\live
 constexpr const char* kEguiPage2 = "C:\\UnrealCI\\Artifacts\\rebuild-smoke\\live_egui_page2_com.png";
 constexpr const char* kEguiPage3 = "C:\\UnrealCI\\Artifacts\\rebuild-smoke\\live_egui_page3_inv.png";
 constexpr const char* kEguiSel1 = "C:\\UnrealCI\\Artifacts\\rebuild-smoke\\live_egui_sel1.png";
+constexpr const char* kEguiInteractive = "C:\\UnrealCI\\Artifacts\\rebuild-smoke\\live_egui_interactive.png";
+
+static auto get_x_lparam(LPARAM lp) -> float {
+    return static_cast<float>(static_cast<int>(static_cast<short>(LOWORD(lp))));
+}
+static auto get_y_lparam(LPARAM lp) -> float {
+    return static_cast<float>(static_cast<int>(static_cast<short>(HIWORD(lp))));
+}
+static auto get_wheel_delta(WPARAM wp) -> float {
+    return static_cast<float>(static_cast<short>(HIWORD(wp)));
+}
 
 static auto wide_to_utf8(const std::wstring& w) -> std::string {
     if (w.empty()) return {};
@@ -208,12 +220,39 @@ struct LiveMetrics {
     bool widget_mounted = false;
     bool brush_updated_p0 = false;
     bool brush_updated_p1 = false;
+    bool transient_tex_class_found = false;
+    // Stage-by-stage profiling (µs)
+    AleEguiTimings t_cold_rgba{};
+    AleEguiTimings t_warm_rgba{};
+    AleEguiTimings t_idle_rgba{};
+    AleEguiTimings t_warm_png{};
+    uint64_t gt_import_tex_us = 0;
+    uint64_t gt_set_brush_us = 0;
     uint64_t egui_cold_us = 0;
     uint64_t egui_warm_p0_us = 0;
     uint64_t egui_warm_p1_us = 0;
     uint64_t egui_warm_p2_us = 0;
     uint64_t egui_warm_p3_us = 0;
     uint64_t egui_warm_sel1_us = 0;
+    // Interactive Win32 input verification
+    bool wndproc_installed = false;
+    int wndproc_f8_toggles = 0;
+    int wndproc_keys_forwarded = 0;
+    int wndproc_chars_forwarded = 0;
+    int wndproc_mouse_forwarded = 0;
+    int wndproc_wheel_forwarded = 0;
+    int wndproc_dpi_events = 0;
+    int wndproc_size_events = 0;
+    bool wndproc_escape_seen = false;
+    bool cursor_shown = false;
+    bool cursor_restored = false;
+    int ui_page_after_input = -1;
+    int ui_sel_after_input = -1;
+    uint32_t ui_search_len_after_input = 0;
+    uint8_t ui_open_after_escape = 255;
+    // Control-object calibration & 100-cycle soak
+    int control_found_before = 0;
+    int control_found_after = 0;
     int soak_cycles = 0;
     int soak_errors = 0;
     int soak_resets = 0;
@@ -231,19 +270,44 @@ struct LiveMetrics {
     std::string error;
 };
 
+static class Adapter* g_adapter = nullptr;
+static WNDPROC g_orig_wndproc = nullptr;
+static HWND g_game_hwnd = nullptr;
+
+static BOOL CALLBACK enum_game_hwnd_cb(HWND hwnd, LPARAM lparam) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == GetCurrentProcessId() && IsWindowVisible(hwnd) && GetWindow(hwnd, GW_OWNER) == nullptr) {
+        wchar_t title[256]{};
+        GetWindowTextW(hwnd, title, 255);
+        if (title[0] != L'\0') {
+            *reinterpret_cast<HWND*>(lparam) = hwnd;
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+static LRESULT CALLBACK ale_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+
 class Adapter : public RC::CppUserModBase {
    public:
     Adapter() {
+        g_adapter = this;
         ModName = STR("AleRebuild");
-        ModVersion = STR("0.4-nolua");
+        ModVersion = STR("0.5-nolua-interactive");
         ModAuthors = STR("AbyssalEnhanced");
         ModDescription = STR(
-            "Zero-Lua Rust rebuild: native UEPseudo M1/M3 readers + offscreen egui-wgpu + 100-cycle soak.");
-        Output::send<LogLevel::Warning>(STR("[AleRebuild]: init (zero-Lua native mode)\n"));
+            "Zero-Lua Rust rebuild: native UEPseudo M1/M3 readers + Win32 input + profiled egui-wgpu + CJK + 100-cycle soak.");
+        Output::send<LogLevel::Warning>(STR("[AleRebuild]: init (zero-Lua interactive mode)\n"));
         ale_rebuild_init();
     }
 
-    ~Adapter() override { ale_rebuild_shutdown(); }
+    ~Adapter() override {
+        restore_wndproc();
+        g_adapter = nullptr;
+        ale_rebuild_shutdown();
+    }
 
     auto on_unreal_init() -> void override {
         Output::send<LogLevel::Warning>(STR("[AleRebuild]: on_unreal_init\n"));
@@ -273,13 +337,196 @@ class Adapter : public RC::CppUserModBase {
         // Event-loop thread executes offscreen egui-wgpu renders (never blocks game thread).
         const int stage = stage_.load();
         if (stage == 1 && !render_done_.load()) {
-            render_all_live_egui_and_soak();
+            render_all_live_egui_and_profile();
             render_done_.store(true);
             stage_.store(2);
+        } else if (stage == 4 && interactive_dirty_.exchange(false)) {
+            step_interactive_ui_render();
+        } else if (stage == 5 && !soak_done_.load()) {
+            run_calibrated_soak_and_reset();
+            soak_done_.store(true);
+            stage_.store(6);
+        }
+    }
+
+    auto handle_wndproc(UINT msg, WPARAM wp, LPARAM lp) -> bool {
+        if (msg == WM_DPICHANGED) {
+            const float dpi = static_cast<float>(HIWORD(wp)) / 96.0f;
+            ale_rebuild_ui_set_dpi(dpi);
+            ++metrics_.wndproc_dpi_events;
+            interactive_dirty_.store(true);
+            return false;
+        }
+        if (msg == WM_SIZE) {
+            ++metrics_.wndproc_size_events;
+            return false;
+        }
+        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+
+        if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && wp == VK_F8) {
+            const bool is_repeat = (lp & (1LL << 30)) != 0;
+            if (!is_repeat) {
+                const bool next = !ui_open_.load();
+                ui_open_.store(next);
+                ale_rebuild_ui_set_open(next ? 1 : 0);
+                ++metrics_.wndproc_f8_toggles;
+                interactive_dirty_.store(true);
+                return true;
+            }
+        }
+        if (!ui_open_.load()) {
+            return false;
+        }
+        switch (msg) {
+            case WM_KEYDOWN:
+            case WM_SYSKEYDOWN:
+                if (wp == VK_ESCAPE) {
+                    metrics_.wndproc_escape_seen = true;
+                }
+                ale_rebuild_ui_push_key(static_cast<uint32_t>(wp), 1, ctrl, shift, alt);
+                ++metrics_.wndproc_keys_forwarded;
+                interactive_dirty_.store(true);
+                return true;
+            case WM_KEYUP:
+            case WM_SYSKEYUP:
+                ale_rebuild_ui_push_key(static_cast<uint32_t>(wp), 0, ctrl, shift, alt);
+                ++metrics_.wndproc_keys_forwarded;
+                interactive_dirty_.store(true);
+                return true;
+            case WM_CHAR: {
+                const wchar_t wc = static_cast<wchar_t>(wp);
+                if (wc >= 0x20 && wc != 0x7F) {
+                    std::wstring ws(1, wc);
+                    const std::string u8 = wide_to_utf8(ws);
+                    if (!u8.empty()) {
+                        ale_rebuild_ui_push_text(u8.c_str(), u8.size());
+                        ++metrics_.wndproc_chars_forwarded;
+                        interactive_dirty_.store(true);
+                    }
+                }
+                return true;
+            }
+            case WM_MOUSEMOVE:
+                ale_rebuild_ui_push_pointer_move(get_x_lparam(lp), get_y_lparam(lp));
+                ++metrics_.wndproc_mouse_forwarded;
+                interactive_dirty_.store(true);
+                return true;
+            case WM_LBUTTONDOWN:
+                ale_rebuild_ui_push_pointer_button(0, 1, get_x_lparam(lp), get_y_lparam(lp));
+                ++metrics_.wndproc_mouse_forwarded;
+                interactive_dirty_.store(true);
+                return true;
+            case WM_LBUTTONUP:
+                ale_rebuild_ui_push_pointer_button(0, 0, get_x_lparam(lp), get_y_lparam(lp));
+                ++metrics_.wndproc_mouse_forwarded;
+                interactive_dirty_.store(true);
+                return true;
+            case WM_RBUTTONDOWN:
+                ale_rebuild_ui_push_pointer_button(1, 1, get_x_lparam(lp), get_y_lparam(lp));
+                ++metrics_.wndproc_mouse_forwarded;
+                interactive_dirty_.store(true);
+                return true;
+            case WM_RBUTTONUP:
+                ale_rebuild_ui_push_pointer_button(1, 0, get_x_lparam(lp), get_y_lparam(lp));
+                ++metrics_.wndproc_mouse_forwarded;
+                interactive_dirty_.store(true);
+                return true;
+            case WM_MBUTTONDOWN:
+                ale_rebuild_ui_push_pointer_button(2, 1, get_x_lparam(lp), get_y_lparam(lp));
+                ++metrics_.wndproc_mouse_forwarded;
+                interactive_dirty_.store(true);
+                return true;
+            case WM_MBUTTONUP:
+                ale_rebuild_ui_push_pointer_button(2, 0, get_x_lparam(lp), get_y_lparam(lp));
+                ++metrics_.wndproc_mouse_forwarded;
+                interactive_dirty_.store(true);
+                return true;
+            case WM_MOUSEWHEEL:
+                ale_rebuild_ui_push_scroll(0.0f, get_wheel_delta(wp) * 0.25f);
+                ++metrics_.wndproc_wheel_forwarded;
+                interactive_dirty_.store(true);
+                return true;
+            default:
+                return false;
         }
     }
 
    private:
+    auto install_wndproc() -> void {
+        if (g_orig_wndproc) return;
+        HWND hwnd = nullptr;
+        EnumWindows(enum_game_hwnd_cb, reinterpret_cast<LPARAM>(&hwnd));
+        if (!hwnd) return;
+        g_game_hwnd = hwnd;
+        g_orig_wndproc = reinterpret_cast<WNDPROC>(
+            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(ale_wndproc)));
+        if (g_orig_wndproc) {
+            metrics_.wndproc_installed = true;
+            Output::send<LogLevel::Warning>(
+                STR("[AleRebuild]: installed Win32 GWLP_WNDPROC subclass\n"));
+        }
+    }
+
+    auto restore_wndproc() -> void {
+        if (g_game_hwnd && g_orig_wndproc) {
+            SetWindowLongPtrW(g_game_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_orig_wndproc));
+            g_orig_wndproc = nullptr;
+            g_game_hwnd = nullptr;
+        }
+    }
+
+    auto sync_cursor_with_ui() -> void {
+        AleUiState st{};
+        if (ale_rebuild_ui_poll_state(&st) != 0) return;
+        const bool want = (st.wants_cursor != 0);
+        if (want == prev_wants_cursor_) return;
+        prev_wants_cursor_ = want;
+        ui_open_.store(st.open != 0);
+
+        UObject* pc = find_player_controller();
+        if (!pc) return;
+        if (auto* p_cur = pc->GetValuePtrByPropertyNameInChain<bool>(L"bShowMouseCursor")) {
+            if (want) {
+                saved_show_cursor_ = *p_cur;
+                *p_cur = true;
+                metrics_.cursor_shown = true;
+            } else {
+                *p_cur = saved_show_cursor_;
+                metrics_.cursor_restored = true;
+            }
+        }
+    }
+
+    auto find_player_controller() -> UObject* {
+        UObject* pc = nullptr;
+        UObjectGlobals::ForEachUObject([&pc](UObject* obj, int32, int32) -> LoopAction {
+            if (!obj || !obj->GetClassPrivate()) return LoopAction::Continue;
+            const auto n = obj->GetClassPrivate()->GetName();
+            if (n.find(L"PlayerController") != std::wstring::npos &&
+                obj->GetName().rfind(L"Default__", 0) != 0) {
+                pc = obj;
+                return LoopAction::Break;
+            }
+            return LoopAction::Continue;
+        });
+        return pc;
+    }
+
+    auto count_control_object(UObject* target) -> int {
+        if (!target) return 0;
+        int found = 0;
+        UObjectGlobals::ForEachUObject([target, &found](UObject* obj, int32, int32) -> LoopAction {
+            if (obj == target) {
+                ++found;
+                return LoopAction::Break;
+            }
+            return LoopAction::Continue;
+        });
+        return found;
+    }
+
     auto on_game_thread_tick() -> void {
         ++gt_ticks_;
         if (gt_ticks_ == 1 || gt_ticks_ == 90) {
@@ -306,28 +553,47 @@ class Adapter : public RC::CppUserModBase {
                 stage_.store(99);
                 return;
             }
+            install_wndproc();
             stage_.store(1);
             return;
         }
         if (stage == 2) {
             present_texture_in_game(kEguiPage0, false);
+            metrics_.control_found_before = count_control_object(root_widget_);
             write_phase("1");
             stage_.store(3);
             gt_wait_until_ = gt_ticks_ + 45;
             return;
         }
         if (stage == 3 && gt_ticks_ >= gt_wait_until_) {
-            present_texture_in_game(kEguiSel1, true);
-            write_phase("2");
+            // Present Sources page so the in-game screenshot proves CJK font fallback live!
+            present_texture_in_game(kEguiPage1, true);
+            write_phase("interactive_ready");
             stage_.store(4);
-            gt_wait_until_ = gt_ticks_ + 45;
+            gt_wait_until_ = gt_ticks_ + 450;  // allow real Win32 PostMessageW sequence
             return;
         }
-        if (stage == 4 && gt_ticks_ >= gt_wait_until_) {
+        if (stage == 4) {
+            sync_cursor_with_ui();
+            if (gt_ticks_ >= gt_wait_until_ || metrics_.wndproc_escape_seen) {
+                // Capture final interactive state snapshot after real Win32 input.
+                AleUiState st{};
+                if (ale_rebuild_ui_poll_state(&st) == 0) {
+                    metrics_.ui_page_after_input = st.page;
+                    metrics_.ui_sel_after_input = st.selected_idx;
+                    metrics_.ui_search_len_after_input = st.search_len;
+                    metrics_.ui_open_after_escape = st.open;
+                }
+                metrics_.control_found_after = count_control_object(root_widget_);
+                stage_.store(5);
+            }
+            return;
+        }
+        if (stage == 6) {
             write_report();
             write_phase("done");
-            stage_.store(5);
-            Output::send<LogLevel::Warning>(STR("[AleRebuild]: ALL ZERO-LUA PHASES DONE\n"));
+            stage_.store(7);
+            Output::send<LogLevel::Warning>(STR("[AleRebuild]: ALL ZERO-LUA INTERACTIVE PHASES DONE\n"));
         }
     }
 
@@ -548,18 +814,42 @@ class Adapter : public RC::CppUserModBase {
         }
     }
 
-    auto render_all_live_egui_and_soak() -> void {
-        // Warm-up: 5 renders to settle wgpu device, fonts, and shader caches.
+    auto render_all_live_egui_and_profile() -> void {
+        // Stage-by-stage profiling of persistent LiveUiSession (cold, warm RGBA, idle skip, warm PNG).
+        constexpr uint32_t kW = 1280;
+        constexpr uint32_t kH = 720;
+        rgba_buf_.assign(static_cast<size_t>(kW) * kH * 4, 0);
+
         metrics_.ws_before_warmup_mb = working_set_mb();
-        for (int w = 0; w < 5; ++w) {
-            uint64_t us = 0;
-            ale_rebuild_render_egui_png(kEguiPng, strlen(kEguiPng), 1280, 720,
-                                        0, 1, 0, nullptr, 0, &us);
-            if (w == 0) metrics_.egui_cold_us = us;
+        ale_rebuild_ui_set_open(1);
+        ale_rebuild_ui_set_dpi(1.0f);
+
+        // Cold render (includes wgpu device + font atlas + shader pipeline init).
+        ale_rebuild_ui_step_render_rgba(
+            rgba_buf_.data(), kW, kH, rgba_buf_.size(), 1, &metrics_.t_cold_rgba);
+        metrics_.egui_cold_us = metrics_.t_cold_rgba.total_us;
+
+        // 4 more warm-up frames to settle WARP shader/buffer caches.
+        for (int w = 0; w < 4; ++w) {
+            AleEguiTimings tmp{};
+            ale_rebuild_ui_step_render_rgba(
+                rgba_buf_.data(), kW, kH, rgba_buf_.size(), 1, &tmp);
         }
         metrics_.ws_after_warmup_mb = working_set_mb();
 
-        // Render all 4 live Direction A egui pages + alternate selection (real live data!).
+        // Warm raw RGBA (zero PNG encode, zero filesystem I/O!).
+        ale_rebuild_ui_step_render_rgba(
+            rgba_buf_.data(), kW, kH, rgba_buf_.size(), 1, &metrics_.t_warm_rgba);
+
+        // Idle skip check (no events, no dirty, no resize).
+        ale_rebuild_ui_step_render_rgba(
+            rgba_buf_.data(), kW, kH, rgba_buf_.size(), 0, &metrics_.t_idle_rgba);
+
+        // Warm PNG (measures png_encode_us separately from layout/gpu/readback).
+        ale_rebuild_ui_step_render_png(
+            kEguiPng, strlen(kEguiPng), kW, kH, 1, &metrics_.t_warm_png);
+
+        // Render all 4 live Direction A egui pages + alternate selection (real live data + CJK!).
         ale_rebuild_render_egui_png(kEguiPage0, strlen(kEguiPage0), 1280, 720,
                                     0, 1, 0, nullptr, 0, &metrics_.egui_warm_p0_us);
         ale_rebuild_render_egui_png(kEguiPage1, strlen(kEguiPage1), 1280, 720,
@@ -571,16 +861,65 @@ class Adapter : public RC::CppUserModBase {
         ale_rebuild_render_egui_png(kEguiSel1, strlen(kEguiSel1), 1280, 720,
                                     0, 1, 1, nullptr, 0, &metrics_.egui_warm_sel1_us);
 
-        // 100-cycle native lifecycle soak against the real cached OffscreenRenderer.
+        // Reset session to clean closed state before interactive Win32 input stage.
+        ale_rebuild_ui_set_open(0);
+        ui_open_.store(false);
+        Output::send<LogLevel::Warning>(
+            STR("[AleRebuild]: EGUI-PROFILE cold={}us warm_rgba=(lay={} gpu={} rb={} tot={}) idle_skip={} ({}us) warm_png=(png={} tot={})\n"),
+            metrics_.t_cold_rgba.total_us,
+            metrics_.t_warm_rgba.layout_tessellate_us, metrics_.t_warm_rgba.gpu_render_us,
+            metrics_.t_warm_rgba.readback_us, metrics_.t_warm_rgba.total_us,
+            metrics_.t_idle_rgba.skipped_idle, metrics_.t_idle_rgba.total_us,
+            metrics_.t_warm_png.png_encode_us, metrics_.t_warm_png.total_us);
+    }
+
+    auto step_interactive_ui_render() -> void {
+        if (rgba_buf_.size() < 1280u * 720u * 4u) {
+            rgba_buf_.assign(1280u * 720u * 4u, 0);
+        }
+        AleEguiTimings t{};
+        ale_rebuild_ui_step_render_rgba(
+            rgba_buf_.data(), 1280, 720, rgba_buf_.size(), 0, &t);
+    }
+
+    auto run_calibrated_soak_and_reset() -> void {
+        // Flush any pending interactive event before snapshotting final UI state.
+        step_interactive_ui_render();
+        AleUiState post_in{};
+        if (ale_rebuild_ui_poll_state(&post_in) == 0) {
+            metrics_.ui_page_after_input = post_in.page;
+            metrics_.ui_sel_after_input = post_in.selected_idx;
+            metrics_.ui_search_len_after_input = post_in.search_len;
+            metrics_.ui_open_after_escape = post_in.open;
+        }
+        // Save final interactive UI PNG (Sources/Catalogue state after Win32 sequence).
+        ale_rebuild_ui_step_render_png(
+            kEguiInteractive, strlen(kEguiInteractive), 1280, 720, 1, nullptr);
+
+        // 100-cycle post-warmup native lifecycle soak via zero-PNG RGBA path with
+        // real resize (640x360 <-> 1280x720), DPI (1.0 <-> 1.5), open/close, and key churn.
+        std::vector<uint8_t> soak_buf(1280u * 720u * 4u, 0);
+        metrics_.soak_cycles = 0;
+        metrics_.soak_errors = 0;
         for (int c = 1; c <= 100; ++c) {
-            const uint8_t page = static_cast<uint8_t>(c % 4);
+            const bool big = (c % 10 == 0);
+            const uint32_t sw = big ? 1280u : 640u;
+            const uint32_t sh = big ? 720u : 360u;
+            const float dpi = (c % 8 == 0) ? 1.5f : 1.0f;
             const uint8_t open = (c % 5 == 0) ? 0 : 1;
-            const int32_t sel = (c % 3);
-            uint64_t us = 0;
-            const int rc = ale_rebuild_render_egui_png(
-                kEguiPng, strlen(kEguiPng), 640, 360, page, open, sel, nullptr, 0, &us);
+            const uint32_t page_vk = 0x31u + static_cast<uint32_t>(c % 4);  // '1'..'4'
+
+            ale_rebuild_ui_set_open(open);
+            ale_rebuild_ui_set_dpi(dpi);
+            ale_rebuild_ui_push_key(page_vk, 1, 0, 0, 0);
+            if (c % 3 == 0) {
+                ale_rebuild_ui_push_key(0x28u, 1, 0, 0, 0);  // VK_DOWN
+            }
+            AleEguiTimings t{};
+            const int rc = ale_rebuild_ui_step_render_rgba(
+                soak_buf.data(), sw, sh, soak_buf.size(), 1, &t);
             ++metrics_.soak_cycles;
-            if (rc != 0) ++metrics_.soak_errors;
+            if (rc <= 0) ++metrics_.soak_errors;
             if (c == 25) metrics_.ws_cycle25_mb = working_set_mb();
             if (c == 50) metrics_.ws_cycle50_mb = working_set_mb();
             if (c == 75) metrics_.ws_cycle75_mb = working_set_mb();
@@ -593,10 +932,9 @@ class Adapter : public RC::CppUserModBase {
         metrics_.ws_after_reset_mb = working_set_mb();
 
         Output::send<LogLevel::Warning>(
-            STR("[AleRebuild]: EGUI-LIVE cold_us={} p0={} p1={} p2={} p3={} sel1={} soak={}/100 err={} ws_warm={} ws_25={} ws_50={} ws_75={} ws_100={} ws_reset={}\n"),
-            metrics_.egui_cold_us, metrics_.egui_warm_p0_us, metrics_.egui_warm_p1_us,
-            metrics_.egui_warm_p2_us, metrics_.egui_warm_p3_us, metrics_.egui_warm_sel1_us,
-            metrics_.soak_cycles, metrics_.soak_errors,
+            STR("[AleRebuild]: SOAK-100 cycles={} err={} resets={} ctrl={}/{} ws_warm={} ws_25={} ws_50={} ws_75={} ws_100={} ws_reset={}\n"),
+            metrics_.soak_cycles, metrics_.soak_errors, metrics_.soak_resets,
+            metrics_.control_found_before, metrics_.control_found_after,
             metrics_.ws_after_warmup_mb, metrics_.ws_cycle25_mb, metrics_.ws_cycle50_mb,
             metrics_.ws_cycle75_mb, metrics_.ws_cycle100_mb, metrics_.ws_after_reset_mb);
     }
@@ -616,26 +954,20 @@ class Adapter : public RC::CppUserModBase {
             nullptr, nullptr, STR("/Script/UMG.CanvasPanel"));
         UClass* cls_image = UObjectGlobals::StaticFindObject<UClass*>(
             nullptr, nullptr, STR("/Script/UMG.Image"));
+        UClass* cls_tex2d = UObjectGlobals::StaticFindObject<UClass*>(
+            nullptr, nullptr, STR("/Script/Engine.Texture2D"));
+        if (cls_tex2d) {
+            metrics_.transient_tex_class_found = true;
+        }
         if (!krl || !wbl || !cls_uw || !cls_tree || !cls_canvas || !cls_image) {
             Output::send<LogLevel::Warning>(
                 STR("[AleRebuild]: UMG classes unavailable for native presentation\n"));
             return;
         }
-        // Find a PlayerController via ForEachUObject.
-        UObject* pc = nullptr;
-        UObjectGlobals::ForEachUObject([&pc](UObject* obj, int32, int32) -> LoopAction {
-            if (!obj || !obj->GetClassPrivate()) return LoopAction::Continue;
-            const auto n = obj->GetClassPrivate()->GetName();
-            if (n.find(L"PlayerController") != std::wstring::npos &&
-                obj->GetName().rfind(L"Default__", 0) != 0) {
-                pc = obj;
-                return LoopAction::Break;
-            }
-            return LoopAction::Continue;
-        });
+        UObject* pc = find_player_controller();
         if (!pc) return;
 
-        // Import PNG as genuine UTexture2D.
+        // Import PNG as genuine UTexture2D and time game-thread upload independently.
         UFunction* fn_import = krl->GetFunctionByNameInChain(L"ImportFileAsTexture2D");
         if (!fn_import) return;
         struct ImportParams {
@@ -645,7 +977,13 @@ class Adapter : public RC::CppUserModBase {
         };
         const std::wstring wp = utf8_to_wide(png_path);
         ImportParams ip{pc, FString(wp.c_str()), nullptr};
+        const auto t0 = std::chrono::steady_clock::now();
         krl->ProcessEvent(fn_import, &ip);
+        const auto t1 = std::chrono::steady_clock::now();
+        if (!second) {
+            metrics_.gt_import_tex_us = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+        }
         if (!ip.ReturnValue) {
             Output::send<LogLevel::Warning>(STR("[AleRebuild]: ImportFileAsTexture2D returned null\n"));
             return;
@@ -709,12 +1047,18 @@ class Adapter : public RC::CppUserModBase {
             if (UFunction* fn_brush = hero_image_->GetFunctionByNameInChain(L"SetBrushFromTexture")) {
                 struct BrushParams { UObject* Texture; bool bMatchSize; };
                 BrushParams bp{ip.ReturnValue, false};
+                const auto b0 = std::chrono::steady_clock::now();
                 hero_image_->ProcessEvent(fn_brush, &bp);
+                const auto b1 = std::chrono::steady_clock::now();
+                if (!second) {
+                    metrics_.gt_set_brush_us = static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(b1 - b0).count());
+                }
                 if (second) metrics_.brush_updated_p1 = true;
                 else metrics_.brush_updated_p0 = true;
                 Output::send<LogLevel::Warning>(
-                    STR("[AleRebuild]: NATIVE C++ SetBrushFromTexture OK second={}\n"),
-                    second ? 1 : 0);
+                    STR("[AleRebuild]: NATIVE C++ SetBrushFromTexture OK second={} import_us={} brush_us={}\n"),
+                    second ? 1 : 0, metrics_.gt_import_tex_us, metrics_.gt_set_brush_us);
             }
         }
     }
@@ -742,12 +1086,47 @@ class Adapter : public RC::CppUserModBase {
             << "  \"widgetMounted\": " << (metrics_.widget_mounted ? "true" : "false") << ",\n"
             << "  \"brushUpdatedP0\": " << (metrics_.brush_updated_p0 ? "true" : "false") << ",\n"
             << "  \"brushUpdatedP1\": " << (metrics_.brush_updated_p1 ? "true" : "false") << ",\n"
+            << "  \"transientTexClassFound\": " << (metrics_.transient_tex_class_found ? "true" : "false") << ",\n"
+            << "  \"profileColdRgba\": {\"layoutUs\": " << metrics_.t_cold_rgba.layout_tessellate_us
+            << ", \"gpuUs\": " << metrics_.t_cold_rgba.gpu_render_us
+            << ", \"readbackUs\": " << metrics_.t_cold_rgba.readback_us
+            << ", \"totalUs\": " << metrics_.t_cold_rgba.total_us << "},\n"
+            << "  \"profileWarmRgba\": {\"layoutUs\": " << metrics_.t_warm_rgba.layout_tessellate_us
+            << ", \"gpuUs\": " << metrics_.t_warm_rgba.gpu_render_us
+            << ", \"readbackUs\": " << metrics_.t_warm_rgba.readback_us
+            << ", \"totalUs\": " << metrics_.t_warm_rgba.total_us << "},\n"
+            << "  \"profileIdleSkip\": {\"skipped\": " << (metrics_.t_idle_rgba.skipped_idle ? "true" : "false")
+            << ", \"totalUs\": " << metrics_.t_idle_rgba.total_us << "},\n"
+            << "  \"profileWarmPng\": {\"layoutUs\": " << metrics_.t_warm_png.layout_tessellate_us
+            << ", \"gpuUs\": " << metrics_.t_warm_png.gpu_render_us
+            << ", \"readbackUs\": " << metrics_.t_warm_png.readback_us
+            << ", \"pngEncodeUs\": " << metrics_.t_warm_png.png_encode_us
+            << ", \"totalUs\": " << metrics_.t_warm_png.total_us << "},\n"
+            << "  \"gtImportTexUs\": " << metrics_.gt_import_tex_us << ",\n"
+            << "  \"gtSetBrushUs\": " << metrics_.gt_set_brush_us << ",\n"
             << "  \"eguiColdUs\": " << metrics_.egui_cold_us << ",\n"
             << "  \"eguiWarmP0Us\": " << metrics_.egui_warm_p0_us << ",\n"
             << "  \"eguiWarmP1Us\": " << metrics_.egui_warm_p1_us << ",\n"
             << "  \"eguiWarmP2Us\": " << metrics_.egui_warm_p2_us << ",\n"
             << "  \"eguiWarmP3Us\": " << metrics_.egui_warm_p3_us << ",\n"
             << "  \"eguiWarmSel1Us\": " << metrics_.egui_warm_sel1_us << ",\n"
+            << "  \"wndprocInstalled\": " << (metrics_.wndproc_installed ? "true" : "false") << ",\n"
+            << "  \"wndprocF8Toggles\": " << metrics_.wndproc_f8_toggles << ",\n"
+            << "  \"wndprocKeysForwarded\": " << metrics_.wndproc_keys_forwarded << ",\n"
+            << "  \"wndprocCharsForwarded\": " << metrics_.wndproc_chars_forwarded << ",\n"
+            << "  \"wndprocMouseForwarded\": " << metrics_.wndproc_mouse_forwarded << ",\n"
+            << "  \"wndprocWheelForwarded\": " << metrics_.wndproc_wheel_forwarded << ",\n"
+            << "  \"wndprocDpiEvents\": " << metrics_.wndproc_dpi_events << ",\n"
+            << "  \"wndprocSizeEvents\": " << metrics_.wndproc_size_events << ",\n"
+            << "  \"wndprocEscapeSeen\": " << (metrics_.wndproc_escape_seen ? "true" : "false") << ",\n"
+            << "  \"cursorShown\": " << (metrics_.cursor_shown ? "true" : "false") << ",\n"
+            << "  \"cursorRestored\": " << (metrics_.cursor_restored ? "true" : "false") << ",\n"
+            << "  \"uiPageAfterInput\": " << metrics_.ui_page_after_input << ",\n"
+            << "  \"uiSelAfterInput\": " << metrics_.ui_sel_after_input << ",\n"
+            << "  \"uiSearchLenAfterInput\": " << metrics_.ui_search_len_after_input << ",\n"
+            << "  \"uiOpenAfterEscape\": " << static_cast<int>(metrics_.ui_open_after_escape) << ",\n"
+            << "  \"controlFoundBefore\": " << metrics_.control_found_before << ",\n"
+            << "  \"controlFoundAfter\": " << metrics_.control_found_after << ",\n"
             << "  \"soakCycles\": " << metrics_.soak_cycles << ",\n"
             << "  \"soakErrors\": " << metrics_.soak_errors << ",\n"
             << "  \"soakResets\": " << metrics_.soak_resets << ",\n"
@@ -805,13 +1184,27 @@ class Adapter : public RC::CppUserModBase {
 
     std::atomic<int> stage_{0};
     std::atomic<bool> render_done_{false};
+    std::atomic<bool> soak_done_{false};
+    std::atomic<bool> ui_open_{false};
+    std::atomic<bool> interactive_dirty_{false};
+    bool prev_wants_cursor_ = false;
+    bool saved_show_cursor_ = false;
     unsigned long long frames_ = 0;
     unsigned long long gt_ticks_ = 0;
     unsigned long long gt_wait_until_ = 0;
     UObject* root_widget_ = nullptr;
     UObject* hero_image_ = nullptr;
+    std::vector<uint8_t> rgba_buf_;
     LiveMetrics metrics_{};
 };
+
+static LRESULT CALLBACK ale_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (g_adapter && g_adapter->handle_wndproc(msg, wp, lp)) {
+        return 0;
+    }
+    return g_orig_wndproc ? CallWindowProcW(g_orig_wndproc, hwnd, msg, wp, lp)
+                          : DefWindowProcW(hwnd, msg, wp, lp);
+}
 
 }  // namespace AleRebuild
 

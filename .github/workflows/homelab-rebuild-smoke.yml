@@ -130,6 +130,7 @@ jobs:
             [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
             [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
             [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+            [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
             [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
           }
           '@
@@ -221,12 +222,15 @@ jobs:
             foreach ($win in $shellWindows) { [M2WindowApi]::ShowWindow($win.MainWindowHandle, 6) | Out-Null }
 
             $wsBeforeMb = [Math]::Round(($process.WorkingSet64 / 1MB), 1)
+            $ciSavFixtures = @(Get-ChildItem -LiteralPath 'C:\UnrealCI' -Recurse -Filter '*.sav' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+            Write-Host "Read-only CI save fixture scan under C:\UnrealCI: $($ciSavFixtures.Count) file(s)"
             $captured = @{}
+            $inputSent = $false
             $phaseMap = @{
               '1' = 'shot-nolua-egui-p0.png'
-              '2' = 'shot-nolua-egui-sel1.png'
+              'interactive_ready' = 'shot-nolua-egui-p1-cjk.png'
             }
-            $probeDeadline = (Get-Date).AddMinutes(5)
+            $probeDeadline = (Get-Date).AddMinutes(6)
             $phaseError = $null
             $doneReached = $false
             while ((Get-Date) -lt $probeDeadline -and !$doneReached) {
@@ -239,6 +243,33 @@ jobs:
                   Capture-GameClient -hwnd $process.MainWindowHandle -outPath $outPath
                   $captured[$val] = $outPath
                   Write-Host "Captured phase $val -> $outPath"
+                }
+                if ($val -eq 'interactive_ready' -and !$inputSent) {
+                  $inputSent = $true
+                  $hwnd = $process.MainWindowHandle
+                  $lpClick = [IntPtr]((120 -shl 16) -bor 200)
+                  $wpWheel = [IntPtr]((-120 -band 0xFFFF) -shl 16)
+                  # 1. Open UI with F8
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0100, [IntPtr]0x77, [IntPtr]0) | Out-Null
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0101, [IntPtr]0x77, [IntPtr]0) | Out-Null
+                  Start-Sleep -Milliseconds 300
+                  # 2. Mouse move, click, scroll
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0200, [IntPtr]0, $lpClick) | Out-Null
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0201, [IntPtr]1, $lpClick) | Out-Null
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0202, [IntPtr]0, $lpClick) | Out-Null
+                  [M2WindowApi]::PostMessageW($hwnd, 0x020A, $wpWheel, $lpClick) | Out-Null
+                  Start-Sleep -Milliseconds 250
+                  # 3. Switch to Sources tab ('2'), ArrowDown, type 'a'
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0100, [IntPtr]0x32, [IntPtr]0) | Out-Null
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0101, [IntPtr]0x32, [IntPtr]0) | Out-Null
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0100, [IntPtr]0x28, [IntPtr]0) | Out-Null
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0101, [IntPtr]0x28, [IntPtr]0) | Out-Null
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0102, [IntPtr]0x61, [IntPtr]0) | Out-Null
+                  Start-Sleep -Milliseconds 400
+                  # 4. Close UI with Escape (restores game input/cursor)
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0100, [IntPtr]0x1B, [IntPtr]0) | Out-Null
+                  [M2WindowApi]::PostMessageW($hwnd, 0x0101, [IntPtr]0x1B, [IntPtr]0) | Out-Null
+                  Write-Host "Sent live Win32 PostMessageW input sequence (F8, click, wheel, 2, Down, char, Escape)."
                 }
                 if ($val -eq 'done') { $doneReached = $true; break }
               }
@@ -263,7 +294,7 @@ jobs:
             if (Test-Path -LiteralPath $reportPath -PathType Leaf) {
               $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
             }
-            $delta = if ($captured.ContainsKey('1') -and $captured.ContainsKey('2')) { Measure-HeroDelta $captured['1'] $captured['2'] } else { 0.0 }
+            $delta = if ($captured.ContainsKey('1') -and $captured.ContainsKey('interactive_ready')) { Measure-HeroDelta $captured['1'] $captured['interactive_ready'] } else { 0.0 }
 
             $result = [ordered]@{
               runnerUser = $env:USERNAME
@@ -277,9 +308,10 @@ jobs:
               doneReached = $doneReached
               phaseError = $phaseError
               capturedPhases = @($captured.Keys | Sort-Object)
-              heroDeltaP0VsSel1 = $delta
+              heroDeltaP0VsP1 = $delta
+              ciSaveFixturesFound = $ciSavFixtures
               nativeReport = $report
-              aleRebuildLines = ($logLines | Select-Object -First 30)
+              aleRebuildLines = ($logLines | Select-Object -First 40)
             }
             $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $artifactDir 'result.json')
             Write-Host ($result | ConvertTo-Json -Depth 6)
@@ -289,6 +321,14 @@ jobs:
             if (!$report) { throw "native_report.json missing" }
             if ($report.luaHelperUsed -ne $false) { throw "luaHelperUsed must be false" }
             if ($report.mineralsRead -le 0) { throw "No minerals read from DT_MineralMaterial" }
+            if (!$report.wndprocInstalled) { throw "Win32 GWLP_WNDPROC subclass was not installed" }
+            if ($report.wndprocF8Toggles -lt 1) { throw "F8 toggle was not received by WndProc" }
+            if ($report.wndprocKeysForwarded -lt 1) { throw "No keys forwarded by WndProc" }
+            if (!$report.wndprocEscapeSeen) { throw "Escape key was not observed by WndProc" }
+            if ($report.profileIdleSkip.skipped -ne $true) { throw "Idle frame was not skipped" }
+            if ($report.controlFoundBefore -ne 1 -or $report.controlFoundAfter -ne 1) {
+              throw "Control-object calibration failed: before=$($report.controlFoundBefore) after=$($report.controlFoundAfter)"
+            }
             if ($report.soakCycles -lt 100) { throw "Expected >=100 soak cycles, got $($report.soakCycles)" }
             if ($report.soakErrors -ne 0) { throw "Soak reported $($report.soakErrors) errors" }
             if ($report.postResetCatalogCount -ne 0 -or $report.postResetLiveCount -ne 0) {

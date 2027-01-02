@@ -19,6 +19,26 @@ struct AleRebuildStatus {
   uint32_t live_count;
 };
 
+/// Per-stage profiling timings (µs) for one offscreen `egui-wgpu` render step.
+struct AleEguiTimings {
+  uint64_t layout_tessellate_us;
+  uint64_t gpu_render_us;
+  uint64_t readback_us;
+  uint64_t png_encode_us;
+  uint64_t total_us;
+  uint8_t skipped_idle;
+};
+
+/// Observable state of the persistent interactive `egui` session.
+struct AleUiState {
+  uint8_t open;
+  uint8_t page;
+  int32_t selected_idx;
+  uint32_t filtered_count;
+  uint8_t wants_cursor;
+  uint32_t search_len;
+};
+
 extern "C" {
 
 /// Initialise bridge state. Returns 0 on success, 1 on guarded failure.
@@ -208,6 +228,62 @@ int ale_rebuild_render_egui_png(const char *out_path_ptr,
                                 const char *search_ptr,
                                 uintptr_t search_len,
                                 uint64_t *out_elapsed_us);
+
+/// Open or close the persistent interactive `egui` workshop session.
+/// Returns 0 on success, 1 if uninitialised.
+int ale_rebuild_ui_set_open(uint8_t open);
+
+/// Set DPI scale (`pixels_per_point`, clamped to `[0.5, 4.0]`).
+int ale_rebuild_ui_set_dpi(float pixels_per_point);
+
+/// Forward a pointer move event (in physical pixels; divided by DPI inside Rust).
+int ale_rebuild_ui_push_pointer_move(float x, float y);
+
+/// Forward a pointer button event (`button`: 0=Primary, 1=Secondary, 2=Middle).
+int ale_rebuild_ui_push_pointer_button(uint8_t button, uint8_t pressed, float x, float y);
+
+/// Forward a scroll wheel event in logical points.
+int ale_rebuild_ui_push_scroll(float dx, float dy);
+
+/// Forward a Win32 virtual key press/release with modifiers.
+int ale_rebuild_ui_push_key(uint32_t vk_code, uint8_t pressed, uint8_t ctrl, uint8_t shift, uint8_t alt);
+
+/// Forward UTF-8 text input (from `WM_CHAR` / IME commit) into the focused `egui` widget.
+int ale_rebuild_ui_push_text(const char *utf8_ptr, uintptr_t utf8_len);
+
+/// Query observable UI session state (open, page, selection, filtered count, cursor).
+///
+/// # Safety
+///
+/// `out_state` must point to a valid `AleUiState`.
+int ale_rebuild_ui_poll_state(AleUiState *out_state);
+
+/// Step the persistent `egui` session and copy raw RGBA8 pixels directly into `out_rgba`
+/// (ZERO PNG encode, ZERO filesystem round trip). Skips GPU work when idle unless `force != 0`.
+/// Returns bytes written (>0), 0 when skipped idle, -1 invalid/undersized buffer, -4 no adapter.
+///
+/// # Safety
+///
+/// `out_rgba` must point to at least `cap` writable bytes; if `out_timings` is non-null
+/// it must point to a valid `AleEguiTimings`.
+int ale_rebuild_ui_step_render_rgba(uint8_t *out_rgba,
+                                    uint32_t width,
+                                    uint32_t height,
+                                    uintptr_t cap,
+                                    uint8_t force,
+                                    AleEguiTimings *out_timings);
+
+/// Step the persistent `egui` session and write a PNG, recording separate PNG-encode time.
+///
+/// # Safety
+///
+/// If `out_timings` is non-null it must point to a valid `AleEguiTimings`.
+int ale_rebuild_ui_step_render_png(const char *out_path_ptr,
+                                   uintptr_t out_path_len,
+                                   uint32_t width,
+                                   uint32_t height,
+                                   uint8_t force,
+                                   AleEguiTimings *out_timings);
 
 /// Test-only entry: proves a panic inside a guarded entry yields the error code and
 /// never unwinds into C++ (ABI panic-safety regression).

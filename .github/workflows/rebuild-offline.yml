@@ -54,3 +54,39 @@ jobs:
         run: |
           cargo install cargo-deny --locked -q
           cargo deny check licenses advisories
+
+  coverage:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rebuild
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rebuild
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - name: LLVM coverage summary (stable)
+        run: cargo llvm-cov --workspace --summary-only | tee coverage-summary.txt
+      - name: Upload coverage summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rebuild-llvm-cov-${{ github.run_id }}
+          path: rebuild/coverage-summary.txt
+
+  miri:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rebuild
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - name: Miri check on pure-Rust rebuild-core
+        run: cargo +nightly miri test -p rebuild-core

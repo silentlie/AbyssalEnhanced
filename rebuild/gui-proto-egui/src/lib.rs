@@ -5,9 +5,26 @@
 //! (regression #9, doc 06 §7). APIs settled against egui 0.38 / egui-wgpu 0.38 /
 //! wgpu 30 registry sources.
 
+pub use egui;
 use image::{ImageBuffer, Rgba};
 
 pub mod app;
+
+/// Independent per-stage timings (µs) for one offscreen `egui-wgpu` render pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameTimings {
+    pub layout_tessellate_us: u64,
+    pub gpu_render_us: u64,
+    pub readback_us: u64,
+    pub total_us: u64,
+}
+
+/// Summary of loaded fonts (CJK fallback is stored once in an `Arc`, zero duplication).
+#[derive(Clone, Debug, Default)]
+pub struct FontLoadReport {
+    pub loaded: Vec<String>,
+    pub cjk_fallback_path: Option<String>,
+}
 
 /// Render one frame of `ui` at the given size; returns RGBA pixels.
 pub fn render_frame(width: u32, height: u32, ui: impl FnMut(&mut egui::Ui)) -> Vec<u8> {
@@ -41,10 +58,12 @@ pub struct OffscreenRenderer {
     renderer: egui_wgpu::Renderer,
     rt_format: wgpu::TextureFormat,
     rt_size: (u32, u32),
+    pixels_per_point: f32,
     rt_texture: Option<wgpu::Texture>,
     rt_view: Option<wgpu::TextureView>,
     readback: Option<wgpu::Buffer>,
     row_len: u64,
+    font_report: FontLoadReport,
 }
 
 impl OffscreenRenderer {
@@ -69,7 +88,7 @@ impl OffscreenRenderer {
         let rt_format = wgpu::TextureFormat::Bgra8UnormSrgb;
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(1.0);
-        configure_fonts(&ctx);
+        let font_report = configure_fonts_report(&ctx);
         let renderer =
             egui_wgpu::Renderer::new(&device, rt_format, egui_wgpu::RendererOptions::default());
         Ok(Self {
@@ -79,11 +98,31 @@ impl OffscreenRenderer {
             renderer,
             rt_format,
             rt_size: (0, 0),
+            pixels_per_point: 1.0,
             rt_texture: None,
             rt_view: None,
             readback: None,
             row_len: 0,
+            font_report,
         })
+    }
+
+    pub fn font_report(&self) -> &FontLoadReport {
+        &self.font_report
+    }
+
+    pub fn set_pixels_per_point(&mut self, ppp: f32) {
+        let clamped = ppp.clamp(0.5, 4.0);
+        self.pixels_per_point = clamped;
+        self.ctx.set_pixels_per_point(clamped);
+    }
+
+    pub fn pixels_per_point(&self) -> f32 {
+        self.pixels_per_point
+    }
+
+    pub fn egui_context(&self) -> &egui::Context {
+        &self.ctx
     }
 
     fn ensure_targets(&mut self, width: u32, height: u32) {
@@ -136,12 +175,36 @@ impl OffscreenRenderer {
         width: u32,
         height: u32,
         raw: egui::RawInput,
-        mut ui: impl FnMut(&mut egui::Ui),
+        ui: impl FnMut(&mut egui::Ui),
     ) -> Result<Vec<u8>, String> {
+        self.render_rgba_profiled(width, height, raw, ui)
+            .map(|(px, _)| px)
+    }
+
+    /// Render one frame and return both RGBA8 bytes and per-stage timings.
+    pub fn render_rgba_profiled(
+        &mut self,
+        width: u32,
+        height: u32,
+        mut raw: egui::RawInput,
+        mut ui: impl FnMut(&mut egui::Ui),
+    ) -> Result<(Vec<u8>, FrameTimings), String> {
         if width == 0 || height == 0 {
             return Err("invalid zero dimension".into());
         }
+        let t_total = std::time::Instant::now();
         self.ensure_targets(width, height);
+        if raw.screen_rect.is_none() {
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(
+                    width as f32 / self.pixels_per_point,
+                    height as f32 / self.pixels_per_point,
+                ),
+            ));
+        }
+
+        let t_layout = std::time::Instant::now();
         let mut output = self.ctx.run_ui(raw, |root| ui(root));
         for (id, deltas) in &output.textures_delta.set {
             for delta in deltas {
@@ -152,9 +215,12 @@ impl OffscreenRenderer {
         let free_ids = output.textures_delta.free.clone();
         output.textures_delta.clear();
         let clipped = self.ctx.tessellate(output.shapes, output.pixels_per_point);
+        let layout_tessellate_us = t_layout.elapsed().as_micros() as u64;
+
+        let t_gpu = std::time::Instant::now();
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [width, height],
-            pixels_per_point: 1.0,
+            pixels_per_point: self.pixels_per_point,
         };
         let mut enc_cb = self
             .device
@@ -220,6 +286,9 @@ impl OffscreenRenderer {
             },
         );
         self.queue.submit([encoder.finish()]);
+        let gpu_render_us = t_gpu.elapsed().as_micros() as u64;
+
+        let t_rb = std::time::Instant::now();
         let (tx, rx) = std::sync::mpsc::channel();
         readback
             .slice(..)
@@ -250,16 +319,31 @@ impl OffscreenRenderer {
             out
         };
         readback.unmap();
+        let readback_us = t_rb.elapsed().as_micros() as u64;
         for id in free_ids {
             self.renderer.free_texture(&id);
         }
-        Ok(pixels)
+        Ok((
+            pixels,
+            FrameTimings {
+                layout_tessellate_us,
+                gpu_render_us,
+                readback_us,
+                total_us: t_total.elapsed().as_micros() as u64,
+            },
+        ))
     }
 }
 
 fn configure_fonts(ctx: &egui::Context) {
+    let _ = configure_fonts_report(ctx);
+}
+
+/// Configure Latin + single-copy CJK/Vietnamese fallback fonts without duplicating
+/// large TTC blobs in memory. Returns which fonts were resolved.
+pub fn configure_fonts_report(ctx: &egui::Context) -> FontLoadReport {
     let mut fonts = egui::FontDefinitions::default();
-    let mut loaded: Vec<String> = Vec::new();
+    let mut report = FontLoadReport::default();
     for (name, candidates) in [
         (
             "arial",
@@ -292,29 +376,60 @@ fn configure_fonts(ctx: &egui::Context) {
                     name.to_owned(),
                     std::sync::Arc::new(egui::FontData::from_owned(bytes)),
                 );
-                loaded.push(name.to_owned());
+                report.loaded.push(name.to_owned());
                 break;
             }
         }
     }
-    if let Some(default_font) = loaded.first() {
+
+    // Single-copy CJK fallback (Microsoft YaHei / SimSun / Noto Sans CJK / IPA Gothic).
+    for cjk_path in [
+        "C:/Windows/Fonts/msyh.ttc",
+        "C:/Windows/Fonts/msyh.ttf",
+        "C:/Windows/Fonts/simsun.ttc",
+        "C:/Windows/Fonts/simhei.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
+    ] {
+        if let Ok(bytes) = std::fs::read(cjk_path) {
+            let mut fd = egui::FontData::from_owned(bytes);
+            if cjk_path.ends_with("NotoSansCJK-Regular.ttc") {
+                fd.index = 2; // Simplified Chinese face in NotoSansCJK collection
+            }
+            fonts
+                .font_data
+                .insert("cjk_fallback".to_owned(), std::sync::Arc::new(fd));
+            report.cjk_fallback_path = Some(cjk_path.to_owned());
+            break;
+        }
+    }
+
+    if let Some(default_font) = report.loaded.first() {
         for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
             if let Some(list) = fonts.families.get_mut(&family) {
                 list.insert(0, default_font.clone());
+                if report.cjk_fallback_path.is_some() {
+                    list.push("cjk_fallback".to_owned());
+                }
             }
         }
         for name in ["arial", "georgia", "calibri"] {
-            let entry = if loaded.iter().any(|l| l == name) {
+            let entry = if report.loaded.iter().any(|l| l == name) {
                 name.to_owned()
             } else {
                 default_font.clone()
             };
+            let mut list = vec![entry];
+            if report.cjk_fallback_path.is_some() {
+                list.push("cjk_fallback".to_owned());
+            }
             fonts
                 .families
-                .insert(egui::FontFamily::Name(name.into()), vec![entry]);
+                .insert(egui::FontFamily::Name(name.into()), list);
         }
         ctx.set_fonts(fonts);
     }
+    report
 }
 
 fn render_frame_with_input(
@@ -529,6 +644,34 @@ fn block_on<T>(fut: impl std::future::Future<Output = T>) -> T {
         match fut.as_mut().poll(&mut cx) {
             Poll::Ready(v) => return v,
             Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cjk_and_vietnamese_fonts_render_without_panic() {
+        let mut r = match OffscreenRenderer::new() {
+            Ok(r) => r,
+            Err(_) => return, // GPU-less runner
+        };
+        let rep = r.font_report().clone();
+        assert!(!rep.loaded.is_empty(), "at least one Latin font must load");
+        // Verify Chinese, Vietnamese, and mixed-language text rasterises cleanly.
+        let (px, timings) = r
+            .render_rgba_profiled(640, 180, egui::RawInput::default(), |ui| {
+                ui.heading("OSL_玉石商人_R2 · Amethyst");
+                ui.label("Thạch anh tím · Đá quý · 翡翠 · 水晶商人");
+                ui.label("Mixed: Breath of Vasternity (玉石) — R10");
+            })
+            .expect("cjk render");
+        assert!(non_blank(&px), "rendered CJK/VN frame must be non-blank");
+        assert!(timings.total_us > 0, "stage timings must be populated");
+        if let Ok(out) = std::env::var("ALE_CJK_TEST_PNG") {
+            save_png(&out, 640, 180, &px);
         }
     }
 }
